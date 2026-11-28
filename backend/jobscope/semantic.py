@@ -28,7 +28,7 @@ MAX_REQUIREMENTS = 80  # 沿用旧上限；拆解超出部分丢弃并由 omitte
 EXTRACT_MAX_TOKENS = 32000
 EXTRACT_TIMEOUT = 600   # 拆解一次输出整份条目清单，给思考型模型留足预算。
 MATCH_MAX_TOKENS = 32000
-MATCH_TIMEOUT = 300     # 组输出小（6 条映射），但思考模型的推理 token 与输出共用预算，同样留满。
+MATCH_TIMEOUT = 600     # 组输出小（6 条映射），但思考模型的推理 token 与输出共用预算，与拆解同给满 600s。
 
 
 class RunCancelled(Exception):

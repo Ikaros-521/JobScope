@@ -408,7 +408,7 @@ def build_question_plan(persona, material, *, question_count=8):
     for attempt in (1, 2):
         config = get_config()
         content, _ = complete(config, system, json.dumps(payload, ensure_ascii=False),
-                              temperature=.3, max_tokens=output_budget(config, PLAN_MAX_TOKENS), timeout=300)
+                              temperature=.3, max_tokens=output_budget(config, PLAN_MAX_TOKENS), timeout=600)
         try:
             plan = QuestionPlan.model_validate(_parse_json(content))
             break
@@ -541,7 +541,7 @@ def review_segment(persona, segment):
     for attempt in (1, 2):
         config = get_config()
         content, _ = complete(config, system, json.dumps(payload, ensure_ascii=False),
-                              temperature=.3, max_tokens=output_budget(config, REVIEW_MAX_TOKENS), timeout=300)
+                              temperature=.3, max_tokens=output_budget(config, REVIEW_MAX_TOKENS), timeout=600)
         try:
             return _coerce_review(_parse_json(content))
         except (json.JSONDecodeError, ValueError) as exc:

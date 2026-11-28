@@ -253,7 +253,7 @@ def extract_qa(segments):
     for attempt in (1, 2):
         config = get_config()
         content, _ = complete(config, _QA_SYSTEM, lines, temperature=.2,
-                              max_tokens=output_budget(config, QA_MAX_TOKENS), timeout=300)
+                              max_tokens=output_budget(config, QA_MAX_TOKENS), timeout=600)
         try:
             return _coerce_qa(_parse_json(content), len(segments))
         except (json.JSONDecodeError, ValueError) as exc:
@@ -292,7 +292,7 @@ def review_question(target, jd_context):
     for attempt in (1, 2):
         config = get_config()
         content, _ = complete(config, _REVIEW_SYSTEM, json.dumps(payload, ensure_ascii=False),
-                              temperature=.3, max_tokens=output_budget(config, REVIEW_MAX_TOKENS), timeout=300)
+                              temperature=.3, max_tokens=output_budget(config, REVIEW_MAX_TOKENS), timeout=600)
         try:
             return _coerce_review(_parse_json(content))
         except (json.JSONDecodeError, ValueError) as exc:
@@ -398,7 +398,7 @@ def generate_retro_report(segments, jd_context, job_meta, *, should_stop=None, o
     for attempt in (1, 2):  # 软校验已兜住超长/多条；这里只剩真垃圾，自动重试一次再报错
         config = get_config()
         content, _ = complete(config, _SUMMARY_SYSTEM, json.dumps(payload, ensure_ascii=False),
-                              temperature=.3, max_tokens=output_budget(config, SUMMARY_MAX_TOKENS), timeout=300)
+                              temperature=.3, max_tokens=output_budget(config, SUMMARY_MAX_TOKENS), timeout=600)
         try:
             summary = _coerce_retro_summary(_parse_json(content))
             break
