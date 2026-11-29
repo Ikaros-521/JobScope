@@ -83,6 +83,21 @@ export const TRANSCRIPT_STATUS_NAMES: Record<string, string> = {
   done: "已复盘",
   failed: "标注失败",
 };
+export const EXPERIENCE_STATUS_NAMES: Record<string, string> = {
+  discovered: "待分析",
+  downloading: "下载中",
+  transcribing: "转写中",
+  analyzing: "分析中",
+  done: "已完成",
+  failed: "分析失败",
+};
+export const EXPERIENCE_STAGE_NAMES: Record<string, string> = {
+  downloading: "正在从抖音下载视频…",
+  transcribing: "本地语音转写中（ASR）…",
+  transcribed: "转写完成",
+  analyzing: "模型分析中…",
+  completed: "分析完成",
+};
 export const SPEAKER_OPTIONS = [
   "me",
   "interviewer_1",

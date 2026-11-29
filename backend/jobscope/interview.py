@@ -278,6 +278,9 @@ def build_interviewer_system(persona, material, plan, *, phase='opening', progre
     company_line = material.get('company') or persona['company_name'] or '（未指明公司）'
     brief_text = (material.get('company_brief') or '').strip()
     company_section = f'\n公司情报（可自然融入提问，如结合业务场景出方案题；不确定的信息不要当事实引用）：\n{brief_text}' if brief_text else ''
+    experiences_text = (material.get('experiences') or '').strip()
+    experiences_section = f'\n真实面经摘录（同公司/岗位自媒体面经的整理稿，出题参考其提问方式与考察重点，但别照抄原题）：\n{experiences_text}' \
+        if experiences_text else ''
     gap_facts = (material.get('gap_digest') or '').strip()
     gap_section = f'\n空窗期事实（候选人在资料库申报的第一手素材，核实与追问的基准；空窗期专题以此打叙事）：\n{gap_facts}' \
         if gap_facts else '\n空窗期事实：（候选人未申报空窗素材，空窗类问题按通用追问出，不引用不存在的事实）'
@@ -318,7 +321,7 @@ JD 关键信息：
 {gaps_text}
 
 简历要点：
-{material.get('resume_digest') or '（未提供简历，只按 JD 与通用题提问）'}{gap_section}{company_section}"""
+{material.get('resume_digest') or '（未提供简历，只按 JD 与通用题提问）'}{gap_section}{company_section}{experiences_section}"""
 
 
 # ---- 出题：三源合一 → 结构化题单 ----
@@ -351,6 +354,7 @@ _PLAN_SYSTEM = '''你是大厂面试官的首席出题官。根据面试官画�
 7. 每题给 focus（面试官想听到什么）和 2-3 个 followups（追问路径）。
 8. question 用面试官的真实口吻写，具体到场景，不要八股。
 9. weak_focus（如有）是备战计划指定的当日专项：至少 1/3 的题围绕它展开，topic 或 focus 里明确体现，这些题的 source 标 weakness；其余题仍按画像配比。
+10. experiences（真实面经摘录，如有）：出题参考其中该公司的提问方式、轮次结构与考察重点（如手撕算法/场景设计/八股深挖的比例），可出同类方向的题但不照抄原题面；source 标 general。
 只输出JSON：{"opening":"面试官开场白（一句话自我介绍+面试说明）","questions":[{"topic":"题型","question":"问题","focus":"考察点","followups":["追问1","追问2"],"source":"jd|gap|resume|general|weakness"}]}'''
 
 # 错题强化专用出题规则：题量=错题数，每道题是一道错题的变式，focus/followups 对准上次失分点。
@@ -397,6 +401,7 @@ def build_question_plan(persona, material, *, question_count=8):
         gap_entries=material.get('gap_digest') or '',
         resume=material.get('resume_digest') or '',
         company_brief=material.get('company_brief') or '',
+        experiences=material.get('experiences') or '',
         weak_focus=material.get('weak_focus') or '',
     )
     if weak_drills:
@@ -450,12 +455,14 @@ def company_brief_from(repo, company_name, *, limit=5, per_item_chars=300):
     return '\n'.join(parts)[:COMPANY_BRIEF_CHARS]
 
 
-def assemble_material(job, resume, report=None, company_brief='', gap_digest=''):
+def assemble_material(job, resume, report=None, company_brief='', gap_digest='', experiences=''):
     """出题与面试官共用的候选材料包：JD 摘录 + 简历存档摘录 + 适配评估缺口 + 公司情报。
 
     gaps 是模拟面试相对开源方案的差异化弹药：评估判定 partial/unmet/unknown 的
     要求清单（requirement：rationale），出题时至少一半转成核实型问题。
     gap_digest 是资料库「空窗经历」条目块（空窗期专题卡专用），缺省不进材料。
+    experiences 是同公司/岗位的真实面经摘录（experience.experiences_digest_from 产出，
+    2026-11-29 面经功能反哺出题），缺省不进材料。
     """
     gaps = list((report or {}).get('gaps') or [])
     dimensions = (report or {}).get('dimensions') or {}
@@ -468,6 +475,7 @@ def assemble_material(job, resume, report=None, company_brief='', gap_digest='')
         resume_digest=((resume or {}).get('text') or '').strip()[:RESUME_DIGEST_CHARS],
         gaps=gaps[:10], report_id=(report or {}).get('id', ''), resume_label=(resume or {}).get('label', ''),
         company_brief=(company_brief or '').strip(), gap_digest=(gap_digest or '').strip()[:4000],
+        experiences=(experiences or '').strip()[:4000],
     )
 
 

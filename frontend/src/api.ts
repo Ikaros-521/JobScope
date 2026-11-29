@@ -505,6 +505,10 @@ export type Task = {
   total?: number;
   processed?: number;
   failed?: number;
+  // 面经搜索任务（2026-11-29）：候选随任务返回，result_status 保留 douyin 细粒度状态
+  candidates?: ExperienceCandidate[];
+  result_status?: string;
+  log?: string;
 };
 export type PageInfo = {
   page: number;
@@ -773,6 +777,9 @@ export type SystemSettings = {
   market_source: "official" | "china";
   agent_fallback_channel: string;
   chat_memory_enabled: boolean;
+  // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
+  asr_model: "tiny" | "base" | "small" | "medium";
+  experience_keep_media: boolean;
 };
 export type ApprovalRequest = {
   approval_id: string;
@@ -3007,6 +3014,187 @@ export function openTranscriptRunStream(
     TRANSCRIPT_STREAM_EVENTS,
     onEvent,
   );
+}
+
+// ---- 面经：抖音面经视频采集 → 本地 ASR（可选依赖）→ LLM 分析（2026-11-29） ----
+export type ExperienceStatus =
+  | "discovered"
+  | "downloading"
+  | "transcribing"
+  | "analyzing"
+  | "done"
+  | "failed";
+export type ExperienceCandidate = {
+  aweme_id: string;
+  title: string;
+  desc?: string;
+  author?: string;
+  url?: string;
+  duration_sec?: number;
+  digg_count?: number;
+  recommended?: boolean;
+};
+export type ExperienceAnalysis = {
+  markdown: string;
+  generated_at: string;
+  mode: "full" | "brief";
+};
+export type Experience = {
+  id: string;
+  source: string;
+  keyword: string;
+  job_id: string;
+  company: string;
+  role: string;
+  aweme_id: string;
+  title: string;
+  desc: string;
+  author: string;
+  url: string;
+  duration_sec: number;
+  digg_count: number;
+  status: ExperienceStatus;
+  error: string;
+  mode: "" | "full" | "brief";
+  transcript: string;
+  asr_segments: { start: number; end: number; text: string }[];
+  asr_meta: {
+    model: string;
+    duration_sec: number;
+    segment_count: number;
+  } | null;
+  analysis: ExperienceAnalysis | null;
+  media_path: string;
+  created_at: string;
+  updated_at: string;
+};
+export type ExperienceSummary = {
+  id: string;
+  aweme_id: string;
+  source: string;
+  keyword: string;
+  job_id: string;
+  company: string;
+  role: string;
+  title: string;
+  author: string;
+  url: string;
+  duration_sec: number;
+  digg_count: number;
+  status: ExperienceStatus;
+  error: string;
+  mode: string;
+  has_analysis: boolean;
+  created_at: string;
+  updated_at: string;
+};
+export type ExperienceRunStatus = {
+  run_id: string;
+  experience_id: string;
+  done: boolean;
+  cancelled: boolean;
+};
+export type AsrModelSize = {
+  key: "tiny" | "base" | "small" | "medium";
+  label: string;
+  note: string;
+  size_mb: number;
+  downloaded: boolean;
+};
+export type AsrStatus = {
+  installed: boolean;
+  model_dir: string;
+  default_size: AsrModelSize["key"];
+  configured_size: AsrModelSize["key"];
+  sizes: AsrModelSize[];
+};
+export function searchExperiences(
+  keyword: string,
+  limit: number,
+  preFilter: boolean,
+) {
+  return post<{ task: Task }>("/experiences/search", {
+    keyword,
+    limit,
+    pre_filter: preFilter,
+  });
+}
+export function createExperiences(
+  keyword: string,
+  candidates: ExperienceCandidate[],
+  jobId = "",
+) {
+  return post<{ created: Experience[]; skipped: number }>("/experiences", {
+    keyword,
+    job_id: jobId,
+    candidates,
+  });
+}
+export function listExperiences(status = "") {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return api<{
+    experiences: ExperienceSummary[];
+    asr_installed: boolean;
+  }>(`/experiences${query}`);
+}
+export function getExperience(id: string) {
+  return api<{
+    experience: Experience;
+    active_run: ExperienceRunStatus | null;
+  }>(`/experiences/${encodeURIComponent(id)}`);
+}
+export function patchExperience(
+  id: string,
+  patch: { company?: string; role?: string },
+) {
+  return api<{ experience: Experience }>(
+    `/experiences/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
+}
+export function deleteExperience(id: string) {
+  return api<{ ok: boolean }>(`/experiences/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+export function analyzeExperience(id: string) {
+  return post<{ run_id: string; experience_id: string }>(
+    `/experiences/${encodeURIComponent(id)}/analyze`,
+    {},
+  );
+}
+export function cancelExperienceRun(runId: string) {
+  return post<ExperienceRunStatus>(
+    `/experiences/runs/${encodeURIComponent(runId)}/cancel`,
+  );
+}
+const EXPERIENCE_STREAM_EVENTS = [
+  "start",
+  "progress",
+  "delta",
+  "done",
+  "error",
+  "cancelled",
+  "end",
+] as const;
+export function openExperienceRunStream(
+  runId: string,
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+): EventSource {
+  return openStream(
+    `/api/experiences/runs/${encodeURIComponent(runId)}/stream`,
+    EXPERIENCE_STREAM_EVENTS,
+    onEvent,
+  );
+}
+export function getAsrStatus() {
+  return api<AsrStatus>("/asr/status");
+}
+export function installAsr() {
+  return post<{ task_id: string; already?: boolean }>("/asr/install", {});
+}
+export function downloadAsrModel(size: AsrModelSize["key"]) {
+  return post<{ task_id: string }>(`/asr/models/${size}/download`, {});
 }
 
 // ---- 失败博物馆：面试可控/不可控结构化归因 + 跨场失分模式报告（纯规则，无 LLM） ----

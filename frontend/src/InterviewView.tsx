@@ -7,11 +7,13 @@ import {
   cancelInterviewRun,
   createInterviewSession,
   date,
+  deleteExperience,
   deleteInterviewSession,
   deleteInterviewTranscript,
   finishInterview,
   getInterviewMessages,
   getInterviewSession,
+  listExperiences,
   listInterviewPersonas,
   listInterviewSessions,
   listInterviewTranscripts,
@@ -19,6 +21,7 @@ import {
   sendInterviewTurn,
 } from "./api";
 import type {
+  ExperienceSummary,
   InterviewDrillRef,
   InterviewMessage,
   InterviewPersonaCard,
@@ -38,6 +41,7 @@ import type {
 import {
   STATUS_NAMES,
   TRANSCRIPT_STATUS_NAMES,
+  EXPERIENCE_STATUS_NAMES,
   MAX_DRILLS,
   loadAttributionBundle,
   copyText,
@@ -48,6 +52,7 @@ import { CreatePanel } from "./interview/CreatePanel";
 import { RoomPanel, ProgressiveReport } from "./interview/RoomPanel";
 import { ReportPanel } from "./interview/ReportPanel";
 import { RealWorkspace } from "./interview/RealWorkspace";
+import { ExperienceDetail, ExperienceSearchPanel } from "./interview/Experiences";
 
 // 模拟面试工作区（2026-11-19）：左侧场次列表 + 右侧「面试间 | 复盘报告」。
 // 面试官是纯拟真的无工具 agent：对话中零提示零点评，评价全部在复盘页签。
@@ -68,10 +73,13 @@ export default function InterviewView({
   deepLink,
   modelConfigured,
   onConfigureModel,
+  onOpenSystemSettings,
 }: {
   deepLink: InterviewDeepLink;
   modelConfigured: boolean;
   onConfigureModel: () => void;
+  // 面经的 ASR 安装/档位设置在设置中心「系统」页签；由外层 App 传入跳转。
+  onOpenSystemSettings: () => void;
 }) {
   const [personas, setPersonas] = useState<InterviewPersonaCard[]>([]);
   const [sessions, setSessions] = useState<InterviewSessionSummary[]>([]);
@@ -110,11 +118,15 @@ export default function InterviewView({
   const [drillSelection, setDrillSelection] = useState<InterviewDrillRef[]>([]);
   // starting：点「开始出题」到场次建好之间的一次性闸门，防连点重场，也让按钮立刻进加载态。
   const [starting, setStarting] = useState(false);
-  // 真实复盘：侧栏顶部分段切换 模拟/真实；逐字稿列表与选中 id 挂在本层，
+  // 真实复盘：侧栏顶部分段切换 模拟/真实/面经；逐字稿列表与选中 id 挂在本层，
   // 导入面板/标注核对/复盘报告的工作态由 RealWorkspace 自管（自带流与编辑副本）。
-  const [side, setSide] = useState<"mock" | "real">("mock");
+  // 面经（2026-11-29）：记录列表在本层，搜索/详情工作态由 Experiences 自管（自带流）。
+  const [side, setSide] = useState<"mock" | "real" | "jingli">("mock");
   const [transcripts, setTranscripts] = useState<TranscriptSummary[]>([]);
   const [selectedTranscript, setSelectedTranscript] = useState("");
+  const [experiences, setExperiences] = useState<ExperienceSummary[]>([]);
+  const [selectedExperience, setSelectedExperience] = useState("");
+  const [asrInstalled, setAsrInstalled] = useState(true);
   const streamRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   selectedRef.current = selected;
@@ -136,15 +148,39 @@ export default function InterviewView({
     }
   }, []);
 
+  const refreshExperiences = useCallback(async () => {
+    try {
+      const data = await listExperiences();
+      setExperiences(data.experiences);
+      setAsrInstalled(data.asr_installed);
+    } catch {
+      /* 列表失败不阻塞工作区 */
+    }
+  }, []);
+
   useEffect(() => {
     if (side === "real") void refreshTranscripts();
   }, [side, refreshTranscripts]);
+
+  useEffect(() => {
+    if (side === "jingli") void refreshExperiences();
+  }, [side, refreshExperiences]);
 
   async function removeTranscript(id: string) {
     try {
       await deleteInterviewTranscript(id);
       if (selectedTranscript === id) setSelectedTranscript("");
       void refreshTranscripts();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function removeExperience(id: string) {
+    try {
+      await deleteExperience(id);
+      if (selectedExperience === id) setSelectedExperience("");
+      void refreshExperiences();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -636,6 +672,14 @@ export default function InterviewView({
           >
             真实复盘
           </button>
+          <button
+            role="tab"
+            aria-selected={side === "jingli"}
+            className={side === "jingli" ? "active" : ""}
+            onClick={() => setSide("jingli")}
+          >
+            面经
+          </button>
         </div>
         {side === "mock" && (
           <>
@@ -745,6 +789,62 @@ export default function InterviewView({
             </div>
           </>
         )}
+        {side === "jingli" && (
+          <>
+            <div className="interview-side-head">
+              <span>面经库</span>
+              <button
+                className="button primary small"
+                onClick={() => {
+                  setSelectedExperience("");
+                  setError("");
+                }}
+              >
+                <Icon name="search" size={14} />
+                搜索采集
+              </button>
+            </div>
+            <div className="interview-session-list">
+              {experiences.length === 0 && (
+                <p className="muted body-small">
+                  还没有面经。去抖音搜一搜同公司/岗位的面经视频。
+                </p>
+              )}
+              {experiences.map((item) => (
+                <div
+                  key={item.id}
+                  className={`interview-session-item${item.id === selectedExperience ? " active" : ""}`}
+                  onClick={() => {
+                    setSelectedExperience(item.id);
+                    setError("");
+                  }}
+                >
+                  <strong>{item.company || item.title || "未命名面经"}</strong>
+                  <span className="tiny-label">
+                    {[item.role, item.author && `@${item.author}`, date(item.created_at)]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                  <span className={`iv-status ${item.status}`}>
+                    {EXPERIENCE_STATUS_NAMES[item.status] || item.status}
+                    {item.mode === "brief" ? " · 简介" : ""}
+                  </span>
+                  <button
+                    className="iv-session-delete"
+                    aria-label="删除面经"
+                    title="删除面经"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void removeExperience(item.id);
+                    }}
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
       </aside>
       <div className="interview-main">
         {error && (
@@ -768,6 +868,30 @@ export default function InterviewView({
             onChanged={refreshTranscripts}
             onDrill={drillReady ? openDrill : undefined}
           />
+        ) : side === "jingli" ? (
+          selectedExperience ? (
+            <ExperienceDetail
+              id={selectedExperience}
+              asrInstalled={asrInstalled}
+              onOpenSystemSettings={onOpenSystemSettings}
+              onChanged={refreshExperiences}
+              onDeleted={(id) => {
+                if (selectedExperience === id) setSelectedExperience("");
+                void refreshExperiences();
+              }}
+            />
+          ) : (
+            <ExperienceSearchPanel
+              asrInstalled={asrInstalled}
+              modelConfigured={modelConfigured}
+              onConfigureModel={onConfigureModel}
+              onOpenSystemSettings={onOpenSystemSettings}
+              onCreated={(ids) => {
+                void refreshExperiences();
+                if (ids.length === 1) setSelectedExperience(ids[0]);
+              }}
+            />
+          )
         ) : (
           <>
             {focusHint && (

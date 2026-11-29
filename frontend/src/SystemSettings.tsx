@@ -4,9 +4,13 @@ import {
   createBackup,
   date,
   deleteBackup,
+  downloadAsrModel,
   downloadBackup,
   getAppliedSyncSchedule,
+  getAsrStatus,
   getBackupStatus,
+  getTask,
+  installAsr,
   listLlmChannels,
   restoreBackup,
   saveAppliedSyncSchedule,
@@ -14,6 +18,7 @@ import {
 import type {
   AgentLimits,
   AppliedSyncSchedule,
+  AsrStatus,
   BackupStatus,
   LlmChannel,
   SystemSettings as SystemSettingsPayload,
@@ -680,7 +685,200 @@ export function SystemSettings() {
 
       <AppliedSyncPanel />
 
+      <AsrPanel />
+
       <BackupPanel />
     </section>
+  );
+}
+
+// 语音识别（ASR）面板（2026-11-29 面经）：faster-whisper 是可选依赖——安装与模型
+// 下载都由用户在此显式触发（轻量化承诺：不装不影响任何其他功能），档位与媒体
+// 保留写进系统设置键值。安装/下载是分钟级耗时，走后台任务 + 轮询。
+function AsrPanel() {
+  const settings = useSystemSettings();
+  const [status, setStatus] = useState<AsrStatus | null>(null);
+  const [taskId, setTaskId] = useState("");
+  const [taskMessage, setTaskMessage] = useState("");
+  const [busy, setBusy] = useState<"install" | "download" | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getAsrStatus()
+      .then((next) => {
+        if (active) setStatus(next);
+      })
+      .catch(() => {
+        /* 状态拉取失败不阻塞其他设置 */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 安装/下载任务轮询：终态即刷新状态探测（装完模型目录/依赖可用性都变了）。
+  useEffect(() => {
+    if (!taskId) return;
+    let stopped = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const data = await getTask(taskId);
+        if (stopped) return;
+        setTaskMessage(data.task.message);
+        if (data.task.status !== "running") {
+          window.clearInterval(timer);
+          setBusy(null);
+          setTaskId("");
+          if (data.task.status === "completed") toast(data.task.message || "完成");
+          else toast(data.task.message || "未完成，请查看日志", "error");
+          const next = await getAsrStatus();
+          if (!stopped) setStatus(next);
+        }
+      } catch {
+        /* 单次轮询失败忽略 */
+      }
+    }, 1500);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [taskId]);
+
+  async function startInstall() {
+    setBusy("install");
+    setTaskMessage("正在安装 faster-whisper…");
+    try {
+      const started = await installAsr();
+      if (started.already) {
+        setBusy(null);
+        setTaskMessage("");
+        toast("faster-whisper 已安装");
+        setStatus(await getAsrStatus());
+        return;
+      }
+      setTaskId(started.task_id);
+    } catch (error) {
+      setBusy(null);
+      setTaskMessage("");
+      toast((error as Error).message || "安装失败", "error");
+    }
+  }
+
+  async function startDownload() {
+    setBusy("download");
+    setTaskMessage(`正在下载 ${settings.asr_model} 模型…`);
+    try {
+      const started = await downloadAsrModel(settings.asr_model);
+      setTaskId(started.task_id);
+    } catch (error) {
+      setBusy(null);
+      setTaskMessage("");
+      toast((error as Error).message || "下载失败", "error");
+    }
+  }
+
+  const configured = status?.sizes.find((item) => item.key === settings.asr_model);
+
+  return (
+    <div className="paper-panel system-panel" aria-label="语音识别 ASR">
+      <div className="section-heading">
+        <div>
+          <h2>语音识别（ASR）</h2>
+          <p className="body-small muted">
+            面经功能的本地语音转写引擎（faster-whisper）。这是<b>可选组件</b>：
+            项目保持轻量，不安装不影响任何其他功能——面领会退化为按视频标题与简介分析；
+            安装后可解析视频语音，得到完整提问清单。模型缓存在项目目录
+            <code>{status?.model_dir || " .models/asr "}</code>。
+          </p>
+        </div>
+      </div>
+      {status && !status.installed && (
+        <div className="system-limit-field">
+          <button
+            type="button"
+            className="button primary"
+            disabled={busy !== null}
+            onClick={() => void startInstall()}
+          >
+            {busy === "install" ? "正在安装…" : "一键安装 faster-whisper"}
+          </button>
+          <p className="field-help">
+            安装到当前运行环境（pip），完成后无需重启即可使用；也可手动执行
+            <code> pip install faster-whisper </code>后重启实例。
+          </p>
+        </div>
+      )}
+      {status?.installed && (
+        <div className="system-limits-grid">
+          <div className="system-limit-field">
+            <label className="field-label">模型档位</label>
+            <div className="asr-size-list" role="radiogroup" aria-label="模型档位">
+              {status.sizes.map((item) => (
+                <label
+                  key={item.key}
+                  className={`asr-size-item${settings.asr_model === item.key ? " active" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="asr-model-size"
+                    checked={settings.asr_model === item.key}
+                    onChange={() =>
+                      void updateSystemSettings({ asr_model: item.key }).catch(
+                        (error) => toast((error as Error).message || "保存失败", "error"),
+                      )
+                    }
+                  />
+                  <span className="asr-size-body">
+                    <strong>
+                      {item.label}
+                      <span className="tiny-label muted"> 约 {item.size_mb}MB</span>
+                      {item.downloaded ? <span className="tiny-label"> · 已下载</span> : null}
+                    </strong>
+                    <span className="tiny-label muted">{item.note}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {!configured?.downloaded && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy !== null}
+                onClick={() => void startDownload()}
+              >
+                {busy === "download"
+                  ? "正在下载…"
+                  : `下载 ${settings.asr_model} 模型（约 ${configured?.size_mb ?? ""}MB）`}
+              </button>
+            )}
+            <p className="field-help">
+              档位在下次转写时生效；首次转写用到未下载的档位会自动下载到项目缓存目录。
+            </p>
+          </div>
+          <div className="system-limit-field">
+            <label className="agent-checkbox system-reasoning-toggle">
+              <input
+                type="checkbox"
+                checked={settings.experience_keep_media}
+                onChange={(event) =>
+                  void updateSystemSettings({ experience_keep_media: event.target.checked }).catch(
+                    (error) => toast((error as Error).message || "保存失败", "error"),
+                  )
+                }
+              />
+              <span>
+                保留已下载的视频文件{" "}
+                <span className="muted">默认转写成功即删以省空间；保留可免重下（占磁盘）</span>
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+      {taskMessage && (
+        <p className="body-small muted" role="status">
+          {taskMessage}
+        </p>
+      )}
+    </div>
   );
 }

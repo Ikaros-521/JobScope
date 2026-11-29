@@ -84,6 +84,9 @@ LOOKUP_PAGES = {
     'qcc_web': dict(name='企查查公开页', home='https://www.qcc.com'),
     'tyc_web': dict(name='天眼查公开页', home='https://www.tianyancha.com'),
     'aiqicha_web': dict(name='爱企查公开页', home='https://aiqicha.baidu.com'),
+    # 抖音（2026-11-29 面经采集）：搜索必须在项目浏览器里登录，douyin.search 自动拉起
+    # 时打开首页让用户扫码；采集本身由 douyin.py 自己监听，不走 PAGES 的岗位 mapper。
+    'douyin': dict(name='抖音', home='https://www.douyin.com'),
 }
 
 

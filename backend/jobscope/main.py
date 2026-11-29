@@ -4,6 +4,8 @@ import importlib
 import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Literal
@@ -29,11 +31,15 @@ from .run_registry import event_stream
 from .backup import BackupError, BackupStore
 from .chat import answer_question, model_configured
 from .chat_runs import GLOBAL_SCOPE, RunManager
+from . import asr
 from . import collect_service
 from . import company_merge
+from . import douyin
 from . import drill
 from . import resume_workshop as workshop
 from .bindings import ModelBindings, normalise_binding
+from .experience import experiences_digest_from, filter_candidates, new_experience
+from .experience_runs import ExperienceManager
 from .interview import assemble_material, company_brief_from, persona_cards
 from .interview_runs import InterviewManager, interview_scope, new_session
 from .prep_plan_runs import PrepAdjustManager, PrepPlanManager
@@ -41,11 +47,11 @@ from .transcript import parse_labeled_transcript
 from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
-from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput
+from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput
 from .repository import Repository, business_today, now
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
-from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_model_config, purpose_configured, use_config
+from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_model_config, get_purpose_config, purpose_configured, use_config
 
 
 setup_logs()
@@ -87,6 +93,7 @@ def create_app(data_dir=None):
     analyze_runs = AnalyzeManager(repo)
     interview_runs = InterviewManager(repo)
     transcript_runs = TranscriptManager(repo)
+    experience_runs = ExperienceManager(repo)
     prep_plan_runs = PrepPlanManager(repo)
     prep_adjust_runs = PrepAdjustManager(repo)
     outreach_runs = OutreachManager(repo)
@@ -101,6 +108,7 @@ def create_app(data_dir=None):
     app.state.analyze_runs = analyze_runs  # exposed for tests: join worker threads to avoid cross-test leaks
     app.state.interview_runs = interview_runs  # exposed for tests: join worker threads to avoid cross-test leaks
     app.state.transcript_runs = transcript_runs  # exposed for tests: join worker threads to avoid cross-test leaks
+    app.state.experience_runs = experience_runs  # exposed for tests: join worker threads to avoid cross-test leaks
     app.state.prep_plan_runs = prep_plan_runs  # exposed for tests: join worker threads to avoid cross-test leaks
     app.state.prep_adjust_runs = prep_adjust_runs  # exposed for tests: join worker threads to avoid cross-test leaks
     app.state.outreach_runs = outreach_runs  # exposed for tests: join worker threads to avoid cross-test leaks
@@ -1478,6 +1486,9 @@ def create_app(data_dir=None):
                                          repo.resume(), company_brief=company_brief_from(repo, data.company))
         else:
             material = assemble_material(None, repo.resume(), company_brief=company_brief_from(repo, data.company))
+        # 面经反哺出题（2026-11-29）：同公司/岗位的已完成面经摘录随材料注入，
+        # 出题参考真实提问方式；查无面经时为空串，材料结构与 prompt 行为不变。
+        material['experiences'] = experiences_digest_from(repo, material.get('company', ''), material.get('job_title', ''))
         if data.persona_id == 'gap':
             # 空窗期专题卡：把资料库启用的空窗经历条目注入材料，出题与面试官都以它为核实基准。
             from .gap_narrative import entries_block
@@ -1722,6 +1733,204 @@ def create_app(data_dir=None):
             return transcript_runs.cancel(run_id)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
+
+    # ---- 面经：抖音采集 → 本地 ASR（可选）→ LLM 分析。搜索走 tasks 轮询，分析走 run + SSE ----
+
+    @app.post('/api/experiences/search')
+    def search_experiences(data: ExperienceSearchInput):
+        """抖音面经搜索：浏览器采集耗时长，后台任务 + tasks 轮询（同 browser/collect 形态）。
+
+        task.result_status 保留 douyin 的细粒度状态（needs_login 等）供前端给出
+        「打开浏览器登录抖音」引导；candidates 随任务 payload 返回。
+        """
+        task = repo.create_task('douyin_jingli', data.keyword)
+
+        def report(count):
+            task.update(message=f'已读取 {count} 条候选视频')
+            repo.update_task(task)
+
+        def worker():
+            try:
+                outcome = douyin.search(data.keyword, data.limit, data_dir=data_dir, progress=report)
+                candidates = outcome.get('candidates') or []
+                note = ''
+                if data.pre_filter and outcome.get('status') == 'completed' and candidates:
+                    # 任务线程没有请求中间件的线程级配置（contextvar 不跨线程）：显式挂生效配置再初筛。
+                    with use_config(ModelSettings(repo).effective()):
+                        candidates, note = filter_candidates(get_purpose_config('analysis'), candidates)
+                done = outcome.get('status') == 'completed'
+                message = outcome.get('message') or ''
+                if note:
+                    message = f'{message.rstrip("。")}；{note}'
+                task.update(status='completed' if done else 'blocked', result_status=outcome.get('status', 'failed'),
+                            message=message or '搜索未完成', candidates=candidates)
+            except Exception:
+                logger.exception('面经搜索任务失败：%s', data.keyword)
+                task.update(status='failed', message='搜索未完成，请检查项目浏览器状态后重试')
+            repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"task": task}
+
+    @app.post('/api/experiences')
+    def create_experiences(data: ExperienceCreateInput):
+        """勾选候选入库（discovered 待分析）；aweme_id 幂等去重，绑定岗位时回填公司/岗位名。"""
+        created, skipped = [], 0
+        for candidate in data.candidates:
+            if repo.experience_by_aweme(candidate.aweme_id):
+                skipped += 1
+                continue
+            record = new_experience(candidate.model_dump(), data.keyword, job_id=data.job_id)
+            if data.job_id:
+                try:
+                    job = get_job(data.job_id)
+                    record['company'] = job.get('company', '')
+                    record['role'] = job.get('title', '')
+                except HTTPException:
+                    pass  # 岗位已被删：记录保留，公司/岗位留空由用户补
+            repo.save_interview_experience(record)
+            created.append(record)
+        if not created and skipped:
+            raise HTTPException(409, '所选视频都已在面经库中，无需重复添加')
+        return dict(created=created, skipped=skipped)
+
+    @app.get('/api/experiences')
+    def list_experiences(job_id: str = Query('', max_length=100), status: str = Query('', max_length=30)):
+        items = repo.interview_experiences()
+        if job_id:
+            items = [item for item in items if item['job_id'] == job_id]
+        if status:
+            items = [item for item in items if item['status'] == status]
+        return dict(experiences=items, asr_installed=asr.available())
+
+    def get_experience_or_404(experience_id):
+        record = repo.get_interview_experience(experience_id)
+        if record is None:
+            raise HTTPException(404, '面经不存在')
+        return record
+
+    @app.get('/api/experiences/{experience_id}')
+    def read_experience(experience_id: str = PathParam(max_length=100)):
+        record = get_experience_or_404(experience_id)
+        handle = experience_runs.active_for_experience(experience_id)
+        return dict(experience=record, active_run=handle.snapshot() if handle else None)
+
+    @app.patch('/api/experiences/{experience_id}')
+    def patch_experience(data: ExperiencePatchInput, experience_id: str = PathParam(max_length=100)):
+        record = get_experience_or_404(experience_id)
+        if experience_runs.active_for_experience(experience_id):
+            raise HTTPException(409, '面经正在分析中，请等待完成后再修改')
+        if data.company is not None:
+            record['company'] = data.company.strip()[:200]
+        if data.role is not None:
+            record['role'] = data.role.strip()[:200]
+        record = repo.save_interview_experience(record)
+        return dict(experience=record)
+
+    @app.delete('/api/experiences/{experience_id}')
+    def delete_experience(experience_id: str = PathParam(max_length=100)):
+        record = get_experience_or_404(experience_id)
+        if experience_runs.active_for_experience(experience_id):
+            raise HTTPException(409, '面经正在分析中，请先停止再删除')
+        repo.delete_interview_experience(experience_id)
+        if record.get('media_path'):
+            # 媒体缓存随记录清理；路径来自我们自己的相对拼接，先归一化再删，防异常 payload 越界。
+            try:
+                (Path(data_dir) / record['media_path']).resolve().unlink(missing_ok=True)
+            except OSError:
+                pass
+        return dict(ok=True)
+
+    @app.post('/api/experiences/{experience_id}/analyze')
+    def analyze_experience_route(experience_id: str = PathParam(max_length=100)):
+        record = get_experience_or_404(experience_id)
+        if record['status'] in ('downloading', 'transcribing', 'analyzing'):
+            raise HTTPException(409, '该面经已在分析中')
+        if not purpose_configured('analysis'):
+            raise HTTPException(400, '面经分析需要先在设置中心绑定分析模型')
+        try:
+            handle = experience_runs.start_analyze(record)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return dict(run_id=handle.id, experience_id=experience_id)
+
+    @app.get('/api/experiences/runs/{run_id}')
+    def experience_run_status(run_id: str = PathParam(max_length=100)):
+        handle = experience_runs.get(run_id)
+        if handle is None:
+            raise HTTPException(404, '运行不存在或已结束')
+        return handle.snapshot()
+
+    @app.get('/api/experiences/runs/{run_id}/stream')
+    def experience_run_stream(run_id: str = PathParam(max_length=100)):
+        try:
+            generator = experience_runs.stream(run_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+        return StreamingResponse(generator(), media_type='text/event-stream',
+                                 headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+    @app.post('/api/experiences/runs/{run_id}/cancel')
+    def cancel_experience_run(run_id: str = PathParam(max_length=100)):
+        try:
+            return experience_runs.cancel(run_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    # ---- ASR 设置（可选依赖）：状态探测 / 一键安装 / 模型预下载，全部后台任务 + tasks 轮询 ----
+
+    @app.get('/api/asr/status')
+    def asr_status():
+        settings = SystemSettingsStore(repo).effective()
+        return asr.status(settings.get('asr_model'))
+
+    @app.post('/api/asr/install')
+    def install_asr():
+        """pip 安装 faster-whisper 到当前解释器环境：分钟级耗时，后台任务 + 轮询。"""
+        if asr.available():
+            return dict(task_id='', already=True)
+        task = repo.create_task('asr_install', 'faster-whisper')
+
+        def worker():
+            try:
+                proc = subprocess.run([sys.executable, '-m', 'pip', 'install', 'faster-whisper'],
+                                      capture_output=True, text=True, timeout=1800)
+                tail = ((proc.stdout or '') + '\n' + (proc.stderr or ''))[-1500:]
+                # pip 装完后同进程的 import 缓存可能还是旧目录清单，必须失效后再探测。
+                importlib.invalidate_caches()
+                if proc.returncode == 0 and asr.available():
+                    task.update(status='completed', message='faster-whisper 安装完成', log=tail)
+                else:
+                    task.update(status='failed', message='安装未成功；请手动执行 pip install faster-whisper 后重启实例', log=tail)
+            except Exception as exc:
+                logger.exception('ASR 安装任务失败')
+                task.update(status='failed', message=f'安装失败：{exc}')
+            repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(task_id=task['id'])
+
+    @app.post('/api/asr/models/{size}/download')
+    def download_asr_model(size: str = PathParam(pattern='^(tiny|base|small|medium)$', max_length=10)):
+        """预下载指定档位模型到项目 .models/asr/（首次转写也会自动下载，这里只是提前做）。"""
+        if not asr.available():
+            raise HTTPException(400, '尚未安装 faster-whisper；请先在设置中心安装')
+        task = repo.create_task('asr_model_download', size)
+
+        def worker():
+            try:
+                def report(info):
+                    task.update(message=f"正在下载 {info.get('size')} 模型（约 {info.get('size_mb')}MB），完成后自动校验")
+                    repo.update_task(task)
+                asr.download_model(size, progress=report)
+                task.update(status='completed', message='模型下载完成')
+            except Exception as exc:
+                logger.exception('ASR 模型下载失败：%s', size)
+                task.update(status='failed', message=f'模型下载失败：{exc}')
+            repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(task_id=task['id'])
 
     @app.get('/api/jobs/{job_id}/reports')
     def job_reports(job_id: str = PathParam(max_length=100)):

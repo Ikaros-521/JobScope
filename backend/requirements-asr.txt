@@ -1,0 +1,8 @@
+# 面经功能的可选 ASR 依赖（2026-11-29）：faster-whisper 本地语音转写。
+# 项目保持轻量化——主 requirements.txt 不含本文件；不安装不影响任何其他功能
+# （面经自动退化为按视频标题与简介分析）。二选一：
+#   1. 设置中心「系统」页签 → 语音识别（ASR） → 一键安装（写进当前运行环境）
+#   2. 手动安装：..\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
+# 模型在首次转写/手动下载时落到项目根 .models/asr/（约 75MB~1.5GB，视档位）；
+# 音频解码走 PyAV（本依赖自带），不需要系统 ffmpeg。
+faster-whisper>=1.0,<2.0

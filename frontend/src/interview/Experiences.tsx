@@ -1,0 +1,548 @@
+// 面经工作区（2026-11-29）：抖音面经视频搜索勾选 → 下载/转写/分析 → markdown 面经。
+// 搜索面板（无选中记录时）与详情视图（选中后，SSE 流式）各一个导出组件，
+// 由 InterviewView 的第三个分段编排：左栏是面经记录列表，右侧按选中态二选一。
+// 轻量化口径：ASR 是可选依赖——未安装时给出明确提示并支持「仅简介分析」降级。
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Icon } from "../Icon";
+import { Markdown } from "../chat/Markdown";
+import { Button } from "../ui";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { toast } from "../toast";
+import {
+  analyzeExperience,
+  cancelExperienceRun,
+  createExperiences,
+  deleteExperience,
+  getExperience,
+  getTask,
+  openExperienceRunStream,
+  patchExperience,
+  post,
+  searchExperiences,
+} from "../api";
+import type { Experience, ExperienceCandidate } from "../api";
+import { EXPERIENCE_STAGE_NAMES, EXPERIENCE_STATUS_NAMES } from "./shared";
+
+function durationText(seconds: number) {
+  if (!seconds) return "";
+  const minutes = Math.floor(seconds / 60);
+  return minutes >= 1 ? `${minutes} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+}
+
+// 统一的轻量化提示条：ASR 未安装不阻塞功能，给口径与去设置中心的入口。
+function AsrBanner({
+  onOpenSystemSettings,
+}: {
+  onOpenSystemSettings: () => void;
+}) {
+  return (
+    <div className="iv-asr-banner" role="status">
+      <Icon name="mic" size={16} />
+      <span>
+        未安装本地语音识别（ASR）。不装也能用：将按视频<b>标题与简介</b>生成简介版面经；
+        安装后可解析视频语音，得到完整提问清单。功能保持轻量，按需安装即可。
+      </span>
+      <button className="text-button" onClick={onOpenSystemSettings}>
+        前往设置
+      </button>
+    </div>
+  );
+}
+
+export function ExperienceSearchPanel({
+  asrInstalled,
+  modelConfigured,
+  onConfigureModel,
+  onOpenSystemSettings,
+  onCreated,
+}: {
+  asrInstalled: boolean;
+  modelConfigured: boolean;
+  onConfigureModel: () => void;
+  onOpenSystemSettings: () => void;
+  onCreated: (ids: string[]) => void;
+}) {
+  const [keyword, setKeyword] = useState("");
+  const [limit, setLimit] = useState(15);
+  const [preFilter, setPreFilter] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [taskId, setTaskId] = useState("");
+  const [task, setTask] = useState<{ status: string; message: string; result_status?: string } | null>(
+    null,
+  );
+  const [candidates, setCandidates] = useState<ExperienceCandidate[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [creating, setCreating] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState("");
+
+  // 搜索任务轮询：completed/blocked/failed 任一终态即停，候选随任务返回。
+  useEffect(() => {
+    if (!taskId) return;
+    let stopped = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const data = await getTask(taskId);
+        if (stopped) return;
+        setTask(data.task);
+        if (data.task.status !== "running") {
+          window.clearInterval(timer);
+          setSearching(false);
+          setCandidates(data.task.candidates ?? []);
+          setSelected(new Set());
+        }
+      } catch {
+        /* 单次轮询失败忽略，下一轮再试 */
+      }
+    }, 1200);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [taskId]);
+
+  async function runSearch() {
+    if (!keyword.trim()) return;
+    setSearching(true);
+    setTask(null);
+    setCandidates([]);
+    setError("");
+    try {
+      const started = await searchExperiences(keyword.trim(), limit, preFilter);
+      setTaskId(started.task.id);
+      setTask(started.task);
+    } catch (err) {
+      setError((err as Error).message);
+      setSearching(false);
+    }
+  }
+
+  async function openBrowser() {
+    setOpening(true);
+    try {
+      const result = await post<{ message: string }>("/browser/start?source=douyin");
+      toast(result.message);
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  async function saveSelected() {
+    const chosen = candidates.filter((item) => selected.has(item.aweme_id));
+    if (!chosen.length) return;
+    setCreating(true);
+    setError("");
+    try {
+      const data = await createExperiences(keyword.trim(), chosen);
+      toast(
+        `已加入面经库 ${data.created.length} 条${data.skipped ? `，跳过重复 ${data.skipped} 条` : ""}`,
+      );
+      setCandidates([]);
+      setTask(null);
+      setTaskId("");
+      onCreated(data.created.map((item) => item.id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  const blocked = task && task.status !== "running" && task.status !== "completed";
+  const needsBrowser =
+    blocked && (task?.result_status === "needs_login" || task?.result_status === "needs_verification");
+
+  return (
+    <div className="experience-workspace">
+      <h1 className="sr-only">面经采集</h1>
+      {!modelConfigured && (
+        <div className="iv-asr-banner" role="status">
+          <Icon name="settings" size={16} />
+          <span>面经分析需要先绑定「分析」模型。</span>
+          <button className="text-button" onClick={onConfigureModel}>
+            去设置
+          </button>
+        </div>
+      )}
+      {!asrInstalled && <AsrBanner onOpenSystemSettings={onOpenSystemSettings} />}
+      <div className="paper-panel experience-search">
+        <div className="experience-search-row">
+          <input
+            className="text-input grow"
+            placeholder="公司名 / 岗位 + 面经，如「字节跳动 后端 面经」"
+            value={keyword}
+            maxLength={100}
+            onChange={(event) => setKeyword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !searching) void runSearch();
+            }}
+          />
+          <label className="tiny-label experience-limit">
+            条数
+            <input
+              className="text-input"
+              type="number"
+              min={5}
+              max={40}
+              value={limit}
+              onChange={(event) =>
+                setLimit(Math.max(5, Math.min(40, Number(event.target.value) || 15)))
+              }
+            />
+          </label>
+          <label className="tiny-label experience-filter-toggle">
+            <input
+              type="checkbox"
+              checked={preFilter}
+              onChange={(event) => setPreFilter(event.target.checked)}
+            />
+            模型初筛
+          </label>
+          <Button
+            className="button primary"
+            busy={searching}
+            disabled={!keyword.trim()}
+            onClick={() => void runSearch()}
+          >
+            搜索
+          </Button>
+        </div>
+        <p className="tiny-label muted">
+          搜索会打开项目浏览器访问抖音；首次使用需在弹出的窗口登录抖音。
+        </p>
+        {searching && (
+          <div className="experience-task-line">
+            <span className="spinner" />
+            <span>{task?.message || "正在打开抖音搜索…"}</span>
+          </div>
+        )}
+        {!searching && blocked && task && (
+          <div className="experience-task-line blocked">
+            <span>{task.message}</span>
+            {needsBrowser && (
+              <Button
+                className="button secondary"
+                busy={opening}
+                onClick={() => void openBrowser()}
+              >
+                <Icon name="globe" size={15} />
+                打开浏览器登录抖音
+              </Button>
+            )}
+          </div>
+        )}
+        {candidates.length > 0 && (
+          <>
+            <div className="experience-candidates">
+              {candidates.map((item) => (
+                <label
+                  key={item.aweme_id}
+                  className={`experience-candidate${selected.has(item.aweme_id) ? " active" : ""}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.aweme_id)}
+                    onChange={(event) => {
+                      const next = new Set(selected);
+                      if (event.target.checked) next.add(item.aweme_id);
+                      else next.delete(item.aweme_id);
+                      setSelected(next);
+                    }}
+                  />
+                  <div className="experience-candidate-body">
+                    <strong>
+                      {item.recommended ? <span className="iv-recommended">荐</span> : null}
+                      {item.title}
+                    </strong>
+                    <span className="tiny-label muted">
+                      @{item.author || "未知"}
+                      {item.duration_sec ? ` · ${durationText(item.duration_sec)}` : ""}
+                      {item.digg_count ? ` · 赞 ${item.digg_count}` : ""}
+                    </span>
+                  </div>
+                </label>
+              ))}
+            </div>
+            <div className="experience-candidates-actions">
+              <span className="tiny-label muted">已选 {selected.size} / {candidates.length}</span>
+              <Button
+                className="button primary"
+                busy={creating}
+                disabled={selected.size === 0}
+                onClick={() => void saveSelected()}
+              >
+                加入面经库
+              </Button>
+            </div>
+          </>
+        )}
+        {error && <div className="iv-error">{error}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function ExperienceDetail({
+  id,
+  asrInstalled,
+  onOpenSystemSettings,
+  onChanged,
+  onDeleted,
+}: {
+  id: string;
+  asrInstalled: boolean;
+  onOpenSystemSettings: () => void;
+  onChanged: () => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [experience, setExperience] = useState<Experience | null>(null);
+  const [company, setCompany] = useState("");
+  const [role, setRole] = useState("");
+  const [runId, setRunId] = useState("");
+  const [stage, setStage] = useState("");
+  const [note, setNote] = useState("");
+  const [live, setLive] = useState(""); // 流式中的 markdown 草稿（done 后由持久化版本接替）
+  const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savingMeta, setSavingMeta] = useState(false);
+  const streamRef = useRef<EventSource | null>(null);
+
+  const closeStream = useCallback(() => {
+    streamRef.current?.close();
+    streamRef.current = null;
+    setRunId("");
+    setStage("");
+    setNote("");
+    setLive("");
+  }, []);
+
+  // load 与 attach 相互引用：attach 经 loadRef 解环（事件 done 后重取详情）。
+  const loadRef = useRef<() => Promise<void>>(async () => {});
+
+  const attach = useCallback(
+    (attachId: string) => {
+      streamRef.current?.close();
+      setRunId(attachId);
+      setLive("");
+      const source = openExperienceRunStream(attachId, (event, data) => {
+        if (event === "progress") {
+          setStage(String(data.stage ?? ""));
+          if (data.note) setNote(String(data.note));
+          if (data.stage === "transcribed") setStage("");
+        } else if (event === "delta") {
+          setLive((value) => value + String(data.text ?? ""));
+        } else if (event === "done" || event === "error" || event === "cancelled") {
+          closeStream();
+          void loadRef.current();
+          onChanged();
+          if (event === "error") setError(String(data.message ?? "分析失败"));
+        }
+      });
+      streamRef.current = source;
+    },
+    [closeStream, onChanged],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      const detail = await getExperience(id);
+      setExperience(detail.experience);
+      setCompany(detail.experience.company);
+      setRole(detail.experience.role);
+      setError(detail.experience.error || "");
+      // 后台仍在跑（切走再回来）：重连事件流续播，无需用户操作。
+      if (detail.active_run && !detail.active_run.done && streamRef.current === null) {
+        attach(detail.active_run.run_id);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }, [id, attach]);
+
+  loadRef.current = load;
+
+  useEffect(() => {
+    setExperience(null);
+    closeStream();
+    void load();
+    return closeStream;
+  }, [id, closeStream, load]);
+
+  async function startAnalyze() {
+    setError("");
+    try {
+      const started = await analyzeExperience(id);
+      attach(started.run_id);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function cancelRun() {
+    if (!runId) return;
+    try {
+      await cancelExperienceRun(runId);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function saveMeta() {
+    setSavingMeta(true);
+    try {
+      const data = await patchExperience(id, { company, role });
+      setExperience(data.experience);
+      toast("已保存，出题注入会按新公司/岗位匹配");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingMeta(false);
+    }
+  }
+
+  async function remove() {
+    try {
+      await deleteExperience(id);
+      onDeleted(id);
+    } catch (err) {
+      setError((err as Error).message);
+      setConfirmDelete(false);
+    }
+  }
+
+  if (!experience) {
+    return (
+      <div className="experience-workspace">
+        <div className="experience-loading">
+          <span className="spinner" />
+        </div>
+      </div>
+    );
+  }
+
+  const running = Boolean(runId);
+  const analysis = experience.analysis?.markdown || "";
+
+  return (
+    <div className="experience-workspace">
+      <div className="paper-panel experience-head">
+        <div className="experience-head-top">
+          <strong className="experience-title">{experience.title}</strong>
+          <span className={`iv-status ${experience.status}`}>
+            {EXPERIENCE_STATUS_NAMES[experience.status] || experience.status}
+            {experience.mode === "brief" ? " · 简介版" : ""}
+          </span>
+        </div>
+        <p className="tiny-label muted">
+          @{experience.author || "未知"}
+          {experience.duration_sec ? ` · ${durationText(experience.duration_sec)}` : ""}
+          {experience.digg_count ? ` · 赞 ${experience.digg_count}` : ""}
+          {experience.keyword ? ` · 关键词「${experience.keyword}」` : ""}
+          {experience.asr_meta ? ` · 转写 ${experience.asr_meta.model}` : ""}
+        </p>
+        <div className="experience-meta-row">
+          <label className="tiny-label">
+            公司
+            <input
+              className="text-input"
+              value={company}
+              maxLength={200}
+              placeholder="用于出题注入匹配"
+              onChange={(event) => setCompany(event.target.value)}
+            />
+          </label>
+          <label className="tiny-label">
+            岗位
+            <input
+              className="text-input"
+              value={role}
+              maxLength={200}
+              placeholder="如 后端开发"
+              onChange={(event) => setRole(event.target.value)}
+            />
+          </label>
+          <Button
+            className="button secondary small"
+            busy={savingMeta}
+            disabled={running}
+            onClick={() => void saveMeta()}
+          >
+            保存
+          </Button>
+          {experience.url && (
+            <a className="text-button" href={experience.url} target="_blank" rel="noreferrer">
+              原视频
+            </a>
+          )}
+        </div>
+        <div className="experience-actions">
+          {running ? (
+            <>
+              <span className="experience-stage">
+                <span className="spinner" />
+                {EXPERIENCE_STAGE_NAMES[stage] || "处理中…"}
+              </span>
+              <Button className="button secondary small" onClick={() => void cancelRun()}>
+                取消
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                className="button primary small"
+                onClick={() => void startAnalyze()}
+              >
+                {experience.status === "done" ? "重新分析" : "开始分析"}
+              </Button>
+              <Button
+                className="button secondary small"
+                onClick={() => setConfirmDelete(true)}
+              >
+                删除
+              </Button>
+            </>
+          )}
+        </div>
+        {note && !running && <p className="tiny-label muted">{note}</p>}
+        {error && <div className="iv-error">{error}</div>}
+      </div>
+      {!asrInstalled && <AsrBanner onOpenSystemSettings={onOpenSystemSettings} />}
+      {(live || analysis) && (
+        <div className="paper-panel experience-analysis">
+          <h2 className="panel-title">
+            面经整理{experience.analysis?.mode === "brief" ? "（简介版）" : ""}
+          </h2>
+          <Markdown content={live || analysis} />
+          {live && (
+            <div className="iv-live-tail">
+              <span className="iv-skeleton">
+                <i />
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+      {experience.transcript && (
+        <details className="paper-panel experience-transcript">
+          <summary className="tiny-label">语音逐字稿（{experience.asr_segments.length} 段）</summary>
+          <p className="body-small">{experience.transcript}</p>
+        </details>
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          danger
+          title="删除面经"
+          message="会同时删除已生成的面经整理与转写缓存，不可恢复。"
+          confirmLabel="删除"
+          onConfirm={() => {
+            setConfirmDelete(false);
+            void remove();
+          }}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
+    </div>
+  );
+}

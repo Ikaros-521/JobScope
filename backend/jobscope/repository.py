@@ -82,6 +82,8 @@ class Repository:
                 CREATE TABLE IF NOT EXISTS requirement_overrides (job_id TEXT NOT NULL REFERENCES jobs(id), quote_digest TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY(job_id, quote_digest));
                 CREATE TABLE IF NOT EXISTS interview_sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS interview_transcripts (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+                -- 面经（2026-11-29）：抖音面试经验视频采集→ASR→LLM 分析的单条记录（payload JSON 快照）。
+                CREATE TABLE IF NOT EXISTS interview_experiences (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS job_pipeline_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id), from_status TEXT NOT NULL DEFAULT '', to_status TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS outreach_versions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), kind TEXT NOT NULL, text TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS gap_narratives (id TEXT PRIMARY KEY, origin TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', job_title TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -726,6 +728,74 @@ class Repository:
     def delete_interview_transcript(self, transcript_id):
         with self.connection() as conn:
             return conn.execute('DELETE FROM interview_transcripts WHERE id=?', (transcript_id,)).rowcount > 0
+
+    # ---- 面经：抖音面试经验视频（payload JSON 快照，interview_transcripts 同款模式） ----
+
+    def save_interview_experience(self, experience):
+        experience = {**experience, 'updated_at': now()}
+        with self.connection() as conn:
+            conn.execute('INSERT INTO interview_experiences (id,payload,updated_at) VALUES (?,?,?) '
+                         'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at',
+                         (experience['id'], json.dumps(experience, ensure_ascii=False), experience['updated_at']))
+        return experience
+
+    def interview_experiences(self, limit=200):
+        """面经摘要（新→旧）：列表页只要来源锚点与状态，不解析完整 payload 的逐字稿与分析。"""
+        with self.connection() as conn:
+            rows = conn.execute('SELECT id, payload FROM interview_experiences ORDER BY updated_at DESC LIMIT ?', (limit,)).fetchall()
+        result = []
+        for row in rows:
+            payload = json.loads(row['payload'])
+            result.append(dict(id=row['id'], aweme_id=payload.get('aweme_id', ''), source=payload.get('source', 'douyin'),
+                               keyword=payload.get('keyword', ''), job_id=payload.get('job_id', ''),
+                               company=payload.get('company', ''), role=payload.get('role', ''),
+                               title=payload.get('title', ''), author=payload.get('author', ''),
+                               url=payload.get('url', ''), duration_sec=payload.get('duration_sec', 0),
+                               digg_count=payload.get('digg_count', 0), status=payload.get('status', 'discovered'),
+                               error=payload.get('error', ''), mode=payload.get('mode', ''),
+                               has_analysis=bool(payload.get('analysis')), created_at=payload.get('created_at', ''),
+                               updated_at=payload.get('updated_at', '')))
+        return result
+
+    def get_interview_experience(self, experience_id):
+        with self.connection() as conn:
+            row = conn.execute('SELECT payload FROM interview_experiences WHERE id=?', (experience_id,)).fetchone()
+        return json.loads(row['payload']) if row else None
+
+    def experience_by_aweme(self, aweme_id):
+        """幂等闸：同一抖音视频在库里只留一条面经记录。"""
+        with self.connection() as conn:
+            row = conn.execute('SELECT payload FROM interview_experiences WHERE json_extract(payload, \'$.aweme_id\')=?', (str(aweme_id),)).fetchone()
+        return json.loads(row['payload']) if row else None
+
+    def experiences_matching(self, company, job_title):
+        """出题注入查询：done 状态、按公司名（互为子串）或岗位词交集匹配，新→旧。
+
+        数据量级是个位数到几十条，全量扫描 payload 后内存过滤即可，不值得加索引。
+        """
+        company_key = (company or '').strip().casefold()
+        title_key = (job_title or '').strip().casefold()
+        title_tokens = {token for token in re.split(r'[\s/·、，,（）()\-]+', title_key) if len(token) >= 2}
+        with self.connection() as conn:
+            rows = conn.execute('SELECT payload FROM interview_experiences ORDER BY updated_at DESC').fetchall()
+        matched = []
+        for row in rows:
+            payload = json.loads(row['payload'])
+            if payload.get('status') != 'done':
+                continue
+            rec_company = (payload.get('company') or '').strip().casefold()
+            rec_words = ' '.join(filter(None, [payload.get('company', ''), payload.get('role', ''),
+                                               payload.get('keyword', ''), payload.get('title', '')])).casefold()
+            hit = bool(company_key and rec_company and (company_key in rec_company or rec_company in company_key))
+            if not hit and title_tokens:
+                hit = sum(1 for token in title_tokens if token in rec_words) >= max(1, len(title_tokens) // 2)
+            if hit:
+                matched.append(payload)
+        return matched
+
+    def delete_interview_experience(self, experience_id):
+        with self.connection() as conn:
+            return conn.execute('DELETE FROM interview_experiences WHERE id=?', (experience_id,)).rowcount > 0
 
     def save_report(self, report):
         with self.connection() as conn:

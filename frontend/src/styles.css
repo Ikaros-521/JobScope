@@ -12701,6 +12701,240 @@ mark.search-hit {
   font-size: 12px;
 }
 
+/* ── 面经（2026-11-29）：抖音采集 → 本地 ASR（可选）→ LLM 分析 ── */
+/* 轻量化提示条（ASR 未安装/模型未绑定）：不阻塞功能，只给口径与入口 */
+.iv-asr-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid #dfd4b8;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.6;
+  margin-bottom: 8px;
+}
+.iv-asr-banner .text-button {
+  flex-shrink: 0;
+  min-height: 24px;
+  padding: 0;
+  font-size: 12px;
+}
+.experience-workspace {
+  /* 面经工作台壳：jingli 模式主区的唯一直子，必须自己接住弹性链（.iv-real 同款，
+     缺了整条滚动就静默消失——见 workbench flex chain 教训） */
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 2px;
+}
+.experience-search {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.experience-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.experience-search-row .grow {
+  flex: 1;
+  min-width: 220px;
+}
+.experience-limit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.experience-limit input {
+  width: 64px;
+}
+.experience-filter-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.experience-task-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.experience-task-line .spinner {
+  width: 14px;
+  height: 14px;
+}
+/* 搜索被登录墙/风控挡住：给消息 + 「打开浏览器登录抖音」入口 */
+.experience-task-line.blocked {
+  color: #9a6b1f;
+}
+.experience-candidates {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line, #e8e5da);
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.experience-candidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line, #e8e5da);
+  cursor: pointer;
+  font-size: 13px;
+}
+.experience-candidate:last-child {
+  border-bottom: 0;
+}
+.experience-candidate.active {
+  background: var(--accent-soft);
+}
+.experience-candidate input {
+  margin-top: 3px;
+}
+.experience-candidate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.experience-candidate-body strong {
+  font-weight: 600;
+  line-height: 1.5;
+}
+.experience-candidates-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+/* LLM 初筛标记徽标（行内小字，不挤标题） */
+.iv-recommended {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.experience-loading {
+  display: flex;
+  justify-content: center;
+  padding: 32px 0;
+}
+.experience-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.experience-head-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.experience-title {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.experience-meta-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.experience-meta-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.experience-meta-row input {
+  width: 180px;
+}
+.experience-meta-row .text-button {
+  min-height: 30px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+.experience-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.experience-stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.experience-stage .spinner {
+  width: 14px;
+  height: 14px;
+}
+.experience-analysis h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+/* 逐字稿折叠面板：默认收起，核对原文时展开 */
+.experience-transcript {
+  padding: 10px 14px;
+}
+.experience-transcript summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.experience-transcript p {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  line-height: 1.8;
+}
+/* 设置中心 ASR 面板的档位单选卡（SystemSettings 复用 system-panel 骨架） */
+.asr-size-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.asr-size-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.asr-size-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.asr-size-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* ── 行动处方与今日行动（2026-11-22）：漏斗数据 → 可执行动作 ── */
 .pipeline-prescriptions {
   flex-basis: 100%;

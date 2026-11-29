@@ -16,6 +16,8 @@ const DEFAULTS: SystemSettings = {
   market_source: "official",
   agent_fallback_channel: "",
   chat_memory_enabled: true,
+  asr_model: "small",
+  experience_keep_media: false,
 };
 
 let current: SystemSettings = {

@@ -66,6 +66,10 @@ class SystemSettingsInput(BaseModel):
     # 对话记忆（2026-11-25）：对话完成后自动提取跨会话用户事实/约束并在新会话召回注入；
     # 管理入口在「个人资料库」页的对话记忆分区（列表/启停/删除/清空）。
     chat_memory_enabled: bool = True
+    # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
+    # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
+    asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
+    experience_keep_media: bool = False
 
 
 class LlmChannelInput(BaseModel):
@@ -567,7 +571,8 @@ class SystemSettingsStore:
 
     def effective(self):
         result = dict(chat_display_mode='merged', show_reasoning=True, agent_limits=dict(AGENT_LIMIT_DEFAULTS),
-                      market_source='official', agent_fallback_channel='', chat_memory_enabled=True)
+                      market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
+                      asr_model='small', experience_keep_media=False)
         with self.repo.connection() as conn:
             for row in conn.execute('SELECT key,payload FROM system_settings'):
                 saved = json.loads(row[1])
@@ -595,4 +600,8 @@ class SystemSettingsStore:
                          ('agent_fallback_channel', json.dumps(fallback_channel)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('chat_memory_enabled', json.dumps(bool(data.chat_memory_enabled))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('asr_model', json.dumps(data.asr_model)))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('experience_keep_media', json.dumps(bool(data.experience_keep_media))))
         return self.effective()

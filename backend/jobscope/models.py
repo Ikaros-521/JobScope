@@ -209,6 +209,37 @@ class TranscriptSegmentsInput(RequestModel):
     segments: list[TranscriptSegmentInput] = Field(min_length=1, max_length=400)
 
 
+class ExperienceCandidateInput(RequestModel):
+    """搜索候选（2026-11-29 面经）：前端从搜索任务结果回传勾选项，字段同 douyin._parse_search_payload。"""
+    aweme_id: str = Field(min_length=1, max_length=40)
+    title: str = Field(default='', max_length=300)
+    desc: str = Field(default='', max_length=1200)
+    author: str = Field(default='', max_length=120)
+    url: str = Field(default='', max_length=500)
+    duration_sec: int = Field(default=0, ge=0, le=86400)
+    digg_count: int = Field(default=0, ge=0)
+
+
+class ExperienceSearchInput(RequestModel):
+    """抖音面经搜索：关键词 + 上限；pre_filter 开启后由「分析」绑定模型按标题初筛标记。"""
+    keyword: str = Field(min_length=1, max_length=100)
+    limit: int = Field(default=15, ge=1, le=40)
+    pre_filter: bool = False
+
+
+class ExperienceCreateInput(RequestModel):
+    """勾选候选入库（discovered 待分析）；job_id 可选绑定岗位并回填公司/岗位名。"""
+    keyword: str = Field(default='', max_length=100)
+    job_id: str = Field(default='', max_length=100)
+    candidates: list[ExperienceCandidateInput] = Field(min_length=1, max_length=20)
+
+
+class ExperiencePatchInput(RequestModel):
+    """面经元信息修正：公司/岗位名供出题注入按公司匹配，分析状态不可经此改。"""
+    company: str | None = Field(default=None, max_length=200)
+    role: str | None = Field(default=None, max_length=200)
+
+
 class ModelBindingInput(RequestModel):
     """功能级模型绑定：channel 指向已存渠道+模型；embedding 另有 local；抽取/分析可 disabled/inherit。"""
     purpose: Literal["agent", "embedding", "extraction", "analysis"]

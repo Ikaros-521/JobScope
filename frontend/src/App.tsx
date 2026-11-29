@@ -753,6 +753,7 @@ export default function App() {
               deepLink={interviewRequest}
               modelConfigured={modelConfigured}
               onConfigureModel={configureModel}
+              onOpenSystemSettings={() => openSettings("system")}
             />
           </LazyPane>
         )}
