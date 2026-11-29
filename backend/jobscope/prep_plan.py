@@ -9,10 +9,10 @@
 import json
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from . import failure_museum
-from .repository import business_today, now
+from .repository import BUSINESS_TZ, business_today, now
 
 DAYS_CHOICES = (7, 14, 28)
 DEFAULT_DAYS = 14
@@ -41,6 +41,14 @@ _PUNCT = re.compile(r'[\s，。、；：,.!！?？（）()「」【】\[\]{}<>�
 def _date():
     """业务日（东八区 business_today）：与前端本地日期同口径，pipeline_today_counts 同此。"""
     return business_today()
+
+
+def _stamp_day(iso):
+    """UTC 落库时刻 → 东八区业务日。落库一律 UTC（repository.now），直接取前 10 位
+    是 UTC 日期——本地 00:00–08:00 窗口它比业务日早一天，「同日」会判成「非同日」：
+    幂等失效（0-8 点每次打开都重排计划）、streak 断档。比较前必须换算到业务时区。
+    """
+    return datetime.fromisoformat(iso).astimezone(BUSINESS_TZ).date().isoformat()
 
 
 def _key(text):
@@ -306,7 +314,7 @@ def idempotent_plan(repo, prefs=None, allow_llm=True):
     """
     prefs = normalize_prefs(prefs)
     existing = repo.active_prep_plan()
-    if not (existing and existing.get('created_at', '')[:10] == _date()):
+    if not (existing and existing.get('created_at') and _stamp_day(existing['created_at']) == _date()):
         return None
     wanted = collect_focus(repo)[1]
     same_prefs = normalize_prefs(existing.get('prefs')) == prefs
@@ -468,7 +476,7 @@ def apply_adjustments(repo, plan, changes):
 
 def _streak(tasks):
     """连续天数：以「当天有 ≥1 个必做任务完成」为准；今天未完成从昨天起算，不打断当天。"""
-    done_days = {task['completed_at'][:10] for task in tasks
+    done_days = {_stamp_day(task['completed_at']) for task in tasks
                  if task['status'] == 'done' and task['required'] and task['completed_at']}
     if not done_days:
         return 0, 0

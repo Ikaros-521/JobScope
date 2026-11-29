@@ -19,7 +19,7 @@ from jobscope import prep_plan_llm
 from jobscope.prep_plan import apply_adjustments, auto_complete_mock, collect_focus, generate, idempotent_plan, snapshot
 from jobscope.prep_plan_adjust import MARKER, parse_changes
 from jobscope.prep_plan_llm import DiagnosisProbe
-from jobscope.repository import Repository, business_today, now
+from jobscope.repository import BUSINESS_TZ, Repository, business_today, now
 
 
 @pytest.fixture
@@ -129,12 +129,15 @@ def test_task_status_flow_and_snapshot(client, repo):
 def test_streak_counts_required_done_days(repo):
     plan = generate(repo)
     tasks = repo.prep_tasks(plan['id'])
-    today = datetime.now(timezone.utc).date()
+    # 完成时刻按业务时区造（本地 10:00）：streak 以业务日归档（_stamp_day），
+    # 造数也得用业务「昨天/前天」——00:00–08:00 窗口 UTC 日期比业务日早一天，
+    # 用 UTC 造数会在业务日历上留下空洞，误报断档。
+    today = datetime.now(BUSINESS_TZ).date()
     # 昨天、前天的必做 mock 各完成一次；今天未完成 → streak 从昨天起算，不能判为断档。
     for offset, task in enumerate((task for task in tasks if task['kind'] == 'mock'), start=1):
         if offset > 2:
             break
-        stamp = (today - timedelta(days=offset)).isoformat() + 'T10:00:00+00:00'
+        stamp = (today - timedelta(days=offset)).isoformat() + 'T10:00:00+08:00'
         with repo.connection() as conn:
             conn.execute('UPDATE prep_tasks SET status=?, completed_at=? WHERE id=?', ('done', stamp, task['id']))
     data = snapshot(repo)
@@ -144,7 +147,7 @@ def test_streak_counts_required_done_days(repo):
     # 再补一个 5 天前 + 4 天前的连续段：best 取历史最长，streak 仍是当前段。
     older = [task for task in tasks if task['kind'] == 'mock'][2:4]
     for offset, task in zip((5, 4), older):
-        stamp = (today - timedelta(days=offset)).isoformat() + 'T10:00:00+00:00'
+        stamp = (today - timedelta(days=offset)).isoformat() + 'T10:00:00+08:00'
         with repo.connection() as conn:
             conn.execute('UPDATE prep_tasks SET status=?, completed_at=? WHERE id=?', ('done', stamp, task['id']))
     data = snapshot(repo)
