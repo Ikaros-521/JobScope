@@ -332,7 +332,11 @@ export function ExperienceDetail({
         if (event === "progress") {
           setStage(String(data.stage ?? ""));
           if (data.note) setNote(String(data.note));
-          if (data.stage === "transcribed") setStage("");
+          if (data.stage === "transcribed") {
+            setStage("");
+            // 转写完成即刷新详情：原文面板立刻可对照，不用等 LLM 分析跑完。
+            void loadRef.current();
+          }
         } else if (event === "delta") {
           setLive((value) => value + String(data.text ?? ""));
         } else if (event === "done" || event === "error" || event === "cancelled") {
@@ -512,6 +516,23 @@ export function ExperienceDetail({
         {error && <div className="iv-error">{error}</div>}
       </div>
       {!asrInstalled && <AsrBanner onOpenSystemSettings={onOpenSystemSettings} />}
+      {/* 素材原文常驻展示：判断 LLM 分析是否忠于素材的对照面。有转写=ASR 逐字稿
+          （转写完成事件即时刷新进来，分析流式期间就能对照）；无转写=标题+简介。 */}
+      {(experience.transcript || experience.desc) && (
+        <div className="paper-panel experience-source">
+          <h2 className="panel-title">
+            {experience.transcript
+              ? `素材原文 · ASR 逐字稿${experience.asr_meta ? `（${experience.asr_meta.model} · ${experience.asr_segments.length} 段）` : ""}`
+              : "素材原文 · 仅标题与简介（简介版，无逐字稿）"}
+          </h2>
+          {!experience.transcript && experience.desc && (
+            <p className="body-small experience-source-text">{experience.desc}</p>
+          )}
+          {experience.transcript && (
+            <p className="body-small experience-source-text">{experience.transcript}</p>
+          )}
+        </div>
+      )}
       {(live || analysis) && (
         <div className="paper-panel experience-analysis">
           <h2 className="panel-title">
@@ -526,12 +547,6 @@ export function ExperienceDetail({
             </div>
           )}
         </div>
-      )}
-      {experience.transcript && (
-        <details className="paper-panel experience-transcript">
-          <summary className="tiny-label">语音逐字稿（{experience.asr_segments.length} 段）</summary>
-          <p className="body-small">{experience.transcript}</p>
-        </details>
       )}
       {confirmDelete && (
         <ConfirmDialog

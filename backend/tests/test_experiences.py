@@ -405,10 +405,11 @@ def test_delete_blocked_while_running(client, monkeypatch):
 
 
 def test_list_filter_by_status(client):
+    from jobscope import asr as asr_module
     create_records(client, candidates=(CANDIDATE,))
     create_records(client, candidates=(CANDIDATE_B,))
     listed = client.get('/api/experiences').json()
-    assert listed['asr_installed'] is False
+    assert listed['asr_installed'] is asr_module.available()
     assert len(listed['experiences']) == 2
     assert client.get('/api/experiences', params=dict(status='discovered')).json()['experiences']
     assert client.get('/api/experiences', params=dict(status='done')).json()['experiences'] == []
@@ -417,8 +418,10 @@ def test_list_filter_by_status(client):
 # ---- ASR 设置：状态 / 安装任务 / 模型下载任务 ----
 
 def test_asr_status_endpoint(client):
+    # ASR 是可选依赖：测试环境装没装 faster-whisper 都要过，跟随实际可用性断言。
+    from jobscope import asr as asr_module
     status = client.get('/api/asr/status').json()
-    assert status['installed'] is False
+    assert status['installed'] is asr_module.available()
     assert status['configured_size'] == 'small'
     assert {item['key'] for item in status['sizes']} == {'tiny', 'base', 'small', 'medium'}
     assert 'asr' in status['model_dir'].replace('\\', '/')

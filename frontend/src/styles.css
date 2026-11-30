@@ -12905,17 +12905,14 @@ mark.search-hit {
   font-size: 13px;
   color: var(--muted);
 }
-/* 逐字稿折叠面板：默认收起，核对原文时展开 */
-.experience-transcript {
-  padding: 10px 14px;
-}
-.experience-transcript summary {
-  cursor: pointer;
+/* 素材原文面板（ASR 逐字稿或简介文案）：分析效果的对照面，常驻不折叠 */
+.experience-source h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
   color: var(--muted);
-  font-size: 12px;
 }
-.experience-transcript p {
-  margin: 10px 0 0;
+.experience-source-text {
+  margin: 0;
   white-space: pre-wrap;
   line-height: 1.8;
 }
