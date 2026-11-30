@@ -516,6 +516,15 @@ export function ExperienceDetail({
         {error && <div className="iv-error">{error}</div>}
       </div>
       {!asrInstalled && <AsrBanner onOpenSystemSettings={onOpenSystemSettings} />}
+      {experience.kind === "note" && (
+        <div className="iv-asr-banner" role="status">
+          <Icon name="book" size={16} />
+          <span>
+            这是<b>图文帖</b>（图片轮播，抖音上没有音频轨），永远不会有语音逐字稿——仅按标题与文案出简介版面经。
+            要对照 ASR 逐字稿，请搜索并勾选<b>视频类</b>候选。
+          </span>
+        </div>
+      )}
       {/* 素材原文常驻展示：判断 LLM 分析是否忠于素材的对照面。有转写=ASR 逐字稿
           （转写完成事件即时刷新进来，分析流式期间就能对照）；无转写=标题+简介。 */}
       {(experience.transcript || experience.desc) && (
@@ -523,7 +532,9 @@ export function ExperienceDetail({
           <h2 className="panel-title">
             {experience.transcript
               ? `素材原文 · ASR 逐字稿${experience.asr_meta ? `（${experience.asr_meta.model} · ${experience.asr_segments.length} 段）` : ""}`
-              : "素材原文 · 仅标题与简介（简介版，无逐字稿）"}
+              : experience.kind === "note"
+                ? "素材原文 · 图文帖文案（无语音，仅此为分析依据）"
+                : "素材原文 · 仅标题与简介（简介版）"}
           </h2>
           {!experience.transcript && experience.desc && (
             <p className="body-small experience-source-text">{experience.desc}</p>
