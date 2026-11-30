@@ -13,6 +13,7 @@ import {
   cancelExperienceRun,
   createExperiences,
   deleteExperience,
+  deleteExperienceMedia,
   getExperience,
   getTask,
   openExperienceRunStream,
@@ -335,6 +336,7 @@ export function ExperienceDetail({
   const [live, setLive] = useState(""); // 流式中的 markdown 草稿（done 后由持久化版本接替）
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmClearMedia, setConfirmClearMedia] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
   const streamRef = useRef<EventSource | null>(null);
 
@@ -445,6 +447,18 @@ export function ExperienceDetail({
     }
   }
 
+  async function removeMedia() {
+    try {
+      const data = await deleteExperienceMedia(id);
+      setExperience(data.experience);
+      setConfirmClearMedia(false);
+      toast("视频缓存已删除；重新分析会重新下载，逐字稿与分析结果不受影响");
+    } catch (err) {
+      setError((err as Error).message);
+      setConfirmClearMedia(false);
+    }
+  }
+
   if (!experience) {
     return (
       <div className="experience-workspace">
@@ -552,6 +566,32 @@ export function ExperienceDetail({
           </span>
         </div>
       )}
+      {/* 已缓存视频：预览 + 手动删缓存（保留媒体开关开启时文件会留存） */}
+      {experience.media_path && (
+        <div className="paper-panel experience-preview">
+          <div className="experience-preview-head">
+            <h2 className="panel-title">
+              已缓存视频
+              {experience.media_bytes
+                ? `（${(experience.media_bytes / 1048576).toFixed(1)}MB）`
+                : ""}
+            </h2>
+            <Button
+              className="button secondary small"
+              disabled={running}
+              onClick={() => setConfirmClearMedia(true)}
+            >
+              删除视频缓存
+            </Button>
+          </div>
+          <video
+            className="experience-preview-video"
+            controls
+            preload="none"
+            src={`/api/experiences/${experience.id}/media`}
+          />
+        </div>
+      )}
       {/* 素材原文常驻展示：判断 LLM 分析是否忠于素材的对照面。有转写=ASR 逐字稿
           （转写完成事件即时刷新进来，分析流式期间就能对照）；无转写=标题+简介。 */}
       {(experience.transcript || experience.desc) && (
@@ -597,6 +637,15 @@ export function ExperienceDetail({
             void remove();
           }}
           onCancel={() => setConfirmDelete(false)}
+        />
+      )}
+      {confirmClearMedia && (
+        <ConfirmDialog
+          title="删除视频缓存"
+          message="下次分析需重新下载视频（约几十 MB）；逐字稿与分析结果不受影响。"
+          confirmLabel="删除缓存"
+          onConfirm={() => void removeMedia()}
+          onCancel={() => setConfirmClearMedia(false)}
         />
       )}
     </div>

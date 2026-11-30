@@ -12925,6 +12925,31 @@ mark.search-hit {
   font-size: 13px;
   color: var(--muted);
 }
+/* 已缓存视频预览面板：内嵌播放器 + 删缓存入口 */
+.experience-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.experience-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.experience-preview-head h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.experience-preview-video {
+  width: 100%;
+  max-width: 560px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e8e5da);
+  background: #000;
+  aspect-ratio: 16 / 9;
+}
 /* 素材原文面板（ASR 逐字稿或简介文案）：分析效果的对照面，常驻不折叠 */
 .experience-source h2 {
   margin: 0 0 10px;
@@ -12935,6 +12960,14 @@ mark.search-hit {
   margin: 0;
   white-space: pre-wrap;
   line-height: 1.8;
+}
+/* 设置中心 ASR 面板的媒体缓存块（总量 + 一键清空） */
+.asr-media-cache {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
 /* 设置中心 ASR 面板的档位单选卡（SystemSettings 复用 system-panel 骨架） */
 .asr-size-list {

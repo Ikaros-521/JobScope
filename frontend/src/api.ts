@@ -3068,6 +3068,7 @@ export type Experience = {
   } | null;
   analysis: ExperienceAnalysis | null;
   media_path: string;
+  media_bytes: number;
   created_at: string;
   updated_at: string;
 };
@@ -3160,6 +3161,26 @@ export function deleteExperience(id: string) {
   return api<{ ok: boolean }>(`/experiences/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+export function deleteExperienceMedia(id: string) {
+  return api<{ experience: Experience }>(
+    `/experiences/${encodeURIComponent(id)}/media`,
+    { method: "DELETE" },
+  );
+}
+export type ExperienceMediaCache = {
+  dir: string;
+  count: number;
+  bytes: number;
+};
+export function getExperienceMediaCache() {
+  return api<ExperienceMediaCache>("/experiences/media-cache");
+}
+export function clearExperienceMediaCache() {
+  return api<{ ok: boolean; cleared: number; bytes: number }>(
+    "/experiences/media-cache",
+    { method: "DELETE" },
+  );
 }
 export function analyzeExperience(id: string) {
   return post<{ run_id: string; experience_id: string }>(

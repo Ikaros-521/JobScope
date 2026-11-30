@@ -375,6 +375,75 @@ def test_stale_sweep_rolls_back_processing_states(tmp_path, monkeypatch):
 
 # ---- 元信息 / 删除（含媒体）/ 分析中互斥 ----
 
+def _make_media(repo, record, content=b'fake-mp4-bytes'):
+    """造一个缓存视频文件并回填 media_path/media_bytes（模拟 keep_media 保留后的状态）。"""
+    media = Path(repo.data_dir) / 'experiences_media' / f"{record['aweme_id']}.mp4"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(content)
+    stored = repo.get_interview_experience(record['id'])
+    stored['media_path'] = str(media.relative_to(repo.data_dir))
+    stored['media_bytes'] = len(content)
+    repo.save_interview_experience(stored)
+    return media
+
+
+def test_media_preview_and_delete(client):
+    repo = client.app.state.repo
+    record = create_records(client)['created'][0]
+    media = _make_media(repo, record, b'preview-bytes')
+    # 预览：文件在 → 200 且字节原样；文件不在 → 404
+    response = client.get(f"/api/experiences/{record['id']}/media")
+    assert response.status_code == 200 and response.content == b'preview-bytes'
+    media.unlink()
+    assert client.get(f"/api/experiences/{record['id']}/media").status_code == 404
+    # 删缓存：文件与 media_path/media_bytes 一并清掉，记录保留
+    _make_media(repo, record)
+    data = client.delete(f"/api/experiences/{record['id']}/media")
+    assert data.status_code == 200
+    experience = data.json()['experience']
+    assert experience['media_path'] == '' and experience['media_bytes'] == 0
+    assert not media.exists()
+    assert client.get(f"/api/experiences/{record['id']}").status_code == 200
+
+
+def test_media_delete_blocked_while_transcribing(client):
+    repo = client.app.state.repo
+    record = create_records(client)['created'][0]
+    media = _make_media(repo, record)
+    stored = repo.get_interview_experience(record['id'])
+    stored['status'] = 'transcribing'
+    repo.save_interview_experience(stored)
+    assert client.delete(f"/api/experiences/{record['id']}/media").status_code == 409
+    assert client.delete('/api/experiences/media-cache').status_code == 409
+    assert media.exists()
+    # 清缓存只被处理中状态挡；恢复后可整批清
+    stored['status'] = 'discovered'
+    repo.save_interview_experience(stored)
+    assert client.delete('/api/experiences/media-cache').status_code == 200
+
+
+def test_media_cache_status_and_clear(client):
+    repo = client.app.state.repo
+    first = create_records(client)['created'][0]
+    second = create_records(client, candidates=(CANDIDATE_B,))['created'][0]
+    _make_media(repo, first, b'aaa')
+    # 孤儿文件（记录已删/异常残留）也要进全局清空的管辖
+    orphan = Path(repo.data_dir) / 'experiences_media' / '7700000000000000099.mp4'
+    orphan.write_bytes(b'bb')
+    status = client.get('/api/experiences/media-cache').json()
+    assert status['count'] == 2 and status['bytes'] == 5  # aaa(3) + bb(2)
+    result = client.delete('/api/experiences/media-cache')
+    assert result.status_code == 200 and result.json()['cleared'] == 2
+    assert not list((Path(repo.data_dir) / 'experiences_media').glob('*.mp4'))
+    assert repo.get_interview_experience(first['id'])['media_path'] == ''
+    assert repo.get_interview_experience(second['id'])['media_path'] == ''
+
+
+def test_create_rejects_non_digit_aweme(client):
+    body = dict(keyword='k', candidates=[dict(CANDIDATE, aweme_id='../../evil')])
+    assert client.post('/api/experiences', json=body).status_code == 400
+
+
 def test_patch_and_delete_experience(client, monkeypatch):
     record = create_records(client)['created'][0]
     patched = client.patch(f"/api/experiences/{record['id']}", json=dict(company='字节跳动', role='后端'))

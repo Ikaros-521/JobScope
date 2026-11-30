@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { updateSystemSettings, useSystemSettings } from "./systemSettingsStore";
 import {
+  clearExperienceMediaCache,
   createBackup,
   date,
   deleteBackup,
@@ -9,6 +10,7 @@ import {
   getAppliedSyncSchedule,
   getAsrStatus,
   getBackupStatus,
+  getExperienceMediaCache,
   getTask,
   installAsr,
   listLlmChannels,
@@ -20,10 +22,12 @@ import type {
   AppliedSyncSchedule,
   AsrStatus,
   BackupStatus,
+  ExperienceMediaCache,
   LlmChannel,
   SystemSettings as SystemSettingsPayload,
 } from "./api";
 import { toast } from "./toast";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Icon } from "./Icon";
 
 const LIMIT_FIELDS: {
@@ -701,6 +705,8 @@ function AsrPanel() {
   const [taskId, setTaskId] = useState("");
   const [taskMessage, setTaskMessage] = useState("");
   const [busy, setBusy] = useState<"install" | "download" | null>(null);
+  const [mediaCache, setMediaCache] = useState<ExperienceMediaCache | null>(null);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -710,6 +716,14 @@ function AsrPanel() {
       })
       .catch(() => {
         /* 状态拉取失败不阻塞其他设置 */
+      });
+    // 媒体缓存是磁盘上的活文件（保留媒体开关开启时会积累），进面板就刷新一次。
+    getExperienceMediaCache()
+      .then((next) => {
+        if (active) setMediaCache(next);
+      })
+      .catch(() => {
+        /* 同上 */
       });
     return () => {
       active = false;
@@ -775,6 +789,17 @@ function AsrPanel() {
       setTaskMessage("");
       toast((error as Error).message || "下载失败", "error");
     }
+  }
+
+  async function clearMediaCache() {
+    try {
+      const result = await clearExperienceMediaCache();
+      toast(`已清空 ${result.cleared} 个视频缓存（释放 ${(result.bytes / 1048576).toFixed(1)}MB）`);
+      setMediaCache(await getExperienceMediaCache());
+    } catch (error) {
+      toast((error as Error).message || "清理失败", "error");
+    }
+    setConfirmClearCache(false);
   }
 
   const configured = status?.sizes.find((item) => item.key === settings.asr_model);
@@ -871,6 +896,22 @@ function AsrPanel() {
                 <span className="muted">默认转写成功即删以省空间；保留可免重下（占磁盘）</span>
               </span>
             </label>
+            {mediaCache && (
+              <div className="asr-media-cache">
+                <p className="field-help">
+                  当前缓存：{mediaCache.count} 个视频，共 {(mediaCache.bytes / 1048576).toFixed(1)}MB
+                  （目录 <code>{mediaCache.dir}</code>）
+                </p>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={mediaCache.count === 0}
+                  onClick={() => setConfirmClearCache(true)}
+                >
+                  清空全部视频缓存
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -878,6 +919,15 @@ function AsrPanel() {
         <p className="body-small muted" role="status">
           {taskMessage}
         </p>
+      )}
+      {confirmClearCache && (
+        <ConfirmDialog
+          title="清空全部视频缓存"
+          message="删除所有已下载的面经视频文件；逐字稿与分析结果不受影响，重新分析会重新下载。"
+          confirmLabel="清空缓存"
+          onConfirm={() => void clearMediaCache()}
+          onCancel={() => setConfirmClearCache(false)}
+        />
       )}
     </div>
   );

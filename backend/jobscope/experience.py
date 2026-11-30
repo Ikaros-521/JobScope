@@ -185,6 +185,10 @@ def analyze_experience(repo, record, *, on_event=None, should_stop=None):
             if outcome.get('status') != 'completed':
                 raise ValueError(outcome.get('message') or '视频下载失败')
             record['media_path'] = str(target.relative_to(repo.data_dir))
+            try:
+                record['media_bytes'] = target.stat().st_size
+            except OSError:
+                record['media_bytes'] = 0
             if should_stop is not None and should_stop():
                 raise RunCancelled()
             record['status'] = 'transcribing'
@@ -200,6 +204,7 @@ def analyze_experience(repo, record, *, on_event=None, should_stop=None):
                 try:
                     target.unlink(missing_ok=True)
                     record['media_path'] = ''
+                    record['media_bytes'] = 0
                 except OSError:
                     pass
             # 转写缓存落库：此后取消/失败重试都跳过下载+ASR。

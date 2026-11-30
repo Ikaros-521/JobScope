@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 # 名字避让：上面的 Path 是 pathlib.Path，路径参数用别名取，两者不能共用一个名字。
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
@@ -1777,6 +1777,9 @@ def create_app(data_dir=None):
         """勾选候选入库（discovered 待分析）；aweme_id 幂等去重，绑定岗位时回填公司/岗位名。"""
         created, skipped = [], 0
         for candidate in data.candidates:
+            # aweme_id 是媒体缓存文件名的一部分，非纯数字直接拒收（防路径拼接意外）。
+            if not candidate.aweme_id.isdigit():
+                raise HTTPException(400, f'视频标识无效（应为纯数字）：{candidate.aweme_id[:20]}')
             if repo.experience_by_aweme(candidate.aweme_id):
                 skipped += 1
                 continue
@@ -1809,11 +1812,74 @@ def create_app(data_dir=None):
             raise HTTPException(404, '面经不存在')
         return record
 
+    # ---- 媒体缓存管理：全局状态/清空。字面路径必须注册在 {experience_id} 之前， ----
+    # 否则 'media-cache' 会被当 experience_id 吃掉。
+    def _media_cache_files():
+        root = Path(data_dir) / 'experiences_media'
+        return root, sorted(root.glob('*.mp4')) if root.is_dir() else []
+
+    @app.get('/api/experiences/media-cache')
+    def experiences_media_cache_status():
+        _root, files = _media_cache_files()
+        return dict(dir=str(Path(data_dir) / 'experiences_media'), count=len(files),
+                    bytes=sum(f.stat().st_size for f in files))
+
+    @app.delete('/api/experiences/media-cache')
+    def experiences_media_cache_clear():
+        # 转写正在读文件：有处理中记录时整批拒绝，宁可不删也不删到一半。
+        busy = [item for item in repo.interview_experiences(limit=500)
+                if item['status'] in ('downloading', 'transcribing')
+                or experience_runs.active_for_experience(item['id'])]
+        if busy:
+            raise HTTPException(409, f'有 {len(busy)} 条面经正在分析，等完成后再清缓存')
+        _root, files = _media_cache_files()
+        freed = 0
+        for mp4 in files:
+            try:
+                freed += mp4.stat().st_size
+                mp4.unlink(missing_ok=True)
+            except OSError:
+                pass
+        # 记录里的 media_path/media_bytes 一并归零（文件已不在，指针就是悬空的）。
+        for item in repo.interview_experiences(limit=500):
+            record = repo.get_interview_experience(item['id'])
+            if record and (record.get('media_path') or record.get('media_bytes')):
+                record['media_path'] = ''
+                record['media_bytes'] = 0
+                repo.save_interview_experience(record)
+        return dict(ok=True, cleared=len(files), bytes=freed)
+
     @app.get('/api/experiences/{experience_id}')
     def read_experience(experience_id: str = PathParam(max_length=100)):
         record = get_experience_or_404(experience_id)
         handle = experience_runs.active_for_experience(experience_id)
         return dict(experience=record, active_run=handle.snapshot() if handle else None)
+
+    @app.get('/api/experiences/{experience_id}/media')
+    def experience_media(experience_id: str = PathParam(max_length=100)):
+        """预览已缓存的视频：aweme_id 在入库时已限纯数字，文件名拼不出越界路径。"""
+        record = get_experience_or_404(experience_id)
+        path = Path(data_dir) / 'experiences_media' / f"{record['aweme_id']}.mp4"
+        if not record['aweme_id'].isdigit() or not path.is_file():
+            raise HTTPException(404, '视频缓存不存在（默认转写成功即删，或已被手动清理）')
+        return FileResponse(str(path), media_type='video/mp4')
+
+    @app.delete('/api/experiences/{experience_id}/media')
+    def delete_experience_media(experience_id: str = PathParam(max_length=100)):
+        record = get_experience_or_404(experience_id)
+        if experience_runs.active_for_experience(experience_id) \
+                or record['status'] in ('downloading', 'transcribing'):
+            raise HTTPException(409, '面经正在分析中（文件正被转写读取），等完成后再删')
+        path = Path(data_dir) / 'experiences_media' / f"{record['aweme_id']}.mp4"
+        if record['aweme_id'].isdigit() and path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        record['media_path'] = ''
+        record['media_bytes'] = 0
+        record = repo.save_interview_experience(record)
+        return dict(experience=record)
 
     @app.patch('/api/experiences/{experience_id}')
     def patch_experience(data: ExperiencePatchInput, experience_id: str = PathParam(max_length=100)):
