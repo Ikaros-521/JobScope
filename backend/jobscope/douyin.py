@@ -103,18 +103,21 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
     if not browser._lock.acquire(blocking=False):
         return _result('backoff', '浏览器任务正在运行，请等待完成。')
     tab = None
+    candidates = []  # 异常兜底要保留已读候选，提到 try 外
     try:
         from DrissionPage import Chromium
         with browser.session_lock(data_dir) as acquired:
             if not acquired:
                 return _result('backoff', '另一个进程正在使用项目浏览器。')
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
-            candidates, seen, idle_rounds = [], set(), 0
+            seen, idle_rounds = set(), 0
             tab.listen.start(LISTEN_SEARCH)
             tab.get('https://www.douyin.com/search/' + quote(keyword, safe='') + '?type=general', timeout=25)
             for _ in range(12):
+                # DrissionPage 4.1.1.4 超时返回 False（不是 None），必须按真值判断；
+                # browser._listen / _extend_listen_pages 的既有口径同为 if not packet。
                 packet = tab.listen.wait(timeout=15, raise_err=False)
-                if packet is not None:
+                if packet:
                     idle_rounds = 0
                     for item in _parse_search_payload(loads_payload(packet.response.body)):
                         if item['aweme_id'] not in seen:
@@ -141,7 +144,12 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
             return _result('completed', f'抖音搜索完成：共 {len(candidates)} 条候选。',
                                  candidates=candidates[:limit])
     except Exception:
+        # 中途异常（页面改版/单包解析失败等）：已收到的候选照常保留（同 browser
+        # _extend_* 的「保留已读不算失败」口径），一条没收到的才按硬失败报。
         logger.exception('抖音搜索失败：%s', keyword)
+        if candidates:
+            return _result('completed', f'抖音搜索部分完成：共 {len(candidates)} 条候选（中途异常，已保留已读）。',
+                                 candidates=candidates[:limit])
         return _result('failed', '抖音搜索失败；请确认项目浏览器仍在运行且已登录抖音。')
     finally:
         if tab is not None:
