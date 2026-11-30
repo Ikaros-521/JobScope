@@ -553,6 +553,12 @@ export function ExperienceDetail({
             </>
           )}
         </div>
+        {experience.kind === "video" && experience.status === "done" && !experience.media_path && (
+          <p className="tiny-label muted">
+            该记录未保留视频缓存（默认转写成功即删）。在设置中心「语音识别
+            (ASR)」开启「保留已下载的视频文件」后，分析新视频即可在本页预览与清理缓存。
+          </p>
+        )}
         {note && !running && <p className="tiny-label muted">{note}</p>}
         {error && <div className="iv-error">{error}</div>}
       </div>
