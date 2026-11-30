@@ -233,7 +233,7 @@ class ExperienceCreateInput(RequestModel):
     """勾选候选入库（discovered 待分析）；job_id 可选绑定岗位并回填公司/岗位名。"""
     keyword: str = Field(default='', max_length=100)
     job_id: str = Field(default='', max_length=100)
-    candidates: list[ExperienceCandidateInput] = Field(min_length=1, max_length=20)
+    candidates: list[ExperienceCandidateInput] = Field(min_length=1, max_length=40)
 
 
 class ExperiencePatchInput(RequestModel):

@@ -130,7 +130,20 @@ export function ExperienceSearchPanel({
   }
 
   async function saveSelected() {
-    const chosen = candidates.filter((item) => selected.has(item.aweme_id));
+    // 只回传后端 Input 模型约定的字段：任务结果里带 recommended 等展示用标记，
+    // 原样回传会被 extra=forbid 拒成 422（2026-11-30 实测踩中）。
+    const chosen = candidates
+      .filter((item) => selected.has(item.aweme_id))
+      .map((item) => ({
+        aweme_id: item.aweme_id,
+        title: item.title,
+        desc: item.desc ?? "",
+        author: item.author ?? "",
+        url: item.url ?? "",
+        duration_sec: item.duration_sec ?? 0,
+        digg_count: item.digg_count ?? 0,
+        kind: item.kind ?? "",
+      }));
     if (!chosen.length) return;
     setCreating(true);
     setError("");
@@ -255,7 +268,21 @@ export function ExperienceSearchPanel({
                     <strong>
                       {item.recommended ? <span className="iv-recommended">荐</span> : null}
                       {item.kind === "note" ? <span className="iv-note-badge">图文</span> : null}
-                      {item.title}
+                      {item.url ? (
+                        // 点链接只开原页面，不冒泡回 label 触发勾选
+                        <a
+                          className="experience-candidate-link"
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="打开抖音原页面核对内容（新标签页）"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {item.title}
+                        </a>
+                      ) : (
+                        item.title
+                      )}
                     </strong>
                     <span className="tiny-label muted">
                       @{item.author || "未知"}
