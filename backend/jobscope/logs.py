@@ -42,7 +42,9 @@ def _source_of(record, message):
     """
     if record.name == 'uvicorn.access':
         return 'access'
-    if record.name == 'httpx' and message.startswith('HTTP Request:'):
+    # httpx2：starlette TestClient 已改为优先用 httpx2 包（logger 名随之变为 httpx2），
+    # 出站请求行要与运行时的 httpx 行同等归入 access（2026-11-30 修：access 视图空）。
+    if record.name in ('httpx', 'httpx2') and message.startswith('HTTP Request:'):
         return 'access'
     return 'app'
 
