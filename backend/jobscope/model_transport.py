@@ -70,12 +70,18 @@ def output_budget(config, default):
         return default
 
 
-def _log_usage(purpose, usage):
-    """每次模型调用的 token 用量（INFO：输出额度排障要看得见）。兼容 OpenAI/Anthropic 字段名。"""
-    if not usage:
+def _log_usage(purpose, usage, *, output_chars=None):
+    """每次模型调用的 token 用量（INFO：token 消耗全透明——输出额度/成本排障要看得见）。
+
+    兼容 OpenAI/Anthropic 字段名。渠道流式没回传 usage 时不静默：落一行带输出字数
+    的兜底（量级参考，非精确 token），让「这次调用烧了多少」永远有迹可查。
+    """
+    prompt = usage.get('prompt_tokens', usage.get('input_tokens')) if usage else None
+    completion = usage.get('completion_tokens', usage.get('output_tokens')) if usage else None
+    if prompt is None and completion is None:
+        logger.info('模型调用[%s] tokens 用量未回传（渠道未提供 usage）输出≈%s 字',
+                    purpose, output_chars if output_chars is not None else '?')
         return
-    prompt = usage.get('prompt_tokens', usage.get('input_tokens'))
-    completion = usage.get('completion_tokens', usage.get('output_tokens'))
     total = usage.get('total_tokens')
     if total is None and prompt is not None and completion is not None:
         total = prompt + completion
@@ -189,8 +195,11 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
     body = dict(model=config['model'], messages=[dict(role='user', content=user)], max_tokens=max_tokens, stream=True)
     if protocol == 'anthropic':
         body['system'] = system
-    elif system:
-        body['messages'].insert(0, dict(role='system', content=system))
+    else:
+        if system:
+            body['messages'].insert(0, dict(role='system', content=system))
+        # OpenAI 兼容流式默认不回传用量，必须显式要——token 消耗透明靠它（主流网关均支持）。
+        body['stream_options'] = {'include_usage': True}
     if temperature is not None:
         body['temperature'] = temperature
     text, usage = '', {}
@@ -248,7 +257,7 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                            max_tokens, finish_reason, usage)
             raise OutputLimitError('模型输出触达单次上限（max_tokens），未生成完整回答；与账户余额无关，可重试一次。')
         raise ValueError('模型返回格式无效')
-    _log_usage('complete', usage)
+    _log_usage('complete', usage, output_chars=len(text))
     return text, usage
 
 
@@ -318,7 +327,7 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
         if truncated:
             raise OutputLimitError('模型输出触达单次上限（max_tokens），未生成完整回答；与账户余额无关，可重试一次。')
         raise ValueError('模型返回格式无效')
-    _log_usage('complete', data.get('usage') or {})
+    _log_usage('complete', data.get('usage') or {}, output_chars=len(content))
     return content, data.get('usage', {})
 
 
@@ -354,7 +363,7 @@ def tool_turn(config, messages, tools, *, timeout=60, max_tokens=None):
         truncated = ((data.get('stop_reason') == 'max_tokens') if protocol == 'anthropic'
                      else (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens'))
         assistant, usage = _validate_turn(calls, text, data.get('usage', {}), truncated=truncated)
-        _log_usage('agent_turn', usage)
+        _log_usage('agent_turn', usage, output_chars=len(text))
         return assistant, usage
     except httpx.HTTPStatusError as exc:
         logger.error('模型调用失败[agent_turn] model=%s status=%s 响应体=%s',
@@ -393,6 +402,9 @@ def _turn_body(config, messages, tools, *, stream, max_tokens=None):
         body.update(messages=converted, tools=[dict(name=t['name'], description=t['description'], input_schema=t['parameters']) for t in tools])
     else:
         body.update(messages=messages, tools=[dict(type='function', function=t) for t in tools])
+        if stream:
+            # 同 stream_complete：OpenAI 兼容流式要显式要用量，token 消耗才可记录。
+            body['stream_options'] = {'include_usage': True}
     return body
 
 
@@ -541,5 +553,5 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     else:
         calls = [openai_calls[index] for index in sorted(openai_calls)]
     assistant, usage = _validate_turn(calls, text, usage, truncated=finish_reason in ('length', 'max_tokens'))
-    _log_usage('agent_stream', usage)
+    _log_usage('agent_stream', usage, output_chars=len(text))
     return assistant, usage, reasoning
