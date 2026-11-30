@@ -55,6 +55,7 @@ def new_experience(candidate, keyword, job_id=''):
         desc=candidate.get('desc', ''),
         author=candidate.get('author', ''),
         url=candidate.get('url', ''),
+        kind=str(candidate.get('kind') or '')[:20],   # video|note|''：图文帖直接走简介版
         duration_sec=int(candidate.get('duration_sec') or 0),
         digg_count=int(candidate.get('digg_count') or 0),
         status='discovered', error='',
@@ -160,14 +161,20 @@ def analyze_experience(repo, record, *, on_event=None, should_stop=None):
     settings = SystemSettingsStore(repo).effective()
     size = settings.get('asr_model') if settings.get('asr_model') in asr.SIZES else asr.DEFAULT_SIZE
     keep_media = bool(settings.get('experience_keep_media'))
-    asr_ready = record.get('transcript') or asr.available()
+    # 图文帖（kind=note）没有语音可转写，即使装了 ASR 也直接走简介版。
+    is_note = record.get('kind') == 'note'
+    asr_ready = record.get('transcript') or (asr.available() and not is_note)
     record['mode'] = 'full' if asr_ready else 'brief'
 
     if not record.get('transcript'):
         if not asr_ready:
             # brief 降级：轻量化承诺——不装 ASR 也能用，仅按标题+简介分析并明确口径。
-            emit('progress', stage='brief_note',
-                 note='未安装本地语音识别（ASR），仅按视频标题与简介分析；安装后在设置中心选择档位即可获得完整逐字稿分析')
+            if is_note:
+                emit('progress', stage='brief_note',
+                     note='这是图文帖（无语音），仅按标题与文案分析')
+            else:
+                emit('progress', stage='brief_note',
+                     note='未安装本地语音识别（ASR），仅按视频标题与简介分析；安装后在设置中心选择档位即可获得完整逐字稿分析')
         else:
             record['status'] = 'downloading'
             record['error'] = ''

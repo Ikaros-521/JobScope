@@ -12824,6 +12824,17 @@ mark.search-hit {
   gap: 10px;
 }
 /* LLM 初筛标记徽标（行内小字，不挤标题） */
+.iv-note-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--panel, #fff);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
 .iv-recommended {
   display: inline-block;
   margin-right: 6px;

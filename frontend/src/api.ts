@@ -3032,6 +3032,8 @@ export type ExperienceCandidate = {
   url?: string;
   duration_sec?: number;
   digg_count?: number;
+  // video|note|''：图文帖没有语音可转写，分析自动走简介版
+  kind?: string;
   recommended?: boolean;
 };
 export type ExperienceAnalysis = {
@@ -3051,6 +3053,7 @@ export type Experience = {
   desc: string;
   author: string;
   url: string;
+  kind: string;
   duration_sec: number;
   digg_count: number;
   status: ExperienceStatus;
@@ -3079,6 +3082,7 @@ export type ExperienceSummary = {
   title: string;
   author: string;
   url: string;
+  kind: string;
   duration_sec: number;
   digg_count: number;
   status: ExperienceStatus;

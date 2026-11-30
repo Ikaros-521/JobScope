@@ -210,7 +210,7 @@ class TranscriptSegmentsInput(RequestModel):
 
 
 class ExperienceCandidateInput(RequestModel):
-    """搜索候选（2026-11-29 面经）：前端从搜索任务结果回传勾选项，字段同 douyin._parse_search_payload。"""
+    """搜索候选（2026-11-29 面经）：前端从搜索任务结果回传勾选项，字段同 douyin._normalize_cards。"""
     aweme_id: str = Field(min_length=1, max_length=40)
     title: str = Field(default='', max_length=300)
     desc: str = Field(default='', max_length=1200)
@@ -218,6 +218,8 @@ class ExperienceCandidateInput(RequestModel):
     url: str = Field(default='', max_length=500)
     duration_sec: int = Field(default=0, ge=0, le=86400)
     digg_count: int = Field(default=0, ge=0)
+    # video|note|''：图文帖没有语音可转写，分析自动走简介版
+    kind: str = Field(default='', max_length=20)
 
 
 class ExperienceSearchInput(RequestModel):

@@ -254,12 +254,14 @@ export function ExperienceSearchPanel({
                   <div className="experience-candidate-body">
                     <strong>
                       {item.recommended ? <span className="iv-recommended">荐</span> : null}
+                      {item.kind === "note" ? <span className="iv-note-badge">图文</span> : null}
                       {item.title}
                     </strong>
                     <span className="tiny-label muted">
                       @{item.author || "未知"}
                       {item.duration_sec ? ` · ${durationText(item.duration_sec)}` : ""}
                       {item.digg_count ? ` · 赞 ${item.digg_count}` : ""}
+                      {item.kind === "note" ? " · 无语音，仅简介分析" : ""}
                     </span>
                   </div>
                 </label>
@@ -431,6 +433,7 @@ export function ExperienceDetail({
         <div className="experience-head-top">
           <strong className="experience-title">{experience.title}</strong>
           <span className={`iv-status ${experience.status}`}>
+            {experience.kind === "note" ? "图文 · " : ""}
             {EXPERIENCE_STATUS_NAMES[experience.status] || experience.status}
             {experience.mode === "brief" ? " · 简介版" : ""}
           </span>

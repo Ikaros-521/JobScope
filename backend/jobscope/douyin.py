@@ -1,13 +1,15 @@
-"""抖音面经视频采集：项目浏览器被动监听搜索/详情 XHR，只读不仿。
+"""抖音面经视频采集：项目浏览器读页面（搜索 DOM 抽取 + 详情 XHR 拦截），只读不仿。
 
-纪律同 boss_import：绝不代用户发请求——搜索与详情响应都是用户可见的浏览器页面
-自己发出的，这里只接住页面自身的 XHR 包（`/aweme/v1/web/search/item` 搜索结果、
-`/aweme/v1/web/aweme/detail` 视频详情）；需要登录/验证码时把窗口顶到前台交人工
-处理，不自动重试。播放地址取 detail 的 play_addr（`/playwm/`→`/play/` 去水印，
-LX_DataHunter 已验证链路），视频文件用会话 Cookie+Referer 流式拉取——与读页面
-同属「读」，不构成对站点的主动写操作。
+纪律同 boss_import：绝不代用户发请求。搜索是纯 DOM 抽取——综合搜索首屏由 SSR
+直出、翻页也只是 DOM 追加（2026-11-30 实测抓包全程无搜索 API XHR，XHR 拦截拿
+不到任何东西），瀑布流卡片 `id=waterfall_item_<aweme_id>` 用结构+内容特征定位，
+不依赖 hash class；翻页靠小步增量滚动（一次滚到底只补一批）。视频下载走视频页
+自身的 `/aweme/v1/web/aweme/detail` XHR 拦截取播放直链（`/playwm/`→`/play/` 去
+水印，LX_DataHunter 已验证链路），文件用会话 Cookie+Referer 流式拉取——与读页
+面同属「读」。需要登录/验证码时窗口顶到前台交人工处理，不自动重试。
 """
 import logging
+import re
 import time
 from urllib.parse import quote
 
@@ -16,11 +18,33 @@ from .connectors import loads_payload
 
 logger = logging.getLogger(__name__)
 
-LISTEN_SEARCH = '/aweme/v1/web/search/item'
 LISTEN_DETAIL = '/aweme/v1/web/aweme/detail'
 MAX_CANDIDATES = 40
 DEFAULT_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
               ' (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
+
+# 卡片抽取：结构+内容特征定位。行序大致是 [类型标记(图文/时长)] 点赞数 标题#话题
+# @作者 · 日期；点赞是纯数字（可带 万/w），时长形如 00:45，作者以 @ 开头。
+EXTRACT_CARDS_JS = (
+    "return (() => { const out = [];"
+    " document.querySelectorAll('div[id^=\"waterfall_item_\"]').forEach(card => {"
+    "  const id = (card.id || '').replace('waterfall_item_', '');"
+    "  if (!/^\\d+$/.test(id)) return;"
+    "  const link = card.querySelector('a[href*=\"/video/\"]') || card.querySelector('a[href*=\"/note/\"]');"
+    "  const lines = (card.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);"
+    "  let author = '', digg = '', title = '', label = '';"
+    "  for (const line of lines) {"
+    "   if (line.startsWith('@')) author = line;"
+    "   else if (/^(\\d+(\\.\\d+)?)([万wW]|)$/.test(line)) digg = line;"
+    "   else if (/^\\d{1,2}:[0-5]\\d(:[0-5]\\d)?$/.test(line)) label = line;"
+    "   else if (line === '图文' || line === '直播回放') label = line;"
+    "   else if (!title && line.length > 3 && !line.startsWith('·')) title = line;"
+    "  }"
+    "  out.push({aweme_id: id, title: title || '(无标题)', author: author.replace(/^@/, ''),"
+    "   digg: digg, label: label, href: link ? link.href : ''});"
+    " });"
+    " return out; })()"
+)
 
 
 def _result(status, message='', **extra):
@@ -28,28 +52,49 @@ def _result(status, message='', **extra):
     return dict(status=status, message=message, candidates=extra.get('candidates') or [], path=extra.get('path') or '')
 
 
-def _parse_search_payload(payload):
-    """搜索响应包 → 候选清单（纯函数，可测）。缺失字段宽松兜底，aweme_id 是硬门槛。"""
-    if not isinstance(payload, dict):
-        return []
+def _parse_count(text):
+    """卡片上的点赞数 → int：'1013'→1013，'1.2万'→12000，'850w'→8500000，其它→0。"""
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)([万wW]?)', str(text or '').strip())
+    if not match:
+        return 0
+    value = float(match.group(1))
+    unit = match.group(2)
+    if unit == '万' or unit.lower() == 'w':
+        value *= 10000
+    return int(value)
+
+
+def _normalize_cards(items):
+    """页面抽取的原始卡片 → 候选清单（纯函数，可测）。kind 推断进 duration/url：
+    有 /video/ 链接或时长标记 = 视频；/note/ 链接或「图文」标记 = 图文（无语音可转）。"""
     out = []
-    for item in payload.get('aweme_list') or []:
+    for item in items or []:
         if not isinstance(item, dict):
             continue
         aweme_id = str(item.get('aweme_id') or '')
         if not aweme_id.isdigit():
             continue
-        video = item.get('video') or {}
-        statistics = item.get('statistics') or {}
-        desc = str(item.get('desc') or '').strip()
+        href = str(item.get('href') or '')
+        label = str(item.get('label') or '')
+        kind = 'video' if '/video/' in href else ('note' if '/note/' in href else '')
+        duration_sec = 0
+        parts = label.split(':')
+        if len(parts) in (2, 3) and all(part.isdigit() for part in parts):
+            values = [int(part) for part in parts]
+            duration_sec = values[-1] + values[-2] * 60 + (values[0] * 3600 if len(parts) == 3 else 0)
+            kind = 'video'
+        elif label == '图文':
+            kind = 'note'
+        title = str(item.get('title') or '').strip()
         out.append(dict(
             aweme_id=aweme_id,
-            title=desc[:200] or '（无标题）',
-            desc=desc[:1000],
-            author=str((item.get('author') or {}).get('nickname') or '')[:100],
-            duration_sec=int(video.get('duration') or 0) // 1000,
-            digg_count=int(statistics.get('digg_count') or 0),
-            url=f'https://www.douyin.com/video/{aweme_id}',
+            title=title[:200] or '(无标题)',
+            desc=title[:1000],
+            author=str(item.get('author') or '')[:100],
+            duration_sec=duration_sec,
+            digg_count=_parse_count(item.get('digg')),
+            kind=kind,
+            url=href or f'https://www.douyin.com/video/{aweme_id}',
         ))
     return out
 
@@ -85,10 +130,12 @@ def _connect(data_dir, source='douyin'):
 
 
 def search(keyword, limit=15, *, data_dir=None, progress=None):
-    """关键词搜索抖音视频：搜索页 XHR 被动收包 + 滚动触发下一页，返回候选清单。
+    """关键词搜索抖音视频：搜索页 DOM 抽取 + 增量滚动翻页，返回候选清单。
 
-    登录墙/验证码 = 无任何结果包，窗口顶到前台提示人工处理；收到的包一律保留
-    已读内容，不算失败（同 browser._extend_* 的口径）。
+    综合搜索首屏 SSR 直出、翻页也只是 DOM 追加（实测无搜索 API XHR 可拦），
+    所以每轮小步滚动后重读瀑布流卡片并按 aweme_id 去重合并；连续多轮滚动没有
+    新卡片视为到底。页面无任何卡片 = 登录墙/验证码/页面没开出来，窗口顶前台
+    交人工处理；中途异常保留已读候选（同 browser._extend_* 的口径）。
     """
     keyword = str(keyword or '').strip()[:100]
     if not keyword:
@@ -111,40 +158,40 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
                 return _result('backoff', '另一个进程正在使用项目浏览器。')
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             seen, idle_rounds = set(), 0
-            tab.listen.start(LISTEN_SEARCH)
             tab.get('https://www.douyin.com/search/' + quote(keyword, safe='') + '?type=general', timeout=25)
-            for _ in range(12):
-                # DrissionPage 4.1.1.4 超时返回 False（不是 None），必须按真值判断；
-                # browser._listen / _extend_listen_pages 的既有口径同为 if not packet。
-                packet = tab.listen.wait(timeout=15, raise_err=False)
-                if packet:
-                    idle_rounds = 0
-                    for item in _parse_search_payload(loads_payload(packet.response.body)):
-                        if item['aweme_id'] not in seen:
-                            seen.add(item['aweme_id'])
-                            candidates.append(item)
-                    if progress:
-                        try:
-                            progress(len(candidates))
-                        except Exception:
-                            pass
-                else:
-                    idle_rounds += 1
-                    if idle_rounds >= 2:
-                        break  # 连续两轮超时视为到底
+            for _ in range(40):
+                fresh = 0
+                for item in _normalize_cards(tab.run_js(EXTRACT_CARDS_JS)):
+                    if item['aweme_id'] not in seen:
+                        seen.add(item['aweme_id'])
+                        candidates.append(item)
+                        fresh += 1
+                if progress and candidates:
+                    try:
+                        progress(len(candidates))
+                    except Exception:
+                        pass
                 if len(candidates) >= limit:
                     break
-                # 滚动触发下一页；页与页之间留出间隔，避免高频连击触发风控。
-                tab.run_js('window.scrollTo(0, document.documentElement.scrollHeight)')
-                time.sleep(1.2)
+                if fresh:
+                    idle_rounds = 0
+                else:
+                    # 首屏未渲染完（hydration）也会走到这里，多等几轮再判到底。
+                    idle_rounds += 1
+                    if idle_rounds >= 6:
+                        break
+                # 增量滚动触发翻页：一次滚到底实测只补一批，小步滚动才持续追加；
+                # 轮与轮之间留出间隔，避免高频连击触发风控。
+                tab.run_js('window.scrollBy(0, 1600)')
+                time.sleep(1.0)
             if not candidates:
                 browser._front(tab)
-                return _result('needs_login', '未收到搜索结果。请在项目浏览器中登录抖音；若出现验证码请手动完成后再试。')
+                return _result('needs_login', '搜索页没有出现任何结果卡片。请在项目浏览器中登录抖音；若出现验证码请手动完成后再试。')
             logger.info('抖音搜索完成：%s 候选=%s', keyword, len(candidates))
             return _result('completed', f'抖音搜索完成：共 {len(candidates)} 条候选。',
                                  candidates=candidates[:limit])
     except Exception:
-        # 中途异常（页面改版/单包解析失败等）：已收到的候选照常保留（同 browser
+        # 中途异常（页面改版/单轮抽取失败等）：已收到的候选照常保留（同 browser
         # _extend_* 的「保留已读不算失败」口径），一条没收到的才按硬失败报。
         logger.exception('抖音搜索失败：%s', keyword)
         if candidates:
@@ -154,7 +201,7 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
     finally:
         if tab is not None:
             try:
-                tab.listen.stop()
+                tab.close()
             except Exception:
                 pass
         browser._lock.release()

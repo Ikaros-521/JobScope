@@ -58,7 +58,9 @@ class ExperienceManager:
         from . import asr
 
         def persist_status(handle):
-            record['status'] = 'analyzing' if (record.get('transcript') or not asr.available()) else 'downloading'
+            # 有转写缓存 / ASR 未装 / 图文帖（note）都直达分析；否则先下载。
+            note = record.get('kind') == 'note'
+            record['status'] = 'analyzing' if (record.get('transcript') or note or not asr.available()) else 'downloading'
             self.repo.save_interview_experience(record)
 
         handle, reused = self._registry.start(

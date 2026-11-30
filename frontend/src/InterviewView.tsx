@@ -826,6 +826,7 @@ export default function InterviewView({
                       .join(" · ")}
                   </span>
                   <span className={`iv-status ${item.status}`}>
+                    {item.kind === "note" ? "图文 · " : ""}
                     {EXPERIENCE_STATUS_NAMES[item.status] || item.status}
                     {item.mode === "brief" ? " · 简介" : ""}
                   </span>

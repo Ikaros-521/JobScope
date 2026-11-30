@@ -70,24 +70,36 @@ def wait_task(client, task_id, timeout=5):
     raise AssertionError(f'任务 {task_id} 未在 {timeout}s 内结束')
 
 
-# ---- 纯函数：搜索解析 / 播放地址提取 ----
+# ---- 纯函数：卡片归一化 / 点赞数解析 / 播放地址提取 ----
 
-def test_parse_search_payload():
-    from jobscope.douyin import _parse_search_payload
-    payload = dict(aweme_list=[
-        dict(aweme_id='7300000000000000001', desc='面经标题\n正文简介',
-             author=dict(nickname='求职日记'), video=dict(duration=480000),
-             statistics=dict(digg_count=1200)),
-        dict(aweme_id='not-a-number', desc='坏数据'),
+def test_parse_count():
+    from jobscope.douyin import _parse_count
+    assert _parse_count('1013') == 1013
+    assert _parse_count('1.2万') == 12000
+    assert _parse_count('850w') == 8500000
+    assert _parse_count('850W') == 8500000
+    assert _parse_count('') == 0
+    assert _parse_count('图文') == 0
+
+
+def test_normalize_cards():
+    from jobscope.douyin import _normalize_cards
+    raw = [
+        dict(aweme_id='7300000000000000001', title='字节后端面经', author='求职日记',
+             digg='1.2万', label='08:34',
+             href='https://www.douyin.com/video/7300000000000000001'),
+        dict(aweme_id='7300000000000000002', title='面经图文帖', author='小张',
+             digg='154', label='图文', href='https://www.douyin.com/note/7300000000000000002'),
+        dict(aweme_id='not-a-number', title='坏数据'),
         'garbage',
-    ])
-    items = _parse_search_payload(payload)
-    assert len(items) == 1
-    assert items[0]['aweme_id'] == '7300000000000000001'
-    assert items[0]['duration_sec'] == 480
-    assert items[0]['digg_count'] == 1200
-    assert items[0]['url'].endswith('/video/7300000000000000001')
-    assert _parse_search_payload(None) == []
+    ]
+    items = _normalize_cards(raw)
+    assert len(items) == 2
+    video, note = items
+    assert video['duration_sec'] == 8 * 60 + 34 and video['digg_count'] == 12000
+    assert video['kind'] == 'video' and video['url'].endswith('/video/7300000000000000001')
+    assert note['kind'] == 'note' and note['duration_sec'] == 0 and note['digg_count'] == 154
+    assert _normalize_cards(None) == []
 
 
 def test_pick_play_url_fallbacks():
