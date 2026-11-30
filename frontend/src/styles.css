@@ -2850,6 +2850,17 @@ b {
 button.today-stat {
   cursor: pointer;
   text-align: left;
+  position: relative;
+} /* 2026-11-30 评审采用：五张统计卡全部可点，右上角箭头统一可点指示 */
+button.today-stat::after {
+  content: "›";
+  position: absolute;
+  top: 6px;
+  right: 9px;
+  color: var(--muted);
+  opacity: 0.55;
+  font-size: 14px;
+  line-height: 1;
 }
 .today-second-heading {
   margin-top: 16px;

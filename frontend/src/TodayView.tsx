@@ -47,6 +47,8 @@ export function TodayView({
   onOpenSettings,
   onPrescriptionNavigate,
   onOpenPrepPlan,
+  onOpenEvidence,
+  onOpenInterview,
 }: {
   onOpenJob: (jobId: string) => void;
   onOpenFavorites: () => void;
@@ -55,6 +57,8 @@ export function TodayView({
   onOpenSettings: () => void;
   onPrescriptionNavigate?: (target: PipelinePrescription["target"]) => void;
   onOpenPrepPlan: () => void;
+  onOpenEvidence: () => void;
+  onOpenInterview: () => void;
 }) {
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
@@ -260,18 +264,33 @@ export function TodayView({
                   <b>{counts.favorites.toLocaleString()}</b>
                   <span>收藏</span>
                 </button>
-                <div className="today-stat">
+                <button
+                  type="button"
+                  className="today-stat"
+                  onClick={onOpenFavorites}
+                  title="管线中的岗位都在收藏夹里，点开继续推进"
+                >
                   <b>{counts.tracked.toLocaleString()}</b>
                   <span>管线中</span>
-                </div>
-                <div className="today-stat">
+                </button>
+                <button
+                  type="button"
+                  className="today-stat"
+                  onClick={onOpenEvidence}
+                  title="公司资料库：主体档案、证据与检索"
+                >
                   <b>{counts.companies.toLocaleString()}</b>
                   <span>公司主体</span>
-                </div>
-                <div className="today-stat">
+                </button>
+                <button
+                  type="button"
+                  className="today-stat"
+                  onClick={onOpenEvidence}
+                  title="公司资料库：按公司查看全部证据资料"
+                >
                   <b>{counts.evidence.toLocaleString()}</b>
                   <span>证据资料</span>
-                </div>
+                </button>
               </div>
               <div className="section-heading today-second-heading">
                 <div>
@@ -292,7 +311,8 @@ export function TodayView({
                 <div>
                   <h2>开战战绩</h2>
                   <p className="body-small muted">
-                    累计曾到达口径，约面含拿 Offer 的岗位。
+                    按「曾到达」口径：到过该阶段的岗位都计入（含之后后退的）；约面含拿
+                    Offer 的岗位。
                   </p>
                 </div>
               </div>
@@ -330,7 +350,11 @@ export function TodayView({
           {/* 备战与行动（2026-11-28 重排）：并排收窄放次屏，待跟进/数据一览前置。 */}
           <div className="today-duo">
             {/* 面试备战（2026-11-24）：今日页只展示今天的必做进度与连续天数，完整计划在工作区。 */}
-            <PrepCard brief={data.prep_plan} onOpen={onOpenPrepPlan} />
+            <PrepCard
+              brief={data.prep_plan}
+              onOpen={onOpenPrepPlan}
+              onStartInterview={onOpenInterview}
+            />
 
             {/* 最低功耗模式（2026-11-23）：静默 ≥4 天后的温和重入——替下目标行与处方卡，不弹欠账。 */}
             {lowPower ? (
@@ -419,9 +443,11 @@ function DueRow({
 function PrepCard({
   brief,
   onOpen,
+  onStartInterview,
 }: {
   brief?: PrepBrief | null;
   onOpen: () => void;
+  onStartInterview: () => void;
 }) {
   if (!brief)
     return (
@@ -473,6 +499,16 @@ function PrepCard({
           必做 {brief.today.required_done}/{brief.today.required_total}
         </span>
         {next && <span className="pp-next">{next.title}</span>}
+        {next && !allDone && (
+          <button
+            type="button"
+            className="button primary small"
+            onClick={onStartInterview}
+          >
+            去完成
+            <Icon name="arrow" size={13} />
+          </button>
+        )}
         {allDone && (
           <span className="tiny-label">今天的必做已完成，做得不错。</span>
         )}

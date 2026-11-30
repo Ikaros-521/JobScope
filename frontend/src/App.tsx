@@ -710,6 +710,8 @@ export default function App() {
             onOpenSettings={() => openSettings("system")}
             onPrescriptionNavigate={openPrescriptionTarget}
             onOpenPrepPlan={() => setView("prep-plan")}
+            onOpenEvidence={() => setView("evidence")}
+            onOpenInterview={() => openInterview()}
           />
         )}
 
