@@ -408,6 +408,9 @@ def create_app(data_dir=None):
             raise HTTPException(404, str(exc)) from None
         return dict(settings=settings.public(settings.effective()), bindings=read_bindings_payload())
 
+    MAX_ASR_AUDIO_BYTES = 25 * 1024 * 1024
+    ALLOWED_ASR_EXTS = {'webm', 'ogg', 'wav', 'mp3', 'm4a', 'mp4'}
+
     @app.middleware("http")
     async def local_write_protection(request: Request, call_next):
         try:
@@ -420,10 +423,15 @@ def create_app(data_dir=None):
             return JSONResponse(status_code=400, content={"detail": "服务主机名无效"})
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             length = request.headers.get("content-length")
-            importing = request.method == 'POST' and request.url.path == '/api/resume/import'
-            maximum = 10 * 1024 * 1024 if importing else 600000
+            path = request.url.path
+            if request.method == 'POST' and path == '/api/resume/import':
+                maximum, too_large = 10 * 1024 * 1024, '文件超过 10 MB，请压缩或缩减后导入'
+            elif request.method == 'POST' and path == '/api/asr/transcribe':
+                maximum, too_large = MAX_ASR_AUDIO_BYTES, '录音文件过大（上限 25 MB），请分段录制'
+            else:
+                maximum, too_large = 600000, '请求超过大小限制'
             if length and (not length.isdigit() or int(length) > maximum):
-                return JSONResponse(status_code=413, content={"detail": '文件超过 10 MB，请压缩或缩减后导入' if importing else '请求超过大小限制'})
+                return JSONResponse(status_code=413, content={"detail": too_large})
             # No CORS permission is granted. Also reject cross-site form/JS writes.
             origin = request.headers.get("origin")
             if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
@@ -1999,9 +2007,6 @@ def create_app(data_dir=None):
 
         threading.Thread(target=worker, daemon=True).start()
         return dict(task_id=task['id'])
-
-    MAX_ASR_AUDIO_BYTES = 25 * 1024 * 1024
-    ALLOWED_ASR_EXTS = {'webm', 'ogg', 'wav', 'mp3', 'm4a', 'mp4'}
 
     @app.post('/api/asr/transcribe')
     async def transcribe_audio(request: Request, ext: str = Query(default='webm', max_length=10)):

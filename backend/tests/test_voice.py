@@ -137,3 +137,13 @@ def test_asr_transcribe_endpoint(client, tmp_path, monkeypatch):
     assert seen[0][2] == payload
     # 转写完成后临时文件立即被清理
     assert not seen[0][0].exists()
+
+    # 超过通用 600KB 中间件上限（如 1MB 长语音）仍可正常转写；超 25MB 才返回 413
+    large_audio = b'OggS' + b'\x00' * (1024 * 1024)
+    large_res = client.post('/api/asr/transcribe?ext=webm', content=large_audio)
+    assert large_res.status_code == 200 and large_res.json()['text'] == '我负责核心链路优化。'
+
+    too_large = client.post('/api/asr/transcribe?ext=webm',
+                            headers={'Content-Length': str(25 * 1024 * 1024 + 1)},
+                            content=b'0')
+    assert too_large.status_code == 413 and '25 MB' in too_large.json()['detail']
