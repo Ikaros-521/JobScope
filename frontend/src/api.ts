@@ -780,6 +780,10 @@ export type SystemSettings = {
   // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
   asr_model: "tiny" | "base" | "small" | "medium";
   experience_keep_media: boolean;
+  // 模拟面试 TTS（2026-12-01）：语音合成引擎、音色与语速。
+  tts_engine: "edge-tts";
+  tts_voice: string;
+  tts_rate: string;
 };
 export type ApprovalRequest = {
   approval_id: string;
@@ -1867,7 +1871,7 @@ async function readResponse<T>(response: Response): Promise<T> {
   }
   return data as T;
 }
-export async function upload<T>(path: string, file: File): Promise<T> {
+export async function upload<T>(path: string, file: Blob): Promise<T> {
   return readResponse<T>(
     await fetch(`/api${path}`, {
       method: "POST",
@@ -3220,6 +3224,60 @@ export function installAsr() {
 }
 export function downloadAsrModel(size: AsrModelSize["key"]) {
   return post<{ task_id: string }>(`/asr/models/${size}/download`, {});
+}
+export function transcribeAsrAudio(audio: Blob, ext = "webm") {
+  return upload<{ text: string; duration_sec: number; model: string }>(
+    `/asr/transcribe?ext=${encodeURIComponent(ext)}`,
+    audio,
+  );
+}
+
+// ---- TTS 语音合成（模拟面试提问朗读 / 语音模式，默认 edge-tts） ----
+export type TtsVoice = {
+  id: string;
+  label: string;
+  gender: string;
+};
+export type TtsEngineInfo = {
+  key: "edge-tts";
+  label: string;
+  note: string;
+  installed: boolean;
+  voices: TtsVoice[];
+};
+export type TtsStatus = {
+  installed: boolean;
+  default_engine: "edge-tts";
+  configured_engine: "edge-tts";
+  configured_voice: string;
+  configured_rate: string;
+  engines: TtsEngineInfo[];
+};
+export function getTtsStatus() {
+  return api<TtsStatus>("/tts/status");
+}
+export function installTts() {
+  return post<{ task_id: string; already?: boolean }>("/tts/install", {});
+}
+export async function synthesizeTts(
+  body: {
+    text: string;
+    engine?: "edge-tts";
+    voice?: string;
+    rate?: string;
+  },
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch("/api/tts/synthesize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    await readResponse<never>(response);
+  }
+  return response.blob();
 }
 
 // ---- 失败博物馆：面试可控/不可控结构化归因 + 跨场失分模式报告（纯规则，无 LLM） ----

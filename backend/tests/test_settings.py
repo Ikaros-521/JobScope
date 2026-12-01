@@ -144,7 +144,8 @@ def test_system_settings_defaults_persist_and_clamp(client, tmp_path):
     assert defaults == {'chat_display_mode': 'merged', 'show_reasoning': True,
                         'agent_limits': {'max_model_calls': 60, 'max_tool_calls': 50, 'context_characters': 160000, 'max_seconds': 900},
                         'market_source': 'official', 'agent_fallback_channel': '', 'chat_memory_enabled': True,
-                        'asr_model': 'small', 'experience_keep_media': False}
+                        'asr_model': 'small', 'experience_keep_media': False,
+                        'tts_engine': 'edge-tts', 'tts_voice': 'zh-CN-XiaoxiaoNeural', 'tts_rate': '+0%'}
     saved = client.put('/api/settings/system', json={'chat_display_mode': 'sequential', 'show_reasoning': False,
                                                      'agent_limits': {'max_model_calls': 0, 'max_tool_calls': 9999, 'context_characters': 20000, 'max_seconds': 300}})
     assert saved.status_code == 200

@@ -1,10 +1,17 @@
 // 面试间：对话区 + 等待区 + 渐进式复盘骨架。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { Markdown } from "../chat/Markdown";
 import type { InterviewMessage, InterviewSession } from "../api";
 import type { RunProgress, ReportFeed } from "./shared";
 import { STATUS_NAMES, SOURCE_NAMES } from "./shared";
+import { useVoiceRecorder } from "./useInterviewVoice";
+
+function formatClock(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 // 渐进式复盘：start 事件铺全部题卡（shimmer 骨架），review 事件按题号原位填充真内容，
 // summary 阶段顶部提示汇总中；done 事件无缝替换为终版报告。等待变成提前阅读。
 
@@ -94,6 +101,15 @@ export function RoomPanel({
   onStop,
   threadRef,
   reportProgress,
+  voiceMode,
+  onVoiceMode,
+  autoSendVoice,
+  onAutoSendVoice,
+  ttsLoadingId,
+  ttsPlayingId,
+  onPlayMessage,
+  onStopTts,
+  onOpenSystemSettings,
 }: {
   session: InterviewSession;
   plan: InterviewSession["question_plan"];
@@ -105,12 +121,41 @@ export function RoomPanel({
   awaitingReply: boolean;
   answer: string;
   onAnswer: (value: string) => void;
-  onSend: () => void;
+  onSend: (override?: string) => void;
   onFinish: () => void;
   onStop: () => void;
   threadRef: React.RefObject<HTMLDivElement | null>;
   reportProgress: RunProgress;
+  voiceMode: boolean;
+  onVoiceMode: (value: boolean) => void;
+  autoSendVoice: boolean;
+  onAutoSendVoice: (value: boolean) => void;
+  ttsLoadingId: string;
+  ttsPlayingId: string;
+  onPlayMessage: (messageId: string, content: string) => void;
+  onStopTts: () => void;
+  onOpenSystemSettings: () => void;
 }) {
+  const answerRef = useRef(answer);
+  answerRef.current = answer;
+  const autoSendRef = useRef(autoSendVoice);
+  autoSendRef.current = autoSendVoice;
+  const busyRef = useRef(busy || awaitingReply);
+  busyRef.current = busy || awaitingReply;
+
+  const recorder = useVoiceRecorder({
+    onBeforeStart: onStopTts,
+    onOpenSystemSettings,
+    onTranscribed: (text) => {
+      const current = answerRef.current;
+      const combined = current.trim() ? `${current.trimEnd()} ${text}` : text;
+      if (autoSendRef.current && !busyRef.current) {
+        onSend(combined);
+      } else {
+        onAnswer(combined);
+      }
+    },
+  });
   const total = plan?.questions.length ?? 0;
   const ready = session.status === "ready";
   // 错题强化场次：题单里的 weakness 题标「错题重练」；失分点不进题单预览（面试中零提示，对照留给复盘）。
@@ -143,6 +188,18 @@ export function RoomPanel({
           </span>
         </div>
         <div className="iv-room-actions">
+          {(session.status === "ready" || session.status === "live") && (
+            <button
+              type="button"
+              className={`button secondary small iv-voice-mode-btn${voiceMode ? " active" : ""}`}
+              aria-pressed={voiceMode}
+              onClick={() => onVoiceMode(!voiceMode)}
+              title="开启后，面试官每次新提问会自动合成播放；可在设置中心配置 TTS 引擎与音色"
+            >
+              <Icon name="volume" size={14} />
+              {voiceMode ? "语音模式：开" : "语音模式"}
+            </button>
+          )}
           {busy && (
             <button className="button secondary small" onClick={onStop}>
               停止
@@ -190,26 +247,63 @@ export function RoomPanel({
                 出题模型暂时不可用，本场按原题重问——追问仍会对准上次失分点。
               </p>
             )}
-            <button className="button primary" onClick={onSend}>
+            <button className="button primary" onClick={() => onSend()}>
               <Icon name="mic" size={16} />
               开始面试
             </button>
           </div>
         )}
-        {messages.map((item) => (
-          <div key={item.id} className={`iv-msg ${item.role}`}>
-            <span className="iv-who">
-              {item.role === "assistant" ? session.persona.name : "你"}
-            </span>
-            {item.role === "assistant" ? (
-              <div className="iv-content">
-                <Markdown content={item.content} />
+        {messages.map((item) => {
+          const isAssistant = item.role === "assistant";
+          const isLoading = isAssistant && ttsLoadingId === item.id;
+          const isPlaying = isAssistant && ttsPlayingId === item.id;
+          return (
+            <div key={item.id} className={`iv-msg ${item.role}`}>
+              <div className="iv-msg-head">
+                <span className="iv-who">
+                  {isAssistant ? session.persona.name : "你"}
+                </span>
+                {isAssistant && item.content.trim() && (
+                  <button
+                    type="button"
+                    className={`iv-tts-btn${isPlaying ? " playing" : ""}${isLoading ? " loading" : ""}`}
+                    onClick={() => onPlayMessage(item.id, item.content)}
+                    aria-label={
+                      isPlaying
+                        ? "停止播放"
+                        : isLoading
+                          ? "正在合成语音"
+                          : "朗读这条消息"
+                    }
+                    title={
+                      isPlaying
+                        ? "停止播放"
+                        : isLoading
+                          ? "正在合成语音…"
+                          : "朗读这条消息"
+                    }
+                  >
+                    {isLoading ? (
+                      <span className="spinner" />
+                    ) : (
+                      <Icon name={isPlaying ? "stop" : "volume"} size={13} />
+                    )}
+                    <span>
+                      {isLoading ? "合成中" : isPlaying ? "停止" : "朗读"}
+                    </span>
+                  </button>
+                )}
               </div>
-            ) : (
-              <div className="iv-content">{item.content}</div>
-            )}
-          </div>
-        ))}
+              {isAssistant ? (
+                <div className="iv-content">
+                  <Markdown content={item.content} />
+                </div>
+              ) : (
+                <div className="iv-content">{item.content}</div>
+              )}
+            </div>
+          );
+        })}
         {streamAnswer && (
           <div className="iv-msg assistant streaming">
             <span className="iv-who">{session.persona.name}</span>
@@ -254,8 +348,9 @@ export function RoomPanel({
         <div className="interview-composer">
           <textarea
             value={answer}
+            disabled={recorder.status !== "idle"}
             onChange={(event) => onAnswer(event.target.value)}
-            placeholder="像真面试一样回答（讲具体项目、给数据）；Ctrl+Enter 提交"
+            placeholder="像真面试一样回答（讲具体项目、给数据），或点击右侧「语音回答」；Ctrl+Enter 提交"
             rows={3}
             maxLength={8000}
             onKeyDown={(event) => {
@@ -265,15 +360,76 @@ export function RoomPanel({
               }
             }}
           />
+          {recorder.status === "recording" && (
+            <div className="iv-voice-bar recording" role="status" aria-live="polite">
+              <span className="iv-rec-dot" aria-hidden="true" />
+              <span className="iv-rec-label">
+                正在录音 {formatClock(recorder.elapsedSec)}
+              </span>
+              <span className="iv-rec-meter" aria-hidden="true">
+                <i style={{ width: `${Math.max(8, Math.round(recorder.level * 100))}%` }} />
+              </span>
+              <div className="iv-rec-actions">
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={recorder.cancelRecording}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="button primary small"
+                  onClick={recorder.stopRecording}
+                >
+                  <Icon name="check" size={14} />
+                  完成并识别
+                </button>
+              </div>
+            </div>
+          )}
+          {recorder.status === "transcribing" && (
+            <div className="iv-voice-bar transcribing" role="status" aria-live="polite">
+              <span className="spinner" />
+              <span>正在使用本地 ASR 识别语音（首次加载模型可能稍慢）…</span>
+            </div>
+          )}
           <div className="iv-composer-actions">
-            <span className="tiny-label">面试中不剧透不点评 · 评价看复盘</span>
-            <button
-              className="button primary"
-              disabled={busy || awaitingReply || !answer.trim()}
-              onClick={onSend}
-            >
-              提交回答
-            </button>
+            <div className="iv-composer-hints">
+              <span className="tiny-label">面试中不剧透不点评 · 评价看复盘</span>
+              <label className="iv-autosend-toggle">
+                <input
+                  type="checkbox"
+                  checked={autoSendVoice}
+                  onChange={(event) => onAutoSendVoice(event.target.checked)}
+                />
+                <span>识别后自动提交</span>
+              </label>
+            </div>
+            <div className="iv-composer-buttons">
+              <button
+                type="button"
+                className="button secondary iv-mic-btn"
+                disabled={busy || awaitingReply || recorder.status !== "idle"}
+                onClick={() => void recorder.startRecording()}
+                title="点击开始语音回答（使用设置中心的本地 ASR 模型转写）"
+              >
+                <Icon name="mic" size={15} />
+                语音回答
+              </button>
+              <button
+                className="button primary"
+                disabled={
+                  busy ||
+                  awaitingReply ||
+                  recorder.status !== "idle" ||
+                  !answer.trim()
+                }
+                onClick={() => onSend()}
+              >
+                提交回答
+              </button>
+            </div>
           </div>
         </div>
       )}

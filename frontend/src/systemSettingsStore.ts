@@ -18,6 +18,9 @@ const DEFAULTS: SystemSettings = {
   chat_memory_enabled: true,
   asr_model: "small",
   experience_keep_media: false,
+  tts_engine: "edge-tts",
+  tts_voice: "zh-CN-XiaoxiaoNeural",
+  tts_rate: "+0%",
 };
 
 let current: SystemSettings = {

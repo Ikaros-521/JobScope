@@ -16,3 +16,5 @@ colorlog>=6.8,<7
 DrissionPage==4.1.1.4
 # 联网研究原语（web_search/web_read）的搜索页与正文解析。
 beautifulsoup4>=4.12,<5
+# 模拟面试语音合成（TTS）默认引擎。
+edge-tts>=7.0,<8.0

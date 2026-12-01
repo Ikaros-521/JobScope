@@ -53,6 +53,8 @@ import { RoomPanel, ProgressiveReport } from "./interview/RoomPanel";
 import { ReportPanel } from "./interview/ReportPanel";
 import { RealWorkspace } from "./interview/RealWorkspace";
 import { ExperienceDetail, ExperienceSearchPanel } from "./interview/Experiences";
+import { useTtsPlayer, useVoicePreferences } from "./interview/useInterviewVoice";
+import { useSystemSettings } from "./systemSettingsStore";
 
 // 模拟面试工作区（2026-11-19）：左侧场次列表 + 右侧「面试间 | 复盘报告」。
 // 面试官是纯拟真的无工具 agent：对话中零提示零点评，评价全部在复盘页签。
@@ -131,6 +133,15 @@ export default function InterviewView({
   const selectedRef = useRef("");
   selectedRef.current = selected;
   const threadRef = useRef<HTMLDivElement>(null);
+  const pendingSpeakIdRef = useRef("");
+  const settings = useSystemSettings();
+  const { voiceMode, setVoiceMode, autoSend, setAutoSend } = useVoicePreferences();
+  const tts = useTtsPlayer({
+    engine: settings.tts_engine,
+    voice: settings.tts_voice,
+    rate: settings.tts_rate,
+    onOpenSystemSettings,
+  });
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -293,6 +304,9 @@ export default function InterviewView({
           closeStream();
           planningRef.current = "";
           const next = data.session as InterviewSession | undefined;
+          if (data.kind === "turn" && data.message_id) {
+            pendingSpeakIdRef.current = String(data.message_id);
+          }
           if (selectedRef.current && next && next.id === selectedRef.current) {
             setSession(next);
             void getInterviewMessages(next.id)
@@ -316,6 +330,7 @@ export default function InterviewView({
         }
         if (event === "error") {
           closeStream();
+          pendingSpeakIdRef.current = "";
           setError(String(data.message ?? "生成失败"));
           if (selectedRef.current) void loadSession(selectedRef.current);
           void refreshSessions();
@@ -323,6 +338,7 @@ export default function InterviewView({
         }
         if (event === "cancelled") {
           closeStream();
+          pendingSpeakIdRef.current = "";
           setError("已停止本轮生成");
           if (selectedRef.current) void loadSession(selectedRef.current);
           void refreshSessions();
@@ -396,9 +412,36 @@ export default function InterviewView({
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight });
   }, [messages, stream?.answer, awaitingReply]);
 
+  // 语音模式：仅在「本轮新提问落库」后自动合成播放，切场次加载历史消息不触发。
+  useEffect(() => {
+    const targetId = pendingSpeakIdRef.current;
+    if (!targetId) return;
+    const target = messages.find((item) => item.id === targetId);
+    if (!target) return;
+    pendingSpeakIdRef.current = "";
+    if (
+      voiceMode &&
+      tab === "room" &&
+      side === "mock" &&
+      !creating &&
+      target.role === "assistant"
+    ) {
+      void tts.playMessage(target.id, target.content);
+    }
+  }, [messages, voiceMode, tab, side, creating, tts]);
+
+  // 切离面试间时自动收起正在播放的语音。
+  useEffect(() => {
+    if (tab !== "room" || side !== "mock" || creating) {
+      tts.stop();
+    }
+  }, [tab, side, creating, tts.stop]);
+
   const selectSession = useCallback(
     (id: string) => {
       closeStream();
+      tts.stop();
+      pendingSpeakIdRef.current = "";
       setError("");
       setAnswer("");
       setTab("room");
@@ -409,7 +452,7 @@ export default function InterviewView({
       setMessages([]);
       void loadSession(id);
     },
-    [closeStream, loadSession],
+    [closeStream, loadSession, tts.stop],
   );
 
   async function startSession() {
@@ -492,10 +535,11 @@ export default function InterviewView({
     }
   }
 
-  async function send() {
+  async function send(overrideAnswer?: string) {
     if (!session || streamRef.current || awaitingReply) return;
-    const content = answer.trim();
+    const content = (overrideAnswer ?? answer).trim();
     if (session.status === "ready" ? false : !content) return;
+    tts.stop();
     const optimistic = content;
     setAwaitingReply(true);
     setAnswer("");
@@ -550,6 +594,8 @@ export default function InterviewView({
       await deleteInterviewSession(id);
       if (selectedRef.current === id) {
         closeStream();
+        tts.stop();
+        pendingSpeakIdRef.current = "";
         setSelected("");
         selectedRef.current = "";
         setSession(null);
@@ -1032,11 +1078,23 @@ export default function InterviewView({
                     awaitingReply={awaitingReply}
                     answer={answer}
                     onAnswer={setAnswer}
-                    onSend={() => void send()}
+                    onSend={(override) => void send(override)}
                     onFinish={() => void finish()}
                     onStop={() => void stop()}
                     threadRef={threadRef}
                     reportProgress={runProgress}
+                    voiceMode={voiceMode}
+                    onVoiceMode={(next) => {
+                      setVoiceMode(next);
+                      if (!next) tts.stop();
+                    }}
+                    autoSendVoice={autoSend}
+                    onAutoSendVoice={setAutoSend}
+                    ttsLoadingId={tts.loadingId}
+                    ttsPlayingId={tts.playingId}
+                    onPlayMessage={(id, content) => void tts.playMessage(id, content)}
+                    onStopTts={tts.stop}
+                    onOpenSystemSettings={onOpenSystemSettings}
                   />
                 ) : tab === "attribution" ? (
                   <AttributionPanel

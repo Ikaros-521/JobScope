@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Literal
@@ -32,6 +33,7 @@ from .backup import BackupError, BackupStore
 from .chat import answer_question, model_configured
 from .chat_runs import GLOBAL_SCOPE, RunManager
 from . import asr
+from . import tts
 from . import collect_service
 from . import company_merge
 from . import douyin
@@ -47,7 +49,7 @@ from .transcript import parse_labeled_transcript
 from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
-from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput
+from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
@@ -1997,6 +1999,91 @@ def create_app(data_dir=None):
 
         threading.Thread(target=worker, daemon=True).start()
         return dict(task_id=task['id'])
+
+    MAX_ASR_AUDIO_BYTES = 25 * 1024 * 1024
+    ALLOWED_ASR_EXTS = {'webm', 'ogg', 'wav', 'mp3', 'm4a', 'mp4'}
+
+    @app.post('/api/asr/transcribe')
+    async def transcribe_audio(request: Request, ext: str = Query(default='webm', max_length=10)):
+        """实时语音输入转写：复用本地 faster-whisper，临时文件写系统 temp 目录并即用即删。"""
+        if not asr.available():
+            raise HTTPException(400, '尚未安装 faster-whisper；请先在设置中心安装')
+        clean_ext = ext.lower().lstrip('.')
+        if clean_ext not in ALLOWED_ASR_EXTS:
+            clean_ext = 'webm'
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_ASR_AUDIO_BYTES:
+                raise HTTPException(413, '录音文件过大（上限 25 MB），请分段录制')
+            content.extend(chunk)
+        if len(content) < 64:
+            raise HTTPException(400, '录音内容为空或过短，请再说一次')
+        size = SystemSettingsStore(repo).effective().get('asr_model', asr.DEFAULT_SIZE)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{clean_ext}') as handle:
+                handle.write(content)
+                tmp_path = Path(handle.name)
+            _, text, duration_sec = await run_in_threadpool(asr.transcribe, tmp_path, size)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception('实时语音转写失败')
+            raise HTTPException(500, f'语音识别失败：{exc}') from None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return dict(text=text.strip(), duration_sec=duration_sec, model=size)
+
+    # ---- TTS 语音合成（模拟面试提问朗读 / 语音模式，默认 edge-tts） ----
+
+    @app.get('/api/tts/status')
+    def tts_status():
+        settings = SystemSettingsStore(repo).effective()
+        return tts.status(settings)
+
+    @app.post('/api/tts/install')
+    def install_tts():
+        """兜底一键安装 edge-tts（已写入主 requirements.txt，旧环境缺包时可直接安装）。"""
+        if tts.available('edge-tts'):
+            return dict(task_id='', already=True)
+        task = repo.create_task('tts_install', 'edge-tts')
+
+        def worker():
+            try:
+                proc = subprocess.run([sys.executable, '-m', 'pip', 'install', 'edge-tts'],
+                                      capture_output=True, text=True, timeout=600)
+                tail = ((proc.stdout or '') + '\n' + (proc.stderr or ''))[-1500:]
+                importlib.invalidate_caches()
+                if proc.returncode == 0 and tts.available('edge-tts'):
+                    task.update(status='completed', message='edge-tts 安装完成', log=tail)
+                else:
+                    task.update(status='failed', message='安装未成功；请手动执行 pip install edge-tts 后重启实例', log=tail)
+            except Exception as exc:
+                logger.exception('TTS 安装任务失败')
+                task.update(status='failed', message=f'安装失败：{exc}')
+            repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(task_id=task['id'])
+
+    @app.post('/api/tts/synthesize')
+    async def synthesize_tts(data: TtsSynthesizeInput):
+        settings = SystemSettingsStore(repo).effective()
+        engine = data.engine or settings.get('tts_engine', tts.DEFAULT_ENGINE)
+        voice = data.voice or settings.get('tts_voice', tts.DEFAULT_VOICE)
+        rate = data.rate or settings.get('tts_rate', tts.DEFAULT_RATE)
+        try:
+            audio = await tts.synthesize(data.text, engine=engine, voice=voice, rate=rate)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except ConnectionError as exc:
+            raise HTTPException(502, str(exc)) from None
+        return Response(content=audio, media_type='audio/mpeg',
+                        headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/jobs/{job_id}/reports')
     def job_reports(job_id: str = PathParam(max_length=100)):

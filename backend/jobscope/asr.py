@@ -28,6 +28,7 @@ SIZES = {
 DEFAULT_SIZE = 'small'
 
 _lock = threading.Lock()
+_transcribe_lock = threading.Lock()
 _models = {}
 
 
@@ -65,8 +66,16 @@ def get_model(size=DEFAULT_SIZE):
         model = _models.get(size)
         if model is None:
             MODEL_DIR.mkdir(parents=True, exist_ok=True)
-            logger.info('加载 ASR 模型 size=%s dir=%s（首次会自动下载）', size, MODEL_DIR)
-            model = WhisperModel(size, device='cpu', compute_type='int8', download_root=str(MODEL_DIR))
+            if _downloaded(size):
+                try:
+                    logger.info('加载本地缓存 ASR 模型 size=%s dir=%s', size, MODEL_DIR)
+                    model = WhisperModel(size, device='cpu', compute_type='int8',
+                                         download_root=str(MODEL_DIR), local_files_only=True)
+                except (OSError, ValueError) as exc:
+                    logger.warning('本地缓存 ASR 模型不完整，尝试在线补全 size=%s：%s', size, exc)
+            if model is None:
+                logger.info('加载 ASR 模型 size=%s dir=%s（首次会自动下载）', size, MODEL_DIR)
+                model = WhisperModel(size, device='cpu', compute_type='int8', download_root=str(MODEL_DIR))
             _models[size] = model
         return model
 
@@ -76,14 +85,21 @@ def transcribe(path, size=DEFAULT_SIZE):
 
     segments 是懒生成器，迭代即真正转写（CPU 密集，调用方须已在后台线程）；
     VAD 过滤静音段。单次有界调用，不支持中途打断（见 experience.py docstring）。
+    用 _transcribe_lock 串行化推理，防止面经后台转写与模拟面试语音输入并发访问同一模型实例。
     """
     model = get_model(size)
-    raw, info = model.transcribe(str(path), language='zh', vad_filter=True)
-    segments = []
-    for seg in raw:
-        text = (seg.text or '').strip()
-        if text:
-            segments.append(dict(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=text[:2000]))
+    with _transcribe_lock:
+        raw, info = model.transcribe(
+            str(path),
+            language='zh',
+            vad_filter=True,
+            initial_prompt='以下是普通话的求职面试对话，请使用简体中文。',
+        )
+        segments = []
+        for seg in raw:
+            text = (seg.text or '').strip()
+            if text:
+                segments.append(dict(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=text[:2000]))
     full = ''.join(seg['text'] for seg in segments)
     return segments, full, round(float(info.duration or 0), 1)
 

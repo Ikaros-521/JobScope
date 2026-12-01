@@ -12,10 +12,13 @@ import {
   getBackupStatus,
   getExperienceMediaCache,
   getTask,
+  getTtsStatus,
   installAsr,
+  installTts,
   listLlmChannels,
   restoreBackup,
   saveAppliedSyncSchedule,
+  synthesizeTts,
 } from "./api";
 import type {
   AgentLimits,
@@ -25,6 +28,7 @@ import type {
   ExperienceMediaCache,
   LlmChannel,
   SystemSettings as SystemSettingsPayload,
+  TtsStatus,
 } from "./api";
 import { toast } from "./toast";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -689,6 +693,8 @@ export function SystemSettings() {
 
       <AppliedSyncPanel />
 
+      <TtsPanel />
+
       <AsrPanel />
 
       <BackupPanel />
@@ -928,6 +934,279 @@ function AsrPanel() {
           onConfirm={() => void clearMediaCache()}
           onCancel={() => setConfirmClearCache(false)}
         />
+      )}
+    </div>
+  );
+}
+
+const TTS_RATES: { value: string; label: string }[] = [
+  { value: "-20%", label: "0.8x（放慢）" },
+  { value: "-10%", label: "0.9x（稍慢）" },
+  { value: "+0%", label: "1.0x（标准）" },
+  { value: "+10%", label: "1.1x（稍快）" },
+  { value: "+20%", label: "1.2x（较快）" },
+  { value: "+30%", label: "1.3x（快速）" },
+];
+
+// 语音合成（TTS）面板（2026-12-01）：模拟面试提问朗读与语音模式；默认 edge-tts。
+function TtsPanel() {
+  const settings = useSystemSettings();
+  const [status, setStatus] = useState<TtsStatus | null>(null);
+  const [taskId, setTaskId] = useState("");
+  const [taskMessage, setTaskMessage] = useState("");
+  const [installing, setInstalling] = useState(false);
+  const [previewState, setPreviewState] = useState<"idle" | "loading" | "playing">("idle");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef("");
+  const abortRef = useRef<AbortController | null>(null);
+
+  const stopPreview = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = "";
+    }
+    setPreviewState("idle");
+  };
+
+  useEffect(() => {
+    let active = true;
+    getTtsStatus()
+      .then((next) => {
+        if (active) setStatus(next);
+      })
+      .catch(() => {
+        /* 状态拉取失败不阻塞其他设置 */
+      });
+    return () => {
+      active = false;
+      stopPreview();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!taskId) return;
+    let stopped = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const data = await getTask(taskId);
+        if (stopped) return;
+        setTaskMessage(data.task.message);
+        if (data.task.status !== "running") {
+          window.clearInterval(timer);
+          setInstalling(false);
+          setTaskId("");
+          if (data.task.status === "completed") toast(data.task.message || "安装完成");
+          else toast(data.task.message || "未完成，请查看日志", "error");
+          const next = await getTtsStatus();
+          if (!stopped) setStatus(next);
+        }
+      } catch {
+        /* 单次轮询失败忽略 */
+      }
+    }, 1500);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [taskId]);
+
+  async function startInstall() {
+    setInstalling(true);
+    setTaskMessage("正在安装 edge-tts…");
+    try {
+      const started = await installTts();
+      if (started.already) {
+        setInstalling(false);
+        setTaskMessage("");
+        toast("edge-tts 已就绪");
+        setStatus(await getTtsStatus());
+        return;
+      }
+      setTaskId(started.task_id);
+    } catch (error) {
+      setInstalling(false);
+      setTaskMessage("");
+      toast((error as Error).message || "安装失败", "error");
+    }
+  }
+
+  async function togglePreview() {
+    if (previewState !== "idle") {
+      stopPreview();
+      return;
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setPreviewState("loading");
+    try {
+      const blob = await synthesizeTts(
+        {
+          text: "你好，我是今天的面试官。请先用两分钟介绍一下你最近主导的一个核心项目。",
+          engine: settings.tts_engine,
+          voice: settings.tts_voice,
+          rate: settings.tts_rate,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      urlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => stopPreview();
+      audio.onerror = () => {
+        stopPreview();
+        toast("音频播放失败", "error");
+      };
+      await audio.play();
+      setPreviewState("playing");
+    } catch (error) {
+      if ((error as Error).name === "AbortError") return;
+      stopPreview();
+      toast((error as Error).message || "试听失败", "error");
+    }
+  }
+
+  const currentEngine =
+    status?.engines.find((item) => item.key === settings.tts_engine) ?? status?.engines[0];
+  const voices = currentEngine?.voices ?? [];
+  const rateKnown = TTS_RATES.some((item) => item.value === settings.tts_rate);
+
+  return (
+    <div className="paper-panel system-panel" aria-label="语音合成 TTS">
+      <div className="section-heading">
+        <div>
+          <h2>语音合成（TTS）</h2>
+          <p className="body-small muted">
+            用于模拟面试的消息朗读与语音模式。默认接入 Edge TTS（微软神经语音），切换后即时生效。
+          </p>
+        </div>
+      </div>
+      {status && currentEngine && !currentEngine.installed && (
+        <div className="system-limit-field">
+          <button
+            type="button"
+            className="button primary"
+            disabled={installing}
+            onClick={() => void startInstall()}
+          >
+            {installing ? "正在安装…" : "一键安装 edge-tts"}
+          </button>
+          <p className="field-help">
+            安装到当前运行环境（pip），完成后即可朗读面试提问。
+          </p>
+        </div>
+      )}
+      {(!status || currentEngine?.installed) && (
+        <div className="system-limits-grid">
+          <div className="system-limit-field">
+            <label className="field-label" htmlFor="tts-engine-select">
+              TTS 引擎
+            </label>
+            <select
+              id="tts-engine-select"
+              value={settings.tts_engine}
+              onChange={(event) =>
+                void updateSystemSettings({
+                  tts_engine: event.target.value as SystemSettingsPayload["tts_engine"],
+                })
+                  .then(() => toast("TTS 引擎已更新"))
+                  .catch((error) => toast((error as Error).message || "保存失败", "error"))
+              }
+            >
+              {(status?.engines ?? [{ key: "edge-tts", label: "Edge TTS（微软神经语音）", note: "" }]).map(
+                (item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ),
+              )}
+            </select>
+            <p className="field-help">
+              {currentEngine?.note || "在线神经语音合成，中文自然度高，需联网使用"}
+            </p>
+          </div>
+
+          <div className="system-limit-field">
+            <label className="field-label" htmlFor="tts-voice-select">
+              面试官音色
+            </label>
+            <select
+              id="tts-voice-select"
+              value={settings.tts_voice}
+              onChange={(event) => {
+                stopPreview();
+                void updateSystemSettings({ tts_voice: event.target.value })
+                  .then(() => toast("面试官音色已保存"))
+                  .catch((error) => toast((error as Error).message || "保存失败", "error"));
+              }}
+            >
+              {voices.length ? (
+                voices.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.label}
+                  </option>
+                ))
+              ) : (
+                <option value={settings.tts_voice}>{settings.tts_voice}</option>
+              )}
+            </select>
+            <p className="field-help">模拟面试里所有朗读与语音模式共用该音色。</p>
+          </div>
+
+          <div className="system-limit-field">
+            <label className="field-label" htmlFor="tts-rate-select">
+              朗读语速
+            </label>
+            <select
+              id="tts-rate-select"
+              value={settings.tts_rate}
+              onChange={(event) => {
+                stopPreview();
+                void updateSystemSettings({ tts_rate: event.target.value })
+                  .then(() => toast("朗读语速已保存"))
+                  .catch((error) => toast((error as Error).message || "保存失败", "error"));
+              }}
+            >
+              {!rateKnown && <option value={settings.tts_rate}>{settings.tts_rate}</option>}
+              {TTS_RATES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <p className="field-help">压力面或节奏偏快时可调至 1.1x～1.2x。</p>
+          </div>
+
+          <div className="system-limit-field tts-preview-field">
+            <label className="field-label">效果试听</label>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => void togglePreview()}
+            >
+              <Icon name={previewState === "playing" ? "stop" : "volume"} size={15} />
+              {previewState === "loading"
+                ? "正在合成…"
+                : previewState === "playing"
+                  ? "停止试听"
+                  : "试听当前音色"}
+            </button>
+            <p className="field-help">使用当前引擎、音色与语速合成一句标准开场白。</p>
+          </div>
+        </div>
+      )}
+      {taskMessage && (
+        <p className="body-small muted" role="status">
+          {taskMessage}
+        </p>
       )}
     </div>
   );

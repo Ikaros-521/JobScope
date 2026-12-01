@@ -70,6 +70,10 @@ class SystemSettingsInput(BaseModel):
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
     asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
     experience_keep_media: bool = False
+    # 模拟面试 TTS（2026-12-01）：默认接入 edge-tts，保留引擎选择位以便后续扩展。
+    tts_engine: Literal['edge-tts'] = 'edge-tts'
+    tts_voice: str = Field(default='zh-CN-XiaoxiaoNeural', max_length=80)
+    tts_rate: str = Field(default='+0%', max_length=16)
 
 
 class LlmChannelInput(BaseModel):
@@ -572,7 +576,8 @@ class SystemSettingsStore:
     def effective(self):
         result = dict(chat_display_mode='merged', show_reasoning=True, agent_limits=dict(AGENT_LIMIT_DEFAULTS),
                       market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
-                      asr_model='small', experience_keep_media=False)
+                      asr_model='small', experience_keep_media=False,
+                      tts_engine='edge-tts', tts_voice='zh-CN-XiaoxiaoNeural', tts_rate='+0%')
         with self.repo.connection() as conn:
             for row in conn.execute('SELECT key,payload FROM system_settings'):
                 saved = json.loads(row[1])
@@ -583,10 +588,13 @@ class SystemSettingsStore:
         return result
 
     def save(self, data):
+        from . import tts
         if data.chat_display_mode not in self.DISPLAY_MODES:
             raise ValueError('未知的聊天显示模式')
         limits = self._sanitize_limits(data.agent_limits.model_dump())
         fallback_channel = str(data.agent_fallback_channel or '').strip()[:200]
+        tts_voice = tts.normalize_voice(data.tts_voice)
+        tts_rate = tts.normalize_rate(data.tts_rate)
         with self.repo.connection() as conn:
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('chat_display_mode', json.dumps(data.chat_display_mode)))
@@ -604,4 +612,10 @@ class SystemSettingsStore:
                          ('asr_model', json.dumps(data.asr_model)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('experience_keep_media', json.dumps(bool(data.experience_keep_media))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('tts_engine', json.dumps(data.tts_engine)))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('tts_voice', json.dumps(tts_voice)))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('tts_rate', json.dumps(tts_rate)))
         return self.effective()

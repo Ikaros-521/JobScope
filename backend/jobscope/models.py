@@ -552,3 +552,11 @@ class AnalysisStatusInput(RequestModel):
 class ResumeVersionPinInput(RequestModel):
     """岗位绑定「评估用」简历的开关；仅绑定了岗位的存档版本可 pin。"""
     pinned: bool
+
+
+class TtsSynthesizeInput(RequestModel):
+    """语音合成请求：缺省参数走系统设置中的当前引擎、音色与语速。"""
+    text: str = Field(min_length=1, max_length=6000)
+    engine: Literal['edge-tts'] | None = None
+    voice: str | None = Field(default=None, max_length=80)
+    rate: str | None = Field(default=None, max_length=16)
