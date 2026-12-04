@@ -466,14 +466,15 @@ def test_commercial_web_blocked_search_stays_in_the_foreground(monkeypatch):
 
 
 def test_commercial_web_without_an_exact_match_writes_a_snapshot(monkeypatch, tmp_path):
+    """没有精确同名条目：不再 startswith 硬凑，identity_pending 停下来；快照照旧存档。"""
     other = {'href': 'https://www.qcc.com/firm/other.html', 'title': '乙公司',
              'text': '法定代表人：李四\n成立日期：2001-01-01'}
     registry, tab = commercial_replay('qcc_web', [other])
     tab, browser, slept = drive(monkeypatch, tab)
     quiet_lookup(monkeypatch)
     outcome = collectors.collect('qcc_web', NAME, browser_module=browser, data_dir=tmp_path)
-    assert outcome['status'] == 'partial' and outcome['signals'] == []
-    assert '一致的条目' in outcome['message'] and '共 1 条' in outcome['message']
+    assert outcome['status'] == 'identity_pending' and outcome['signals'] == []
+    assert '主体尚未确认' in outcome['message'] and '共 1 条' in outcome['message']
     assert (tmp_path / 'debug' / 'qcc_web-last.html').exists()
 
 
@@ -493,6 +494,83 @@ def test_commercial_web_detail_without_numbers_reports_nothing_found(monkeypatch
 def test_commercial_flows_are_registered_for_every_declared_site(monkeypatch):
     assert set(collectors.COMMERCIAL_SITES) == {'qcc_web', 'tyc_web', 'aiqicha_web'}
     assert all(source in collectors.FLOWS for source in collectors.COMMERCIAL_SITES)
+
+
+# ── 主体确认闸门（2026-12-04）：名字只是搜索词，信用代码才是身份 ───────────────────
+
+CODE_A = '91440300MA5DA1A1XA'
+CODE_B = '91420100MA5DB1B1XB'
+
+
+def test_commercial_web_duplicate_names_stops_as_identity_pending(monkeypatch, tmp_path):
+    """同名多卡且主体未绑码：identity_pending，候选清单带出，不落任何信号、快照存档。"""
+    shenzhen = {'href': CARD_HREF, 'title': NAME,
+                'text': f'法定代表人：张三\n统一社会信用代码：{CODE_A}\n地址：深圳市南山区科技路1号'}
+    wuhan = {'href': 'https://www.qcc.com/firm/wh.html', 'title': NAME,
+             'text': f'法定代表人：李四\n统一社会信用代码：{CODE_B}\n地址：武汉市洪山区珞瑜路2号'}
+    registry, tab = commercial_replay('qcc_web', [shenzhen, wuhan])
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    outcome = collectors.collect('qcc_web', NAME, browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'identity_pending' and outcome['signals'] == []
+    assert CODE_A in outcome['message'] and CODE_B in outcome['message']
+    assert '深圳' in outcome['message'] and '武汉' in outcome['message']
+    assert '未落任何信号' in outcome['message']
+    assert (tmp_path / 'debug' / 'qcc_web-last.html').exists()
+
+
+def test_commercial_web_with_bound_code_selects_by_code(monkeypatch, tmp_path):
+    """实体已绑码：同名两卡按信用代码选中目标那家，另一家不碰。"""
+    shenzhen = {'href': CARD_HREF, 'title': NAME,
+                'text': f'法定代表人：张三\n统一社会信用代码：{CODE_A}\n地址：深圳市南山区科技路1号\n成立日期：2015-04-01'}
+    wuhan = {'href': 'https://www.qcc.com/firm/wh.html', 'title': NAME,
+             'text': f'法定代表人：李四\n统一社会信用代码：{CODE_B}\n地址：武汉市洪山区珞瑜路2号'}
+    registry, tab = commercial_replay('qcc_web', [shenzhen, wuhan], {CARD_HREF: DETAIL_HTML})
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    repo = Repository(tmp_path)
+    identity = repo.resolve_company(NAME, CODE_A)  # 绑码后的强键实体
+    repo.save_signal(SignalInput(company_id=identity['id'], dimension='stability', rule='insured_headcount_trend',
+                                 value={'before': 5000, 'after': 6000}, unit='人', source_class='official',
+                                 evidence_id='E-1', observed_at='', collected_at=now()))
+    outcome = collectors.collect('qcc_web', NAME, browser_module=browser, repo=repo,
+                                 identity=identity, data_dir=tmp_path)
+    assert outcome['status'] == 'completed', outcome['message']
+    assert outcome['signals'][0]['url'] == CARD_HREF  # 深圳那张（绑码对应的卡），不是武汉
+
+
+def test_commercial_web_code_not_in_results_stops_as_identity_pending(monkeypatch, tmp_path):
+    """已绑码但结果卡片都没给出该码：停下来，不按名字猜。"""
+    registry, tab = commercial_replay('qcc_web', [CARD])  # CARD 无信用代码字段
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    repo = Repository(tmp_path)
+    identity = repo.resolve_company(NAME, CODE_A)
+    outcome = collectors.collect('qcc_web', NAME, browser_module=browser, repo=repo,
+                                 identity=identity, data_dir=tmp_path)
+    assert outcome['status'] == 'identity_pending' and outcome['signals'] == []
+    assert CODE_A in outcome['message']
+
+
+def test_commercial_web_prefix_only_cards_no_longer_blind_picked(monkeypatch, tmp_path):
+    """原 startswith 盲选已退役：只有「甲公司」前缀更长（分公司等）的卡片时不再硬选。"""
+    branch = {'href': CARD_HREF, 'title': NAME + '武汉分公司', 'text': '法定代表人：张三'}
+    registry, tab = commercial_replay('qcc_web', [branch])
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    outcome = collectors.collect('qcc_web', NAME, browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'identity_pending' and outcome['signals'] == []
+
+
+def test_commercial_web_unique_exact_name_still_collects(monkeypatch, tmp_path):
+    """保底可用性：精确同名卡唯一且无码，照常采集（现状口径），避免全被闸死。"""
+    registry, tab = commercial_replay('qcc_web', [CARD], {CARD_HREF: DETAIL_HTML})
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    outcome = collectors.collect('qcc_web', NAME, browser_module=browser, data_dir=tmp_path)
+    # 涉诉计数没有参保分母 → partial（与既有行为一致）；关键是闸门放行了、信号出了。
+    assert outcome['status'] == 'partial' and outcome['signals']
+    assert {item['rule'] for item in outcome['signals']} == {'company_age', 'insured_headcount_trend'}
 
 
 # 2026-11-15 实测事故回放：天眼查渲染文本里「参保人数 51843」与「2025 年报」去标签后粘连成

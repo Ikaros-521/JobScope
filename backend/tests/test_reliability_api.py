@@ -867,3 +867,31 @@ def test_compare_layers_endpoint_reports_stratified_pay_and_mix(client, tmp_path
                     if (item['role'], item['experience'], item['education']) == ('人事与财务', '3-5年', '本科'))
     assert loose_hr['gate'] == 'pass' and loose_hr['company_median'] > 0
     assert client.get('/api/reliability/compare?companies=甲公司&own_min=11').status_code == 422
+
+# ── 主体确认端点（2026-12-04）：名字是搜索词，信用代码是身份 ─────────────────────
+
+IDENTITY_CODE = '91' + '440300' + 'MA5F' + '3A3A' + 'XC'
+
+
+def test_confirm_identity_binds_code_and_reports_state(client):
+    missing = client.get('/api/companies/甲公司/identity')
+    assert missing.status_code == 200 and missing.json() is None, '拼错的名字不写库'
+    bad = client.post('/api/companies/甲公司/identity', json=dict(credit_code='短码'))
+    assert bad.status_code == 422
+    ok = client.post('/api/companies/甲公司/identity', json=dict(credit_code=IDENTITY_CODE))
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body['state'] == 'confirmed' and body['entity']['credit_code'] == IDENTITY_CODE
+    state = client.get('/api/companies/甲公司/identity').json()
+    assert state['state'] == 'confirmed'
+
+
+def test_confirm_identity_refuses_different_existing_code(client):
+    client.post('/api/companies/甲公司/identity', json=dict(credit_code=IDENTITY_CODE))
+    other = '91' + '420100' + 'MA5F' + '3B3B' + 'XD'
+    again = client.post('/api/companies/甲公司/identity', json=dict(credit_code=other))
+    assert again.status_code == 422
+    assert '不同' in again.json()['detail']
+    # 原绑定不被覆盖。
+    state = client.get('/api/companies/甲公司/identity').json()
+    assert state['entity']['credit_code'] == IDENTITY_CODE

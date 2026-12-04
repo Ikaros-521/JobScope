@@ -101,6 +101,32 @@ def _outcome(status, message, cards=()):
     return {'status': status, 'message': message, 'cards': list(cards)}
 
 
+def card_city(fields):
+    """从卡片字段提取注册地城市：地址（兜底登记机关）前缀匹配城市词典。
+
+    城市只做候选展示与排序提示，永不参与身份判定——注册地与招聘城市是两回事，同名不同城
+    的最终区分靠用户确认主体时绑定的统一社会信用代码。解析不出返回 ''（诚实：未知≠匹配）。
+    """
+    from .company_merge import CITY_PREFIXES
+    for label in ('地址', '登记机关'):
+        text = str(fields.get(label) or '').strip()
+        for city in CITY_PREFIXES:
+            if text.startswith(city):
+                return city
+    return ''
+
+
+def card_identity(fields):
+    """候选展示用的身份摘要字段：信用代码 / 法定代表人 / 成立日期。取不到的字段不进 dict。"""
+    picked = {}
+    for key, label in (('credit_code', '统一社会信用代码'), ('legal_rep', '法定代表人'),
+                       ('founded', '成立日期'), ('founded', '成立时间')):
+        value = str(fields.get(label) or '').strip()
+        if value and key not in picked:
+            picked[key] = value
+    return picked
+
+
 def _sleep(seconds):
     """渲染等待；单独抽一个函数只为让测试能断言等待确实发生，真实等待没有变化。"""
     time.sleep(seconds)
@@ -167,8 +193,13 @@ def _parse_card(item):
     if not name:
         return None
     lines = [f'{label}：{value}' for label, value in fields.items()]
-    return {'name': name[:120], 'url': href[:2000], 'fields': fields,
+    card = {'name': name[:120], 'url': href[:2000], 'fields': fields,
             'text': '\n'.join(lines) if lines else body[:600]}
+    # 候选消歧字段（2026-12-04）：城市与身份摘要随卡片一起返回，供主体确认 UI 与
+    # 信号采集的码比对使用；字段解析不到就缺席，不硬凑。
+    card.update(card_identity(fields))
+    card['city'] = card_city(fields)
+    return card
 
 
 def _read_cards(tab, spec, keyword):

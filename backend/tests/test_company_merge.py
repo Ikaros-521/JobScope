@@ -119,6 +119,51 @@ def test_rule_candidates_form_and_substring():
     assert note
 
 
+def test_candidates_credit_code_mismatch_never_a_candidate():
+    """码互斥（2026-12-04）：双方都有信用代码且不同 → 不同法人，连候选都不进。"""
+    entities = [
+        dict(id='1', name='甲科技有限公司', credit_code='91440300MA5E2C2CXC', jobs_count=5),
+        dict(id='2', name='深圳甲科技有限公司', credit_code='91420100MA5E2D2DXD', jobs_count=2),
+    ]
+    assert company_merge.candidates(entities) == []
+
+
+def test_candidates_city_conflict_is_flagged_not_merged():
+    """城市冲突（2026-12-04）：同名不同城 → 候选保留但标 city_conflict，scan 禁自动合并。"""
+    entities = [
+        dict(id='1', name='深圳甲科技有限公司', jobs_count=5),
+        dict(id='2', name='武汉甲科技有限公司', jobs_count=2),
+    ]
+    pairs = company_merge.candidates(entities)
+    assert len(pairs) == 1 and pairs[0]['city_conflict'] is True
+
+
+def test_scan_city_conflict_goes_to_review_never_auto_merge(tmp_path, monkeypatch):
+    """同名不同城即使 LLM 判 same 高置信也绝不自动合并：直接落待审，reason 写明城市冲突。"""
+    repo = Repository(tmp_path)
+    save_job(repo, '深圳甲科技有限公司', 1)
+    save_job(repo, '武汉甲科技有限公司', 2)
+
+    def fake_complete(config, system, user, **kwargs):
+        # 即使模型犯糊涂判了 same 0.95，城市冲突闸门也要拦在自动合并之前。
+        payload = json.loads(user)
+        verdicts = [dict(index=index, verdict='same', confidence=0.95, reason='写法形式差异')
+                    for index in range(len(payload))]
+        return json.dumps({'verdicts': verdicts}, ensure_ascii=False), {}
+
+    monkeypatch.setattr('jobscope.settings.purpose_configured', lambda purpose: True)
+    monkeypatch.setattr('jobscope.settings.get_purpose_config', lambda purpose: {'url': 'x', 'model': 'm'})
+    monkeypatch.setattr('jobscope.model_transport.complete', fake_complete)
+
+    summary = company_merge.scan(repo)
+    assert summary['merged'] == 0, '城市冲突对禁自动合并'
+    assert summary['proposed'] == 1
+    pending = [item for item in repo.list_merge_proposals() if item['status'] == 'pending']
+    assert pending and '城市' in pending[0]['reason']
+    # 两家实体各自独立存活。
+    assert repo.find_company('深圳甲科技有限公司') and repo.find_company('武汉甲科技有限公司')
+
+
 def test_scan_auto_merges_same_and_quarantines_subsidiary(tmp_path, monkeypatch):
     """LLM 判定 same+高置信 → 自动合并（岗位多者为主名）；subsidiary → 进待审隔离。"""
     repo = Repository(tmp_path)

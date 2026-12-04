@@ -2083,6 +2083,62 @@ class Repository:
         with self.connection() as conn:
             return self._upsert_company(conn, name, credit_code, aliases)
 
+    def confirm_identity(self, name, credit_code):
+        """主体确认（2026-12-04）：把用户从候选中选定的信用代码绑定到该规范化名实体上。
+
+        名字只是搜索词，信用代码才是身份——绑定后实体进入 confirmed 态，后续采集/归并全走强键。
+        该名已绑定**不同**码（同名不同主体的另一家）时拒绝并提示核对，绝不覆盖——错绑与错合并
+        同样不可逆。绑定按「信用代码身份键」落库，旧裸名实体（若有）的别名并入强键实体，本体
+        名下的既有证据/岗位保持原样（存量不追溯，只保证新采集走对实体）。
+        """
+        cleaned = self.normalise_name(name)
+        code = str(credit_code or '').strip().upper()
+        if not cleaned:
+            raise ValueError('公司名称不能为空')
+        if not re.fullmatch(r'[0-9A-Z]{18}', code):
+            raise ValueError('统一社会信用代码必须是 18 位数字或大写字母')
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            bound = self._find_entity_by_name(conn, cleaned)
+            if bound and str(bound['credit_code'] or '').strip() and bound['credit_code'] != code:
+                raise ValueError(f'「{cleaned}」已绑定不同的统一社会信用代码（{bound["credit_code"]}），'
+                                 '同名不同主体各自独立；请核对目标公司后再确认')
+            # 旧裸名实体（若有）：吸收它的别名进强键实体，本体保持原样不删。
+            legacy_id = 'CO-' + digest(cleaned)[:24]
+            legacy = conn.execute('SELECT aliases FROM companies WHERE id=?', (legacy_id,)).fetchone()
+            aliases = json.loads(legacy['aliases']) if legacy else []
+            entity = self._upsert_company(conn, cleaned, credit_code, aliases)
+        return entity
+
+    def _find_entity_by_name(self, conn, cleaned):
+        """按规范化名/别名找已登记实体（连接内复用）；找不到返回 None。"""
+        for row in conn.execute('SELECT id, payload FROM companies').fetchall():
+            try:
+                entity = json.loads(row['payload'])
+            except ValueError:
+                continue
+            names = {self.normalise_name(entity.get('name') or ''),
+                     *(self.normalise_name(a) for a in entity.get('aliases') or [])}
+            if cleaned in names:
+                return entity
+        return None
+
+    def identity_state(self, name, credit_code=''):
+        """实体当前的身份确认态（只读）：confirmed=已绑信用代码；unconfirmed=只有名字。
+
+        按名/别名在全库匹配（确认后的实体以信用代码为身份键，裸名只出现在 name/alias 上）；
+        读路径不落库：名字拼写错误在这里也不会写出 companies 行。找不到实体返回 None。
+        """
+        cleaned = self.normalise_name(name)
+        if not cleaned:
+            raise ValueError('公司名称不能为空')
+        with self.connection() as conn:
+            entity = self._find_entity_by_name(conn, cleaned)
+        if entity is None:
+            return None
+        return dict(entity=entity,
+                    state='confirmed' if str(entity.get('credit_code') or '').strip() else 'unconfirmed')
+
     def save_signal(self, signal):
         item = signal.model_dump()
         identity = digest(json.dumps([item['company_id'], item['rule'], item['evidence_id'],

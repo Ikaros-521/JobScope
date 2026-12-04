@@ -58,7 +58,8 @@ def stub_lookup(monkeypatch, outcome):
 
 
 CARD = dict(name='甲公司', url='https://www.tianyancha.com/company/1',
-            fields={'法定代表人': '张三', '注册资本': '1000万元人民币'}, text='甲公司\n法定代表人：张三')
+            fields={'法定代表人': '张三', '注册资本': '1000万元人民币'}, text='甲公司\n法定代表人：张三',
+            legal_rep='张三', city='', credit_code='')
 
 
 def test_web_lookup_saves_cards_and_returns_citable_evidence(agent, monkeypatch):
@@ -66,7 +67,10 @@ def test_web_lookup_saves_cards_and_returns_citable_evidence(agent, monkeypatch)
     state = state_for(agent, scope_for('global'))
     result = agent._builtin(state, 'company_web_lookup', dict(channel='tyc', company='甲公司'))
     assert result['status'] == 'completed' and result['saved'] == 1
-    assert len(result['cards']) == 1 and result['cards'][0]['fields']['法定代表人'] == '张三'
+    # 2026-12-04 主体消歧：卡片带注册地城市/法定代表人/信用代码摘要，实体身份态一并返回。
+    assert result['identity_state'] == 'unconfirmed'
+    card = result['cards'][0]
+    assert card['legal_rep'] == '张三' and card['city'] == '' and card['credit_code'] == ''
     cited = result['citable_evidence']
     assert len(cited) == 1 and cited[0]['id'].startswith('E-')
     # 登记进本轮可引用集合，且证据/任务都已真实落库

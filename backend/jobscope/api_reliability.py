@@ -16,8 +16,8 @@ from fastapi import HTTPException, Query
 from fastapi import Path as PathParam
 
 from . import collect_service
-from .models import (CompanyResearchInput, ReliabilityInput, SignalCollectInput, SignalExtractInput,
-                     WageBaselineImportInput)
+from .models import (CompanyResearchInput, ConfirmIdentityInput, ReliabilityInput, SignalCollectInput,
+                     SignalExtractInput, WageBaselineImportInput)
 from .repository import Repository, now
 
 logger = logging.getLogger(__name__)
@@ -222,6 +222,26 @@ def register(app, repo, data_dir):
             raise HTTPException(exc.status_code, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/companies/{company}/identity')
+    def confirm_company_identity(data: ConfirmIdentityInput, company: str = PathParam(min_length=1, max_length=300)):
+        """主体确认（2026-12-04）：用户从候选中选定公司后绑定统一社会信用代码。
+
+        名字只是搜索词，信用代码才是身份——绑定后实体进入 confirmed 态，信号采集按码选卡、
+        归并扫描按码互斥，同名不同城的两家公司从此各自独立。绑定只写强键实体，绝不合并同名
+        不同码的实体（错合并比漏合并更糟）。"""
+        try:
+            entity = repo.confirm_identity(company, data.credit_code)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {'entity': entity, 'state': 'confirmed',
+                'message': f'已确认主体「{entity["name"]}」（统一社会信用代码 {entity["credit_code"]}），'
+                           '后续采集将按信用代码对准这家公司。'}
+
+    @app.get('/api/companies/{company}/identity')
+    def read_company_identity(company: str = PathParam(min_length=1, max_length=300)):
+        """实体身份确认态（只读）：confirmed / unconfirmed / None（库里没有该实体）。"""
+        return repo.identity_state(company)
 
     @app.post('/api/companies/{company}/signals/extract')
     def extract_company_signals(data: SignalExtractInput, company: str = PathParam(min_length=1, max_length=300)):

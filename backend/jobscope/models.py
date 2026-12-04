@@ -355,6 +355,14 @@ class ReliabilityInput(RequestModel):
     credit_code: str = Field(default='', max_length=40)
 
 
+class ConfirmIdentityInput(RequestModel):
+    """主体确认（2026-12-04）：把用户从候选中选定的信用代码绑定到规范化名实体。
+
+    绑定可逆（后续可在快查页重绑），所以确认交互不走 danger 二次确认；不同码的同名实体
+    各自独立，仓库层 confirm_identity 拒绝覆盖已绑定的其他码。"""
+    credit_code: str = Field(min_length=18, max_length=18, pattern=r'^[0-9A-Z]{18}$')
+
+
 class SignalCollectInput(RequestModel):
     source: str = Field(min_length=2, max_length=40)
     credit_code: str = Field(default='', max_length=40)

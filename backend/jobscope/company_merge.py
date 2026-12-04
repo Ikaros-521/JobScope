@@ -56,27 +56,44 @@ def _strip_city(text):
 
 
 def candidates(entities):
-    """对实体列表两两跑规则，产出候选对（不含判定）。返回 [{a, b, a_jobs, b_jobs, rule, note}]。
+    """对实体列表两两跑规则，产出候选对（不含判定）。返回 [{a, b, a_jobs, b_jobs, rule, note,
+    city_conflict}]。
 
     规则刻意只有两类，都偏保守：形式等价（后缀/城市前缀差异）与保守子串（核心名 ≥3 字）。
     正则规则表以代码内列表维护，后续要开放自定义正则时在这里登记即可。
+    码互斥（2026-12-04）：双方都有统一社会信用代码且不同 → 不同法人，连候选都不进。
+    城市冲突（2026-12-04）：双方城市前缀都解析出来且不同 → 候选保留但标注 city_conflict，
+    供判定提示词与 scan 的自动合并闸门使用——同名不同城大概率是两家公司，绝不能自动并。
     """
-    items = [dict(id=item['id'], name=item['name'], core=_strip_city(_core_name(item['name'])),
+    items = [dict(id=item['id'], name=item['name'], code=str(item.get('credit_code') or '').strip().upper(),
+                  city=_city_of(item['name']), core=_strip_city(_core_name(item['name'])),
                   jobs=item.get('jobs_count', 0)) for item in entities]
     found = []
     for i in range(len(items)):
         for j in range(i + 1, len(items)):
             left, right = items[i], items[j]
+            if left['code'] and right['code'] and left['code'] != right['code']:
+                continue
             if left['core'] == right['core'] and left['name'] != right['name']:
                 found.append(dict(a=left['name'], b=right['name'], a_jobs=left['jobs'], b_jobs=right['jobs'],
-                                  rule='form', note='组织形式后缀或城市前缀差异，字号相同'))
+                                  rule='form', note='组织形式后缀或城市前缀差异，字号相同',
+                                  city_conflict=bool(left['city'] and right['city'] and left['city'] != right['city'])))
             elif len(left['core']) >= MIN_SUBSTRING_CORE and len(right['core']) >= MIN_SUBSTRING_CORE \
                     and (left['core'] in right['core'] or right['core'] in left['core']) \
                     and left['core'] != right['core']:
                 short, long = (left, right) if len(left['core']) <= len(right['core']) else (right, left)
                 found.append(dict(a=left['name'], b=right['name'], a_jobs=left['jobs'], b_jobs=right['jobs'],
-                                  rule='substring', note=f'「{short["core"]}」是「{long["core"]}」的子串（缩写写法常见）'))
+                                  rule='substring', note=f'「{short["core"]}」是「{long["core"]}」的子串（缩写写法常见）',
+                                  city_conflict=bool(left['city'] and right['city'] and left['city'] != right['city'])))
     return found
+
+
+def _city_of(name):
+    """实体名自带的行政区划城市前缀（如「北京字节跳动」的「北京」）。解析不出返回 ''。"""
+    for city in CITY_PREFIXES:
+        if name.startswith(city) and len(name) > len(city):
+            return city
+    return ''
 
 
 SYSTEM = """你是公司主体归并判定器。输入是一批公司名对（含各自的已存岗位数），逐一判断两个名字是否指向同一个招聘主体（同一家公司）。
@@ -87,7 +104,9 @@ SYSTEM = """你是公司主体归并判定器。输入是一批公司名对（�
 - unrelated：不同主体。
 - unsure：仅凭名称判断不了。
 
-只依据名称本身的写法判断，不要用常识脑补从属关系；需要猜测名称背后的股权/从属关系时，判 subsidiary 或 unsure 且置信度不要超过 0.5。置信度 confidence 取 0~1：名称差异只是「形式写法不同」（后缀、城市前后缀、缩写）时接近 1。
+城市硬规则（最高优先级，先于下面的通用判断）：两个名字都解析出了城市前缀且城市不同（如「深圳XX科技」与「武汉XX科技」），判 unrelated 且置信度不低于 0.9——同名同字号跨城市注册是常态，城市不同就不是同一法人；只有一边解析出城市时，城市缺失不构成判 same 的依据。
+
+只依据名称本身的写法判断，不要用常识脑补从属关系；需要猜测名称背后的股权/从属关系时，判 subsidiary 或 unsure 且置信度不要超过 0.5。置信度 confidence 取 0~1：名称差异只是「形式写法不同」（后缀、缩写）且城市规则不触发时接近 1。
 
 只输出 JSON，不要任何其他内容，格式：
 {"verdicts":[{"index":0,"verdict":"same","confidence":0.95,"reason":"一句中文依据"}]}
@@ -158,6 +177,13 @@ def scan(repo, task=None):
     verdicts, fallback = adjudicate(pairs)
     merged, proposed = [], []
     for index, pair in enumerate(pairs):
+        if pair.get('city_conflict'):
+            # 城市冲突（2026-12-04）：两边城市前缀都解析出来且不同——同名不同城大概率是两家
+            # 公司，自动合并不可逆（signals/报告不回迁），这种对直接落待审，人工点一下才并。
+            reason = f"city-conflict rule:{pair['rule']} {pair['note']}（两边城市前缀不同，禁自动合并）"
+            if repo.add_merge_proposal(pair['a'], pair['b'], reason):
+                proposed.append(f"{pair['a']} × {pair['b']}")
+            continue
         verdict = (verdicts or {}).get(index)
         if verdict is not None and verdict.verdict == 'same' and verdict.confidence >= AUTO_MERGE_CONFIDENCE:
             primary, secondary = (pair['a'], pair['b']) if pair['a_jobs'] >= pair['b_jobs'] else (pair['b'], pair['a'])

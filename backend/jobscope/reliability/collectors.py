@@ -687,7 +687,28 @@ def _aqc_read_annual(tab, detail_html, on_status):
     return rows
 
 
-def _commercial_pass(tab, keyword, source_id, on_status, data_dir, drafts):
+def _identity_pending(spec, keyword, cards, data_dir, source_id, tab, reason):
+    """主体待确认的闸门出口（2026-12-04）：候选清单随消息带出，不落任何信号。
+
+    宁缺毋滥：错公司的参保/涉诉/成立日期落进目标实体会污染参考分，而漏采只是慢一步——
+    用户（或 Agent）在候选里确认主体并绑定信用代码后重采即可。页面快照照旧存档备查。
+    """
+    snapshot = _capture(data_dir, source_id, tab)
+    note = f'（页面快照：{snapshot}）' if snapshot else ''
+    listed = '；'.join(
+        f'{item["name"]}'
+        + (f'，城市{item["city"]}' if item.get('city') else '')
+        + (f'，法定代表人{item["legal_rep"]}' if item.get('legal_rep') else '')
+        + (f'，信用代码{item["credit_code"]}' if item.get('credit_code') else '')
+        for item in cards)
+    message = (f'{spec["name"]}检索到 {len(cards)} 张卡片：{listed}。{reason}——'
+               '请先在公司快查页或对话里确认目标主体（绑定统一社会信用代码）后重新采集，本轮未落任何信号。'
+               + note)
+    logger.info('主体待确认：%s「%s」候选=%s', source_id, keyword, len(cards))
+    return [], 'identity_pending', message, False
+
+
+def _commercial_pass(tab, keyword, source_id, on_status, data_dir, drafts, identity=None):
     from .. import company_lookup
     spec = company_lookup.SITES[COMMERCIAL_SITES[source_id]]
     if on_status:
@@ -700,14 +721,27 @@ def _commercial_pass(tab, keyword, source_id, on_status, data_dir, drafts):
         snapshot = _capture(data_dir, source_id, tab)
         note = f'（页面快照：{snapshot}）' if snapshot else ''
         return [], 'partial', f'{spec["name"]}搜索页没有解析出公司卡片{note}。', False
-    card = next((item for item in cards if item['name'] == keyword), None)
-    if card is None:
-        card = next((item for item in cards if item['name'].startswith(keyword)), None)
-    if card is None:
-        snapshot = _capture(data_dir, source_id, tab)
-        note = f'（页面快照：{snapshot}）' if snapshot else ''
-        return [], 'partial', (f'{spec["name"]}检索结果里没有与「{keyword}」一致的条目'
-                               f'（共 {len(cards)} 条）{note}。'), False
+    # 主体确认闸门（2026-12-04）：名字只是搜索词，信用代码才是身份。目标实体已绑码时按码选卡；
+    # 未绑码时只认精确同名唯一卡（保底可用性），同名多卡或匹配不上就停下来——同名多主体是常态，
+    # 没有身份证据不做身份判定，宁缺毋滥（错公司的参保/涉诉落进目标实体比漏采更糟）。
+    expected_code = str((identity or {}).get('credit_code') or '').strip().upper()
+    if expected_code:
+        card = next((item for item in cards
+                     if str(item.get('credit_code') or '').strip().upper() == expected_code), None)
+        if card is None:
+            return _identity_pending(spec, keyword, cards, data_dir, source_id, tab,
+                                     reason=f'目标实体已绑定统一社会信用代码（{expected_code}），'
+                                            '但检索结果卡片均未给出该码')
+    else:
+        same_name = [item for item in cards if item['name'] == keyword]
+        if len(same_name) == 1:
+            card = same_name[0]
+        else:
+            return _identity_pending(
+                spec, keyword, cards, data_dir, source_id, tab,
+                reason='主体尚未确认（未绑定统一社会信用代码）'
+                       + ('，检索到多张同名卡片' if len(same_name) > 1 else
+                          f'，检索结果里没有与「{keyword}」精确一致的条目（共 {len(cards)} 条）'))
     got = []
     founded = _commercial_founded(card)
     if founded is not None:
@@ -865,8 +899,8 @@ def _commercial_pass(tab, keyword, source_id, on_status, data_dir, drafts):
 
 
 def _collect_commercial(source_id):
-    def flow(tab, keyword, on_status=None, data_dir=None):
-        return _commercial_pass(tab, keyword, source_id, on_status, data_dir, [])
+    def flow(tab, keyword, on_status=None, data_dir=None, identity=None):
+        return _commercial_pass(tab, keyword, source_id, on_status, data_dir, [], identity)
     return flow
 
 
@@ -955,7 +989,11 @@ def collect(source_id, company, *, browser_module, data_dir=None, on_status=None
             # 如实报中断让用户重试，不猜成需要登录。
             return _outcome('needs_login', '项目浏览器会话已中断，请重新发起采集。')
         try:
-            drafts, status, message, keep_open = flow(tab, keyword, on_status=on_status, data_dir=data_dir)
+            # identity 只被商业站点闸门消费（按信用代码选卡）；其余流程签名不带它，避免
+            # 给 gsxt/信用中国/裁判文书这些已定型的通路传多余参数。
+            kwargs = {'identity': identity} if source_id in COMMERCIAL_SITES else {}
+            drafts, status, message, keep_open = flow(tab, keyword, on_status=on_status, data_dir=data_dir,
+                                                      **kwargs)
         except _LoginWall:
             return _outcome('needs_login', f'{SIGNAL_SOURCES[source_id]["name"]}需要登录；'
                             '已把登录页留在项目浏览器前台，请登录后重新发起本来源采集。')

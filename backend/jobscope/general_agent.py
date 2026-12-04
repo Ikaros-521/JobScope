@@ -133,9 +133,9 @@ BUILTINS = [
     dict(name='web_read', description='打开一条公网URL并提取正文文本（http直读，被拦截或正文过短时自动降级无头浏览器兜底）。用于阅读web_search返回的来源页面或用户明确给出的链接；多条来源应在同一轮并行调用交叉印证。仅支持http/https公网地址，正文超过max_chars会截断，关键信息在被截断部分时换来源或换查询。', parameters=schema({'url': dict(type='string', minLength=1, maxLength=1000), 'max_chars': dict(type='integer', minimum=500, maximum=10000, default=8000)}, ['url'])),
     dict(name='company_profile', description='读取一家公司的档案摘要：实体与别名、参考分与各维度、可用详述分节清单。讨论具体公司时先调用；参考分是本地规则的主观参考，不是事实结论。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300)}, ['company'])),
     dict(name='company_detail', description='按需展开公司档案的一个分节：signals=最新信号明细（司龄/参保/涉诉等，含过期标记），history=历史快照差分，evidence=该公司证据索引（分页，正文用project_read按ID读取）。先用company_profile获取分节清单。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'section': dict(type='string', enum=['signals', 'history', 'evidence']), 'page': dict(type='integer', minimum=1, maximum=500)}, ['company', 'section'])),
-    dict(name='company_web_lookup', description='企查查/天眼查公开页公司快查：走用户已登录的项目浏览器会话，返回页面可见的有限工商字段，卡片按公司名归档为证据。核实公司主体/工商信息优先用它，不要自己开浏览器或搜索引擎。返回needs_login/needs_verification时如实转述并请用户在项目浏览器手动处理，不重试、不绕过；backoff表示项目浏览器被其他采集任务占用。', parameters=schema({'channel': dict(type='string', enum=['qcc', 'tyc']), 'company': dict(type='string', minLength=1, maxLength=120)}, ['channel', 'company'])),
+    dict(name='company_web_lookup', description='企查查/天眼查公开页公司快查：走用户已登录的项目浏览器会话，返回页面可见的有限工商字段（含注册地城市、法定代表人、统一社会信用代码）与候选清单，卡片按公司名归档为证据。核实公司主体/工商信息优先用它，不要自己开浏览器或搜索引擎。同名多主体是常态：卡片city是注册地参考，不凭岗位招聘城市推断注册地；多张同名/相近卡片或目标实体未绑码（identity_state=unconfirmed）时，把候选清单呈给用户选定主体或要来统一社会信用代码，不得自行指定。返回needs_login/needs_verification时如实转述并请用户在项目浏览器手动处理，不重试、不绕过；backoff表示项目浏览器被其他采集任务占用。', parameters=schema({'channel': dict(type='string', enum=['qcc', 'tyc']), 'company': dict(type='string', minLength=1, maxLength=120)}, ['channel', 'company'])),
     dict(name='collect_jobs', description='从岗位源采集岗位数据落库，随后用project_search/project_salary检索分析。boss直连被风控时自动降级项目浏览器通道（会拉起浏览器窗口，首次需在该窗口完成登录/人工验证后重试）；zhaopin/51job走项目浏览器；liepin/remotive为公开接口。query包含公司名或岗位关键词；limit默认20、上限100，更大批量请用数据采集页。backoff或降级后仍需人工时如实转述，不重试。', parameters=schema({'source': dict(type='string', enum=['boss', 'zhaopin', '51job', 'liepin', 'remotive']), 'query': dict(type='string', minLength=1, maxLength=200), 'location': dict(type='string', maxLength=100), 'limit': dict(type='integer', minimum=1, maximum=100, default=20)}, ['source', 'query'])),
-    dict(name='signal_collect', description='为一个公司采集一条信号来源（免费来源：本地统计jobscope_jobs、公开页aiqicha_web/qcc_web/tyc_web、官方站gsxt/credit_china/court_records），与信号源页面同一条管线，逐来源分别调用。返回本轮保存的信号与可引用证据；needs_login/needs_verification/backoff时如实转述请用户在项目浏览器处理，不重试不绕过。付费接口不在此工具内。采集后用reliability_refresh重算分数。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'source': dict(type='string', enum=_free_signal_sources()), 'credit_code': dict(type='string', maxLength=40)}, ['company', 'source'])),
+    dict(name='signal_collect', description='为一个公司采集一条信号来源（免费来源：本地统计jobscope_jobs、公开页aiqicha_web/qcc_web/tyc_web、官方站gsxt/credit_china/court_records），与信号源页面同一条管线，逐来源分别调用。目标实体未绑定统一社会信用代码时只认精确同名唯一卡，同名多卡会返回identity_pending并附候选清单——此时把候选呈给用户选定主体（或让用户给出18位信用代码），然后带credit_code参数重试，不要硬采。返回本轮保存的信号与可引用证据；needs_login/needs_verification/backoff时如实转述请用户在项目浏览器处理，不重试不绕过。付费接口不在此工具内。采集后用reliability_refresh重算分数。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'source': dict(type='string', enum=_free_signal_sources()), 'credit_code': dict(type='string', maxLength=40, description='18位统一社会信用代码；主体确认后携带它按强键对准公司')}, ['company', 'source'])),
     dict(name='job_deep_read', description='把该公司的岗位补全为完整JD（重读详情页后落库），专业性与团队规模自述的评分都需要完整JD。同步执行小批量（limit默认5、上限8），更大批量请用数据采集页；项目浏览器被批量补采占用时返回backoff，需登录时如实转述。完成后用signal_extract抽取、reliability_refresh重算。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'limit': dict(type='integer', minimum=1, maximum=8, default=5)}, ['company'])),
     dict(name='signal_extract', description='把该公司已存材料（非岗位材料+完整JD）喂给抽取器生成规则信号（团队规模自述、公告营收/人数同比等），与信号抽取页面同一条管线；消耗抽取模型调用，材料为空时返回skipped。抽取后用reliability_refresh重算分数。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'limit': dict(type='integer', minimum=1, maximum=40, default=12), 'max_tokens': dict(type='integer', minimum=256, maximum=4000, default=1200), 'credit_code': dict(type='string', maxLength=40)}, ['company'])),
     dict(name='reliability_refresh', description='重算该公司参考分（连带刷新本地统计源），返回各维度新分数、缺口文案与上一份快照的差分。补分流程的最后一步：company_profile看缺口→采集/抽取→本工具重算→如实转述新分数与仍缺的口径。分数只能按「主观参考」口径转述。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'credit_code': dict(type='string', maxLength=40)}, ['company'])),
@@ -601,13 +601,22 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 return dict(status='failed', message='可选依赖尚未安装，无法执行公司快查。', cards=[], saved=0, citable_evidence=[])
             citable = [item for item in saved if policy.allows_evidence(self.repo, item)]
             self._remember(state, citable)
+            identity = self.repo.find_company(args['company']) or {}
             return dict(status=outcome.get('status', 'failed'), message=outcome.get('message', ''),
                         task_id=task['id'],
-                        cards=[dict(name=card.get('name'), url=card.get('url'), fields=card.get('fields') or {})
+                        identity_state='confirmed' if str(identity.get('credit_code') or '').strip() else 'unconfirmed',
+                        cards=[dict(name=card.get('name'), url=card.get('url'),
+                                    city=card.get('city') or '',
+                                    legal_rep=card.get('legal_rep') or '',
+                                    credit_code=card.get('credit_code') or '')
                                for card in outcome.get('cards', [])],
                         saved=len(saved),
                         citable_evidence=[dict(id=item['id'], title=item['title']) for item in citable],
-                        note='卡片字段是公开页可见的有限信息；只有citable_evidence中的证据ID可用[E-…]引用，其余作为外部快查结果转述并注明来源URL。')
+                        note='卡片字段是公开页可见的有限信息；同名多主体是常态：卡片 city 是注册地参考，'
+                             '不得凭岗位招聘城市推断注册地。若多张卡片同名/名称相近或目标实体 identity_state 为 '
+                             'unconfirmed，把候选清单呈给用户选择目标主体（或让用户提供统一社会信用代码），'
+                             '确认后带 credit_code 用 signal_collect 重采；不得自行指定哪家是目标公司。'
+                             '只有citable_evidence中的证据ID可用[E-…]引用，其余作为外部快查结果转述并注明来源URL。')
         if name == 'collect_jobs':
             # 岗位范围读不了其他岗位，公司范围只采本公司：不满足就直接拒绝且不建任务，
             # 避免采来一堆本会话读不了的岗位污染资料库。
@@ -659,7 +668,10 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             return dict(status=outcome['status'], message=outcome['message'], task_id=outcome['task']['id'],
                         signals=[dict(rule=item['rule'], value=item['value']) for item in signals],
                         citable_evidence=[dict(id=item['id'], title=item['title']) for item in citable],
-                        note='信号已落库；needs_login/needs_verification/backoff 时如实转述并请用户在项目浏览器处理后重试，不重试不绕过。分数更新需调用reliability_refresh。')
+                        note='信号已落库；needs_login/needs_verification/backoff 时如实转述并请用户在项目浏览器处理后重试，不重试不绕过。'
+                             'identity_pending 表示同名多主体无法确认目标公司，message 里带候选清单：把候选呈给用户选定'
+                             '（或让用户提供统一社会信用代码），然后带 credit_code 参数重试本工具。'
+                             '分数更新需调用reliability_refresh。')
         if name == 'job_deep_read':
             # 与页面「完整JD补采」共用 run_batch；对话侧只做单公司小批量，批量锁被页面任务占用时
             # 如实返回 backoff。run_batch 自带 needs_login/连续失败短路，任务状态原样透传。

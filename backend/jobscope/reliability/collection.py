@@ -72,7 +72,7 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
         if key and contains_key(outcome, key):
             raise ValueError('unsafe source response')
         status = outcome['status']
-        if status not in {'completed', 'partial', 'needs_login', 'needs_verification', 'backoff', 'unsupported', 'failed', 'skipped'}:
+        if status not in {'completed', 'partial', 'identity_pending', 'needs_login', 'needs_verification', 'backoff', 'unsupported', 'failed', 'skipped'}:
             raise ValueError('invalid collector status')
         message = str(outcome['message'])
         kind = (local.DERIVED_KIND if from_local else paid.PAID_KIND if from_paid
