@@ -1,10 +1,10 @@
-"""Agent 内部功能调度工具（2026-11-23）：favorite_add/favorite_remove/match_jobs/assess_job/optimize_resume。
+"""Agent 内部功能调度工具（2026-11-23）：favorite_add/favorite_remove/match_jobs/assess_job/optimize_resume/interview_job。
 
 不碰网络、不开浏览器：直接以 _builtin/_execute 层验证
 - 收藏写入与范围纪律（岗位/公司范围只动范围内岗位）；
 - favorite_remove 高危二次确认：autonomous 拦截 → approved 放行 → full 档直放 → 会话授权免确认；
 - match_jobs 偏好粗排（薪资/地点/词元命中）与无偏好/岗位范围拒绝；
-- assess_job/optimize_resume 只生成随消息落库的卡片动作，不执行评估、不写简历版本。
+- assess_job/optimize_resume/interview_job 只生成随消息落库的卡片动作，不执行评估、不写简历版本、不出面试题。
 """
 import json
 import sys
@@ -190,3 +190,24 @@ def test_action_cards_missing_job_and_scope(agent, job, other_job):
     assert agent._builtin(job_state, 'optimize_resume', dict(job_id=other_job['id']))['status'] == 'out_of_scope'
     allowed = agent._builtin(state_for(agent, scope_for('job', job)), 'assess_job', dict(job_id=job['id']))
     assert allowed['action']['job_id'] == job['id'] and allowed['action']['type'] == 'assess_job'
+
+
+def test_interview_card_appends_and_closes_turn(agent, job):
+    """interview_job 与评估/工坊卡同族：只生成卡片、卡片收尾文案按面试口径。"""
+    state = state_for(agent, scope_for('global'))
+    card = agent._builtin(state, 'interview_job', dict(job_id=job['id'], reason='明天有这家的一面'))
+    assert card['action']['id'].startswith('AI-') and card['action']['type'] == 'interview_job'
+    assert card['action']['reason'] == '明天有这家的一面'
+    assert state['actions'] == [card['action']]
+    assert '面试间' in card['note']
+    closing = agent._expansion_result(state)
+    assert '模拟面试' in closing['answer'] and '未出题' in closing['answer']
+
+
+def test_interview_card_scope_and_missing_job(agent, job, other_job):
+    with pytest.raises(ValueError):
+        agent._builtin(state_for(agent, scope_for('global')), 'interview_job', dict(job_id='J-none'))
+    job_state = state_for(agent, scope_for('job', job))
+    assert agent._builtin(job_state, 'interview_job', dict(job_id=other_job['id']))['status'] == 'out_of_scope'
+    allowed = agent._builtin(job_state, 'interview_job', dict(job_id=job['id']))
+    assert allowed['action']['job_id'] == job['id']
