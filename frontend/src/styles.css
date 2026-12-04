@@ -14715,3 +14715,135 @@ mark.search-hit {
 .tts-preview-field {
   align-items: flex-start;
 }
+
+/* Agent 快捷入口（2026-12-04）：今日概览第一屏的紧凑横条——输入即发起全局对话，
+   chips 填任务模板；无模型时下方挂基础模式引导（BasicModeGuide）与快速配置卡。 */
+.agent-quick-entry {
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-entry-head strong {
+  font-size: 14px;
+}
+.agent-entry-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.agent-entry-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.agent-entry-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.agent-entry-form input {
+  flex: 1;
+  min-width: 0;
+}
+.agent-entry-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-entry-chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--green);
+  cursor: pointer;
+}
+.agent-entry-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 基础模式引导（2026-12-04）：无模型时明示不依赖模型的能力与快速配置入口。 */
+.basic-mode-guide {
+  border-top: 1px dashed var(--line);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.basic-mode-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.basic-mode-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.basic-mode-chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--green);
+  cursor: pointer;
+}
+.basic-mode-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.basic-mode-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 快速模型配置卡（2026-12-04）：预设 + 地址 + 密钥 + 模型名的迷你表单。 */
+.quick-model-setup {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quick-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.quick-model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+.quick-model-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.quick-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+

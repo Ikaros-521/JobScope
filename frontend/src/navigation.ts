@@ -31,6 +31,8 @@ export const NAV_GROUPS: {
     id: "research",
     label: "求职工作台",
     items: [
+      // 全局对话置顶（2026-12-04）：AI 模式下 Agent 是第一入口，今日概览退居第二（仍是默认首屏）。
+      { id: "global", icon: "chat", label: "全局对话" },
       { id: "today", icon: "sun", label: "今日概览" },
       { id: "jobs", icon: "jobs", label: "岗位研究" },
       { id: "favorites", icon: "star", label: "收藏" },
@@ -44,11 +46,8 @@ export const NAV_GROUPS: {
   },
   {
     id: "dialogue",
-    label: "对话与知识",
-    items: [
-      { id: "global", icon: "chat", label: "全局对话" },
-      { id: "knowledge", icon: "knowledge", label: "知识库" },
-    ],
+    label: "知识",
+    items: [{ id: "knowledge", icon: "knowledge", label: "知识库" }],
   },
   {
     id: "profile",

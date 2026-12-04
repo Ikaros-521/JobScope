@@ -14,6 +14,8 @@ import type {
 import { toast } from "./toast";
 import { Icon } from "./Icon";
 import { sourceNames } from "./JobCard";
+import { AgentQuickEntry } from "./AgentQuickEntry";
+import type { BasicModeTarget } from "./AgentQuickEntry";
 
 // 今日概览（2026-11-18）：打开工作区的第一屏。研究工具的通病是「要用才打开」，
 // 这一页把每天真正要做的事拉到眼前：到期/逾期的投递待办、超期未跟进、近 7 天新岗位、
@@ -49,6 +51,10 @@ export function TodayView({
   onOpenPrepPlan,
   onOpenEvidence,
   onOpenInterview,
+  modelConfigured,
+  onAskAgent,
+  onOpenModelSettings,
+  onModelConfigured,
 }: {
   onOpenJob: (jobId: string) => void;
   onOpenFavorites: () => void;
@@ -59,6 +65,11 @@ export function TodayView({
   onOpenPrepPlan: () => void;
   onOpenEvidence: () => void;
   onOpenInterview: () => void;
+  // Agent 快捷入口（2026-12-04）：模型状态与全局对话发起由 App 层供给，配置后刷新回传。
+  modelConfigured: boolean;
+  onAskAgent: (prompt: string) => void;
+  onOpenModelSettings: () => void;
+  onModelConfigured: () => Promise<void>;
 }) {
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
@@ -128,8 +139,22 @@ export function TodayView({
   const lowPower =
     quietDays >= LOW_POWER_DAYS && Object.keys(pipeline.totals).length > 0;
 
+  function navigateBasicMode(target: BasicModeTarget) {
+    if (target === "sources") onOpenSources();
+    else if (target === "jobs") onOpenJobs();
+    else if (target === "evidence") onOpenEvidence();
+    else onOpenFavorites();
+  }
+
   return (
     <section className="today-view" aria-label="今日概览">
+      <AgentQuickEntry
+        modelConfigured={modelConfigured}
+        onAskAgent={onAskAgent}
+        onNavigate={navigateBasicMode}
+        onOpenFullSettings={onOpenModelSettings}
+        onConfigured={onModelConfigured}
+      />
       {counts.jobs === 0 ? (
         <section className="paper-panel today-panel">
           <div className="empty">

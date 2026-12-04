@@ -23,6 +23,9 @@ import type {
   StoredMessage,
 } from "../api";
 import { toast } from "../toast";
+import { BasicModeGuide } from "../BasicModeGuide";
+import type { BasicModeTarget } from "../AgentQuickEntry";
+import { AGENT_QUICK_PROMPTS } from "../AgentQuickEntry";
 import {
   updateSystemSettings,
   useSystemSettings,
@@ -38,12 +41,6 @@ import { useChatRun } from "./useChatRun";
 import { ScopeExpansionCard } from "./ScopeExpansionCard";
 import { JobActionCard } from "./JobActionCard";
 import "./chatRecovery.css";
-
-const SUGGESTIONS = [
-  "结合我的简历，制定 Agent 岗位面试计划",
-  "检索 Python 岗位并比较薪资",
-  "我的知识库里有哪些内容？",
-];
 
 const COMPANY_SUGGESTIONS = [
   "这家公司有哪些岗位要求？",
@@ -74,6 +71,9 @@ export function ChatWorkspace({
   onPrefillConsumed,
   onOpenJob,
   onWorkshop,
+  onOpenInterview,
+  onBasicNavigate,
+  onModelConfigured,
 }: {
   scope: ChatScope;
   modelConfigured: boolean;
@@ -83,7 +83,8 @@ export function ChatWorkspace({
   navigation?: ConversationNavigation | null;
   onNavigateConversation?: (navigation: ConversationNavigation) => void;
   onOpened?: (requestId: string) => void;
-  // Agent 内部动作卡的跳转出口：评估卡 → 岗位研究定位岗位；工坊卡 → 简历工坊预填
+  // Agent 内部动作卡的跳转出口：评估卡 → 岗位研究定位岗位；工坊卡 → 简历工坊预填；
+  // 面试卡 → 模拟面试预选岗位
   onOpenJob?: (jobId: string) => void;
   onWorkshop?: (prefill: {
     jobId: string;
@@ -91,6 +92,10 @@ export function ChatWorkspace({
     jobTitle: string;
     instructions?: string;
   }) => void;
+  onOpenInterview?: (jobId: string) => void;
+  // 基础模式引导（2026-12-04，仅全局欢迎态）：无模型时直达不依赖模型的工作区与配置刷新
+  onBasicNavigate?: (target: BasicModeTarget) => void;
+  onModelConfigured?: () => Promise<void>;
   // 外部（如求职参考的「让 Agent 协同补齐」按钮）带来的预填指令：token 变化时写入输入框一次，
   // 不覆盖用户随后手动改动；只在输入框为空时应用，避免打断正在编辑的内容。应用后回调消费，
   // 避免之后每次进入工作区都被同一段指令顶出来；newSession 的入口先落到全新会话再预填——
@@ -525,11 +530,8 @@ export function ChatWorkspace({
     setSessionsCollapsed((value) => !value);
   }
 
-  const suggestions = isGlobal
-    ? SUGGESTIONS
-    : isJob
-      ? JOB_SUGGESTIONS
-      : COMPANY_SUGGESTIONS;
+  // 全局欢迎态的能力快捷卡单独渲染（AGENT_QUICK_PROMPTS 带标签）；这里只供公司/岗位范围。
+  const suggestions = isJob ? JOB_SUGGESTIONS : COMPANY_SUGGESTIONS;
   const welcome =
     !isGlobal && !isJob && !company
       ? {
@@ -699,20 +701,44 @@ export function ChatWorkspace({
               <div className="chat-welcome">
                 <h3>{welcome.title}</h3>
                 <p>{welcome.text}</p>
-                {(isGlobal || isJob || company) && (
-                  <div className="chat-suggestions">
-                    {suggestions.map((text) => (
-                      <button
-                        key={text}
-                        type="button"
-                        onClick={() => {
-                          setInput(text);
-                        }}
-                      >
-                        {text}
-                      </button>
-                    ))}
-                  </div>
+                {(isGlobal || isJob || company) &&
+                  (isGlobal ? (
+                    // 能力快捷卡（2026-12-04）：六类任务模板，带标签点选填入输入框
+                    <div className="chat-suggestions">
+                      {AGENT_QUICK_PROMPTS.map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          title={item.prompt}
+                          onClick={() => {
+                            setInput(item.prompt);
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="chat-suggestions">
+                      {suggestions.map((text) => (
+                        <button
+                          key={text}
+                          type="button"
+                          onClick={() => {
+                            setInput(text);
+                          }}
+                        >
+                          {text}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                {isGlobal && !effectiveConfigured && onBasicNavigate && (
+                  <BasicModeGuide
+                    onNavigate={onBasicNavigate}
+                    onOpenFullSettings={onConfigureModel ?? (() => {})}
+                    onConfigured={onModelConfigured ?? (async () => {})}
+                  />
                 )}
               </div>
             )}
@@ -730,6 +756,7 @@ export function ChatWorkspace({
                 onAcceptScope={acceptExpansion}
                 onOpenJob={onOpenJob}
                 onWorkshop={onWorkshop}
+                onOpenInterview={onOpenInterview}
                 showReasoning={showReasoning}
                 editing={editing?.id === message.id}
                 canMutate={canMutate}
@@ -800,6 +827,7 @@ export function ChatWorkspace({
                       disabled
                       onOpenJob={onOpenJob}
                       onWorkshop={onWorkshop}
+                      onOpenInterview={onOpenInterview}
                     />
                   ) : (
                     <ScopeExpansionCard

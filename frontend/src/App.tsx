@@ -716,6 +716,10 @@ export default function App() {
             onOpenPrepPlan={() => setView("prep-plan")}
             onOpenEvidence={() => setView("evidence")}
             onOpenInterview={() => openInterview()}
+            modelConfigured={modelConfigured}
+            onAskAgent={openGlobalAgent}
+            onOpenModelSettings={() => openSettings("model")}
+            onModelConfigured={() => refreshMetadata()}
           />
         )}
 
@@ -743,6 +747,18 @@ export default function App() {
               onPrefillConsumed={() => setChatPrompt(null)}
               onOpenJob={openJobFrom}
               onWorkshop={openWorkshop}
+              onOpenInterview={(jobId) => openInterview(jobId)}
+              onBasicNavigate={(target) => {
+                if (target === "sources") {
+                  setSourcesTab("collect");
+                  setView("sources");
+                } else if (target === "jobs") {
+                  setJobOpenRequest({ kind: "list", token: Date.now() });
+                  setView("jobs");
+                } else if (target === "evidence") setView("evidence");
+                else setView("favorites");
+              }}
+              onModelConfigured={() => refreshMetadata()}
             />
           </>
         )}

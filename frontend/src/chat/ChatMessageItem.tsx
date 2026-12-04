@@ -66,6 +66,7 @@ export function ChatMessageItem({
   onAcceptScope,
   onOpenJob,
   onWorkshop,
+  onOpenInterview,
 }: {
   message: StoredMessage;
   live?: boolean;
@@ -79,7 +80,8 @@ export function ChatMessageItem({
   onDelete: (message: StoredMessage) => void;
   actionsDisabled?: boolean;
   onAcceptScope?: (action: ScopeExpansion) => Promise<void>;
-  // Agent 内部动作卡的跳转出口：评估卡 → 岗位研究定位岗位；工坊卡 → 简历工坊预填
+  // Agent 内部动作卡的跳转出口：评估卡 → 岗位研究定位岗位；工坊卡 → 简历工坊预填；
+  // 面试卡 → 模拟面试预选岗位
   onOpenJob?: (jobId: string) => void;
   onWorkshop?: (prefill: {
     jobId: string;
@@ -87,6 +89,7 @@ export function ChatMessageItem({
     jobTitle: string;
     instructions?: string;
   }) => void;
+  onOpenInterview?: (jobId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -218,6 +221,7 @@ export function ChatMessageItem({
                 disabled={actionsDisabled}
                 onOpenJob={onOpenJob}
                 onWorkshop={onWorkshop}
+                onOpenInterview={onOpenInterview}
               />
             ) : onAcceptScope ? (
               <ScopeExpansionCard

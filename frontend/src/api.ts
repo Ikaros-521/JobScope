@@ -723,7 +723,7 @@ export type ScopeExpansion = {
 // Agent 内部动作卡（2026-11-23）：评估/工坊跳转卡随消息落库、自包含可直接导航，无需服务端 accept
 export type AgentJobAction = {
   id: string;
-  type: "assess_job" | "optimize_resume";
+  type: "assess_job" | "optimize_resume" | "interview_job";
   job_id: string;
   title: string;
   company: string;
@@ -732,7 +732,11 @@ export type AgentJobAction = {
 };
 export type ChatAction = ScopeExpansion | AgentJobAction;
 export function isAgentJobAction(action: ChatAction): action is AgentJobAction {
-  return action.type === "assess_job" || action.type === "optimize_resume";
+  return (
+    action.type === "assess_job" ||
+    action.type === "optimize_resume" ||
+    action.type === "interview_job"
+  );
 }
 export type ConversationNavigation = {
   requestId: string;
