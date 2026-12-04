@@ -410,3 +410,73 @@ def test_note_vault_import_rejects_bad_category_and_missing_dir(client, monkeypa
     missing = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '导入'}).json()
     assert '不存在或不可访问' in json.loads(calls_missing[1]['messages'][-1]['content'])['error']
     assert missing['trace']['status'] == 'completed'
+
+
+def test_token_estimators_are_calibrated_for_chinese_and_json():
+    """校准常数锚点：会话文本 1.6 字符/token；系统提示/工具声明按中英双类（0.60 / 0.28）。"""
+    from jobscope.general_agent import fixed_tokens, message_tokens
+    assert message_tokens('调研一下 杭州方舟智创 这个公司') == 10
+    assert message_tokens('') == 0
+    assert fixed_tokens('中' * 10 + 'a' * 10) == 9
+    assert fixed_tokens('，。：') == 2  # 全角/CJK 标点按中文计
+
+
+def test_context_usage_measures_exactly_what_the_agent_sends(client, monkeypatch):
+    """用量预估与实际请求走同一份组装：逐段字符数必须等于真正发给模型的内容。"""
+    configure(client)
+    repo = client.app.state.repo
+    conversation_id = repo.create_conversation(dict(kind='global'), mode='general')
+    history = [dict(role='assistant', kind='compaction', content='### 上下文压缩摘要' + '早前结论。' * 3000)]
+    history += [dict(role='user' if index % 2 == 0 else 'assistant',
+                     content='历史正文' * 1000 if index == 1 else f'近期消息{index}') for index in range(7)]
+    history[3]['compacted'] = True  # 已折叠的不进窗口
+    repo.append_messages(conversation_id, history)
+    usage = client.get('/api/chat/context-usage', params=dict(scope='global', conversation_id=conversation_id)).json()
+    # 摘要截到 8000 字；单条历史截到 3000 字；已折叠的 m2 被跳过，窗口仍是 6 条。
+    assert usage['history_messages'] == 6 and usage['checkpoint_characters'] == 8000
+    assert usage['history_characters'] == 8000 + 3000 + 5 * 5
+    assert usage['budget_characters'] == 160000 and usage['chars_per_token'] == 1.6
+    assert usage['base_tokens'] > usage['fixed_tokens'] > 0
+
+    calls = scripted(monkeypatch, [dict(choices=[{'message': {'content': '完成'}}],
+                                        usage=dict(prompt_tokens=4321, completion_tokens=12, total_tokens=4333))])
+    result = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'conversation_id': conversation_id, 'message': '继续'})
+    sent = calls[0]
+    assert len(sent['messages'][0]['content']) == usage['system_characters']
+    assert len(sent['tools']) == usage['tools']
+    # 请求体里每个工具再包一层 type/function（开销已折进校准系数）；计量的文本 ≡ 实际发出的工具定义本体。
+    assert len(json.dumps([item['function'] for item in sent['tools']], ensure_ascii=False)) == usage['tools_characters']
+    carried = sent['messages'][1:-1]
+    assert len(carried[0]['content']) == 8000
+    assert [len(item['content']) for item in carried[1:]] == [5, 3000, 5, 5, 5, 5]
+    assert sum(len(item['content']) for item in carried) == usage['history_characters']
+    # 前端「生成中显示实测」依赖：模型轮回传的 usage 原样出现在事件流里。
+    model_events = [event for event in result.json()['trace']['events'] if event['tool'] == 'agent_model']
+    assert model_events[0]['usage']['prompt_tokens'] == 4321
+
+
+def test_context_usage_counts_system_prompt_and_tool_declarations(client):
+    """全新会话的固定开销必须计入系统提示 + 工具声明（旧前端固定记 600，实测 ≈6400）。"""
+    configure(client)
+    usage = client.get('/api/chat/context-usage', params=dict(scope='global')).json()
+    assert usage['history_messages'] == 0 and usage['base_tokens'] == usage['fixed_tokens']
+    assert usage['tools'] >= 20 and usage['system_characters'] >= 1000
+    assert usage['fixed_tokens'] > 3000
+    # 权限档位改写系统提示，计量随之变化。
+    strict = client.get('/api/chat/context-usage', params=dict(scope='global', permission_mode='full')).json()
+    assert strict['system_characters'] != usage['system_characters']
+
+
+def test_context_usage_resolves_window_like_a_run_and_validates_input(client):
+    configure(client)
+    assert client.get('/api/chat/context-usage', params=dict(conversation_id='C-missing')).status_code == 404
+    assert client.get('/api/chat/context-usage', params=dict(scope='global', permission_mode='nope')).status_code == 400
+    # 未登记窗口 → null，由前端回落到自己的推导。
+    assert client.get('/api/chat/context-usage', params=dict(scope='global')).json()['context_tokens'] is None
+    channel = client.post('/api/settings/llm-channels', json=dict(
+        name='窗口渠道', channel='custom', protocol='openai',
+        url='https://window.example/v1', model='m', key='k', context_tokens=200000)).json()['channel']
+    conversation_id = client.app.state.repo.create_conversation(dict(kind='global'), mode='general', llm_channel=channel['id'])
+    # 会话级渠道覆盖：窗口取渠道登记值，与发起对话时的解析一致。
+    scoped = client.get('/api/chat/context-usage', params=dict(conversation_id=conversation_id)).json()
+    assert scoped['context_tokens'] == 200000

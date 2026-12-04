@@ -6,8 +6,8 @@ import type {
 } from "react";
 import {
   acceptScopeExpansion,
-  estimateTokens,
   getChannels,
+  getContextUsage,
   getModelSettings,
   isAgentJobAction,
   listLlmChannels,
@@ -16,6 +16,7 @@ import {
 import type {
   ChatAction,
   ChatScope,
+  ContextUsage,
   ConversationNavigation,
   LlmChannel,
   PermissionMode,
@@ -55,8 +56,6 @@ const JOB_SUGGESTIONS = [
 
 // 距底部超过该阈值视为用户正在回看，暂停自动吸底；翻回阈值内自动恢复。
 const STICK_THRESHOLD = 80;
-// 上下文估算基数：system 提示 + 工具声明，不随会话变化。
-const CONTEXT_BASE_TOKENS = 600;
 
 export function ChatWorkspace({
   scope,
@@ -190,6 +189,8 @@ export function ChatWorkspace({
   const [globalModels, setGlobalModels] = useState<string[]>([]);
   const [modelChannels, setModelChannels] = useState<ComposerChannel[]>([]);
   const [contextWindow, setContextWindow] = useState(128000);
+  // 服务端量出的首轮输入基数（系统提示＋工具声明＋最新摘要＋最近6条），会话/范围/权限档变化或历史更新后重取。
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   // 思维链显隐与显示模式来自系统设置（服务端持久化），输入框开关只是快捷入口。
   const system = useSystemSettings();
   const showReasoning = system.show_reasoning;
@@ -423,46 +424,78 @@ export function ChatWorkspace({
     ).values(),
   );
 
-  // 对齐服务端初始输入窗口：最新摘要 + 最近六条未折叠普通消息。
-  // 工具定义/动态工具结果无法在浏览器精确计量，因此持续标注为估算。
+  // 上下文用量：运行中以模型每轮回传的真实 usage 为准（流式 step 与落库 trace 同构，tool=agent_model）；
+  // 空闲时 = 服务端基数（/api/chat/context-usage，按与发起对话同一份组装计量）+ 本轮问题或输入框草稿。
+  // 前端不再自估固定开销：旧口径固定记 600 且按 3.2 字符/token，实测发送时刻低估 3~10 倍、运行中最高 35 倍。
+  const runSteps = run?.steps;
+  const measuredUsage = useMemo(() => {
+    for (let index = (runSteps?.length ?? 0) - 1; index >= 0; index -= 1) {
+      const step = runSteps?.[index];
+      if (step?.tool === "agent_model" && step.usage?.prompt_tokens)
+        return step.usage;
+    }
+    return null;
+  }, [runSteps]);
   const contextTokens = useMemo(() => {
-    const checkpoints = messages.filter((item) => item.kind === "compaction");
-    let history = messages.filter(
-      (item) => item.kind !== "compaction" && !item.compacted,
-    );
+    if (measuredUsage) return measuredUsage.prompt_tokens ?? null;
+    if (!contextUsage) return null;
     let question = input;
     if (run || starting) {
-      let latestUser = history.length - 1;
-      while (latestUser >= 0 && history[latestUser].role !== "user")
-        latestUser--;
-      if (latestUser >= 0) {
-        question = history[latestUser].content;
-        history = history.slice(0, latestUser);
-      }
+      // 本轮问题已落进历史，输入框里是下一条的草稿：取最近一条用户消息。
+      let latestUser = messages.length - 1;
+      while (latestUser >= 0 && messages[latestUser].role !== "user")
+        latestUser -= 1;
+      if (latestUser >= 0) question = messages[latestUser].content;
     }
-    const checkpoint = checkpoints.at(-1)?.content.slice(0, 8000) || "";
     return (
-      CONTEXT_BASE_TOKENS +
-      estimateTokens(checkpoint) +
-      history
-        .slice(-6)
-        .reduce(
-          (sum, item) => sum + estimateTokens(item.content.slice(0, 3000)),
-          0,
-        ) +
-      estimateTokens(question) +
-      estimateTokens(JSON.stringify(conditions || {})) +
-      estimateTokens(run?.answer || "")
+      contextUsage.base_tokens +
+      Math.ceil(question.length / contextUsage.chars_per_token)
     );
-  }, [messages, conditions, input, run, starting]);
+  }, [contextUsage, measuredUsage, messages, input, run, starting]);
 
-  // 会话选了已存渠道且该渠道登记了窗口大小时，按渠道窗口估算，否则用全局设置。
+  const usageScopeKey =
+    scope.kind === "global"
+      ? "global"
+      : scope.kind === "company"
+        ? `company:${scope.company}`
+        : `job:${scope.jobId}`;
+  useEffect(() => {
+    // 生成中不重取：历史即将变化，且此时以模型回传的真实用量为准。
+    if (run || starting) return;
+    let cancelled = false;
+    getContextUsage(scope, conversation.id, conversation.permission_mode)
+      .then((usage) => {
+        if (!cancelled) setContextUsage(usage);
+      })
+      .catch(() => {
+        /* 取不到时保留上次读数；从未取到则用量条显示「—」，不拿 0 冒充 */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // scope 由父级内联传入、每次渲染都是新对象，依赖用字符串键，避免无限重取。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    usageScopeKey,
+    conversation.id,
+    conversation.permission_mode,
+    conversation.model,
+    conversation.llm_channel,
+    messages,
+    run,
+    starting,
+  ]);
+
+  // 窗口分母：优先服务端按发起对话同一口径解析的结果（会话级渠道覆盖 → 渠道登记值 → 全局配置），
+  // 未取到时沿用前端自身的推导（会话所选渠道的登记值 → 全局设置）。
   const activeWindow = useMemo(() => {
     const channel = modelChannels.find(
       (item) => item.id === conversation.llm_channel,
     );
-    return channel?.context_tokens || contextWindow;
-  }, [modelChannels, conversation.llm_channel, contextWindow]);
+    return (
+      contextUsage?.context_tokens || channel?.context_tokens || contextWindow
+    );
+  }, [contextUsage, modelChannels, conversation.llm_channel, contextWindow]);
 
   // 与后端一致的压缩门槛：保留最近 4 条，至少还要有 2 条可折叠。
   const canCompress =
@@ -1060,6 +1093,7 @@ export function ChatWorkspace({
           }
           contextTokens={contextTokens}
           contextWindow={activeWindow}
+          contextMeasured={Boolean(measuredUsage)}
           compressing={compressing}
           hasConversation={conversation.id !== null}
           canCompress={canCompress}

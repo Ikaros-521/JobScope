@@ -1,6 +1,7 @@
 """Bounded tool loop with server-owned global, company and job retrieval scopes."""
 import json
 import logging
+import math
 import random
 import re
 import threading
@@ -67,6 +68,31 @@ _PREF_SALARY_FLOOR = re.compile(r'(\d+(?:\.\d+)?)\s*[kK千]\s*(?:以上|起步|�
 
 # 顺序显示模式下单段思维链/正文的落库封顶：与 reasoning 字段同一截断口径，防超长流撑爆会话 JSON。
 TIMELINE_TEXT_CAP = 8000
+
+# 上下文用量估算的校准常数（2026-12-04，样本=生产库 21 次 run 的模型回传 prompt_tokens）：
+# - 会话文本（中文为主，夹杂 Markdown/数字/ID）：同会话相邻 run 首轮 prompt_tokens 的一阶差分实测
+#   0.59~0.75 token/字符，取 1.6 字符/token（中位误差 +3%，区间 -15%~+17%）；
+# - 系统提示 + 工具声明（JSON、英文标识符密集，明显更省）：中英双类——中文 0.60、其余字符 0.28
+#   token/字符（当日固定部分预测 6347 vs 实测 6397；请求体的 type/function 包装开销已折进系数）。
+# 单一比率拟合不了这两类内容。旧前端口径统一 3.2 字符/token 且固定开销记 600（实测 ≈6400），
+# 发送时刻低估 3~10 倍、运行中（不含工具结果）最高低估 35 倍。
+MESSAGE_CHARS_PER_TOKEN = 1.6
+CJK_TOKENS_PER_CHAR, OTHER_TOKENS_PER_CHAR = 0.6, 0.28
+
+
+def is_cjk(ch):
+    return '\u3400' <= ch <= '\u9fff' or '\u3000' <= ch <= '\u303f' or '\uff00' <= ch <= '\uffef'
+
+
+def fixed_tokens(text):
+    """系统提示 / 工具声明：JSON 与英文标识符密集，按中英双类字符估算。"""
+    cjk = sum(1 for ch in text if is_cjk(ch))
+    return math.ceil(cjk * CJK_TOKENS_PER_CHAR + (len(text) - cjk) * OTHER_TOKENS_PER_CHAR)
+
+
+def message_tokens(text):
+    """会话文本（摘要检查点、历史消息、当前问题）：平铺比率。"""
+    return math.ceil(len(text) / MESSAGE_CHARS_PER_TOKEN)
 
 
 def schema(properties, required=()):
@@ -266,6 +292,44 @@ class GeneralAgent:
         if not model_configured():
             raise ValueError('通用 Agent 需要先配置支持工具调用的对话模型。也可切回资料研究模式。')
         limits = SystemSettingsStore(self.repo).effective()['agent_limits']
+        context = self._assemble(scope, limits, message, history, conversation_id, permission_mode)
+        tools, registry, messages = context['tools'], context['registry'], context['messages']
+        run = dict(id=run_id or 'R-' + uuid.uuid4().hex, status='running', scope=dict(scope), question=message, created_at=now(), events=[], strategy='agent', degraded=[], duration_ms=0, context_characters=0, limits=dict(limits))
+        state = dict(run=run, scope=dict(scope), scope_binding=fingerprint(scope), actions=[], messages=messages, tools=tools, registry=registry, evidence={}, metrics=None, calls=0, turns=0, context_chars=0, conversation_id=conversation_id, question=message, resume_loaded=self.extensions.is_private(conversation_id), config_binding=self._model_binding(), started=time.time(), partial='', permission_mode=permission_mode, timeline=[], limits=dict(limits))
+        state['condition_history'] = context['condition_history']
+        # 备用渠道（529 连续过载时切换）：config 显式进 state——contextvar 不跨审批暂停的持久化往返。
+        if fallback_config:
+            state['fallback_config'] = dict(fallback_config)
+        # 上下文预算按全量消息 content 估算（system/历史/正文/工具结果都计入）：旧口径只算 tool 消息，
+        # 长 system + 历史下会低估真实占用，本地不触顶而上游判超长。
+        state['context_chars'] = sum(len(m.get('content') or '') for m in messages)
+        self._save(run)
+        logger.info('Agent 开始 run=%s conv=%s 权限=%s 工具=%s', run['id'], conversation_id, permission_mode, len(tools))
+        return self._loop(state, hooks)
+
+    def context_usage(self, history, conversation_id=None, scope=None, permission_mode='autonomous'):
+        """下一轮首轮输入的用量预估（只读、不调模型）：与 start() 走同一份 _assemble，按实际会发出的内容
+        逐段计量。不含正在输入的问题——由前端按 chars_per_token 追加。"""
+        scope = resolve_scope(self.repo, conversation_id, scope).as_dict()
+        if permission_mode not in self.PERMISSION_MODES:
+            raise ValueError('未知的工具权限模式')
+        limits = SystemSettingsStore(self.repo).effective()['agent_limits']
+        context = self._assemble(scope, limits, '', history or [], conversation_id, permission_mode)
+        # 去掉 system 与占位的空问题，剩下摘要检查点 + 最近 6 条。工具按定义本体的规范序列化计量。
+        carried = context['messages'][1:-1]
+        tools_text = json.dumps(context['tools'], ensure_ascii=False)
+        fixed = fixed_tokens(context['system']) + fixed_tokens(tools_text)
+        return dict(system_characters=len(context['system']), tools=len(context['tools']), tools_characters=len(tools_text),
+                    checkpoint_characters=sum(len(m['content']) for m in context['pinned']),
+                    history_messages=len(context['recent']),
+                    history_characters=sum(len(m['content']) for m in carried),
+                    fixed_tokens=fixed, base_tokens=fixed + sum(message_tokens(m['content']) for m in carried),
+                    chars_per_token=MESSAGE_CHARS_PER_TOKEN, budget_characters=limits['context_characters'])
+
+    def _assemble(self, scope, limits, message, history, conversation_id, permission_mode):
+        """首轮输入组装（system + 摘要检查点 + 最近 6 条 + 当前问题）：start() 与 context_usage() 共用的
+        单一编排路径——用量预估必须按真实发出的同一份内容计量，前端写死常数会随提示词与工具目录演进腐化
+        （旧实现固定记 600 tokens，实测固定开销 ≈6400）。"""
         tools, registry, web_tools = self._catalog()
         skills = []
         for item in self.extensions._all('agent_skills'):
@@ -304,18 +368,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         recent = [h for h in (history or []) if h.get('kind') != 'compaction' and not h.get('compacted')][-6:]
         pinned = [dict(role='assistant', content=checkpoints[-1]['content'][:8000])] if checkpoints else []
         messages = [dict(role='system', content=system)] + pinned + [dict(role=h['role'], content=h['content'][:3000]) for h in recent] + [dict(role='user', content=message)]
-        run = dict(id=run_id or 'R-' + uuid.uuid4().hex, status='running', scope=dict(scope), question=message, created_at=now(), events=[], strategy='agent', degraded=[], duration_ms=0, context_characters=0, limits=dict(limits))
-        state = dict(run=run, scope=dict(scope), scope_binding=fingerprint(scope), actions=[], messages=messages, tools=tools, registry=registry, evidence={}, metrics=None, calls=0, turns=0, context_chars=0, conversation_id=conversation_id, question=message, resume_loaded=self.extensions.is_private(conversation_id), config_binding=self._model_binding(), started=time.time(), partial='', permission_mode=permission_mode, timeline=[], limits=dict(limits))
-        state['condition_history'] = condition_history
-        # 备用渠道（529 连续过载时切换）：config 显式进 state——contextvar 不跨审批暂停的持久化往返。
-        if fallback_config:
-            state['fallback_config'] = dict(fallback_config)
-        # 上下文预算按全量消息 content 估算（system/历史/正文/工具结果都计入）：旧口径只算 tool 消息，
-        # 长 system + 历史下会低估真实占用，本地不触顶而上游判超长。
-        state['context_chars'] = sum(len(m.get('content') or '') for m in messages)
-        self._save(run)
-        logger.info('Agent 开始 run=%s conv=%s 权限=%s 工具=%s', run['id'], conversation_id, permission_mode, len(tools))
-        return self._loop(state, hooks)
+        return dict(tools=tools, registry=registry, system=system, conditions=conditions, pinned=pinned, recent=recent,
+                    messages=messages, condition_history=condition_history)
 
     @staticmethod
     def _model_binding():

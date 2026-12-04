@@ -749,6 +749,11 @@ export type ScopeExpansionResult = {
   source_conversation_id: string;
   action_id: string;
 };
+export type ModelUsage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+};
 export type ToolStep = {
   step: number;
   tool: string;
@@ -761,6 +766,8 @@ export type ToolStep = {
   matched_jobs?: number;
   calls?: number;
   action?: ChatAction;
+  // 模型轮次（tool=agent_model）回传的真实用量；渠道未提供 usage 时缺省。
+  usage?: ModelUsage;
 };
 // 顺序显示模式的分段：思维链/正文按段追加，工具步骤穿插其间，与发生顺序一致。
 // step 段有两种来源：流式增量（step 键）与落库回放（event 键，general_agent._event），渲染层两个键都兼容。
@@ -1589,6 +1596,33 @@ export function listConversations(scope: ChatScope = { kind: "global" }) {
 export function getConversation(id: string) {
   return api<ConversationDetail>(`/conversations/${encodeURIComponent(id)}`);
 }
+// 下一轮首轮输入的上下文用量：服务端按与发起对话同一份组装计量（系统提示＋工具声明＋最新摘要＋最近6条），
+// 不含正在输入的问题；chars_per_token 是校准过的字符折算比率，前端只负责把输入框草稿折算后加上。
+export type ContextUsage = {
+  system_characters: number;
+  tools: number;
+  tools_characters: number;
+  checkpoint_characters: number;
+  history_messages: number;
+  history_characters: number;
+  fixed_tokens: number;
+  base_tokens: number;
+  chars_per_token: number;
+  budget_characters: number;
+  context_tokens: number | null;
+};
+export function getContextUsage(
+  scope: ChatScope,
+  conversationId?: string | null,
+  permissionMode?: string,
+) {
+  const params = new URLSearchParams({ scope: scope.kind });
+  if (scope.kind === "company") params.set("company", scope.company);
+  if (scope.kind === "job") params.set("job_id", scope.jobId);
+  if (conversationId) params.set("conversation_id", conversationId);
+  if (permissionMode) params.set("permission_mode", permissionMode);
+  return api<ContextUsage>(`/chat/context-usage?${params}`);
+}
 export function proposeScopeExpansion(
   id: string,
   target: "company" | "global",
@@ -1763,10 +1797,6 @@ export function saveBinding(
     method: "PUT",
     body: JSON.stringify({ purpose, ...binding }),
   });
-}
-// 上下文用量估算：中文为主的文本约 3.2 字符/token，叠加 system 提示与工具声明的固定基数。
-export function estimateTokens(text: string) {
-  return Math.ceil((text || "").length / 3.2);
 }
 
 // SSE 订阅：URL + 事件名集合 → 每帧回调 (事件名, JSON 数据)；无法解析的帧静默跳过。

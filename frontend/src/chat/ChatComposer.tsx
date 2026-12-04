@@ -83,8 +83,9 @@ export function ChatComposer({
   onExpandScope,
   locked = "",
   scopeName = "全项目资料",
-  contextTokens = 0,
+  contextTokens = null,
   contextWindow = 128000,
+  contextMeasured = false,
   compressing = false,
   hasConversation = false,
   canCompress = true,
@@ -119,8 +120,11 @@ export function ChatComposer({
   onExpandScope?: () => void;
   locked?: string;
   scopeName?: string;
-  contextTokens?: number;
+  // null=服务端基数尚未取到（用量条显示「—」）；有值时按 contextMeasured 区分实测/预估。
+  contextTokens?: number | null;
   contextWindow?: number;
+  // true=生成中，取的是模型每轮回传的真实用量（含工具调用结果）；false=空闲时的首轮输入预估。
+  contextMeasured?: boolean;
   compressing?: boolean;
   hasConversation?: boolean;
   canCompress?: boolean;
@@ -168,10 +172,16 @@ export function ChatComposer({
   }
 
   const percent =
-    contextWindow > 0
+    contextWindow > 0 && contextTokens !== null
       ? Math.min(100, Math.round((contextTokens / contextWindow) * 100))
       : 0;
   const level = percent >= 85 ? "danger" : percent >= 60 ? "warning" : "";
+  const usageTitle =
+    contextTokens === null
+      ? "上下文用量暂不可用：未取到服务端用量预估（服务离线，或后端尚未重启到提供该预估的版本）"
+      : contextMeasured
+        ? `模型本轮实际输入（模型回传的用量，含工具调用结果） ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)} tokens（${percent}%）`
+        : `首轮输入预估（系统提示＋工具声明＋最新摘要＋最近6条＋当前输入） ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)} tokens（${percent}%）；服务端按实际组装计量，字符折算为估算值，不含工具调用结果`;
 
   return (
     <div className="chat-composer">
@@ -368,8 +378,8 @@ export function ChatComposer({
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent}
-              aria-label="当前会话上下文估算用量"
-              title={`初始输入窗口估算（最新摘要＋最近6条＋当前问题及明确条件） ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)} tokens（${percent}%，按字符数估算；系统提示为固定估值，不含动态工具结果，实际用量以模型返回为准）`}
+              aria-label="当前会话上下文用量"
+              title={usageTitle}
             >
               <span className="context-meter-bar" aria-hidden="true">
                 <span
@@ -378,7 +388,9 @@ export function ChatComposer({
                 />
               </span>
               <span className="context-meter-text">
-                估算 {tokensLabel(contextTokens)} / {tokensLabel(contextWindow)}
+                {contextTokens === null
+                  ? "—"
+                  : `${contextMeasured ? "实际" : "预估"} ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)}`}
               </span>
             </div>
             <button

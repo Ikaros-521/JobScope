@@ -2498,6 +2498,28 @@ def create_app(data_dir=None):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.get('/api/chat/context-usage')
+    def chat_context_usage(scope: str = 'global', company: str = Query('', max_length=300), job_id: str | None = Query(default=None, max_length=100),
+                           conversation_id: str | None = Query(default=None, max_length=100), permission_mode: str | None = Query(default=None, max_length=30)):
+        """下一轮首轮输入的上下文用量预估（只读、不调模型）：按 start() 同一份组装计量，供输入框用量条显示。"""
+        from .general_agent import GeneralAgent
+        conversation = None
+        if conversation_id:
+            try:
+                conversation = repo.get_conversation(conversation_id)
+            except ValueError as exc:
+                raise HTTPException(404, str(exc)) from None
+        try:
+            usage = GeneralAgent(repo).context_usage(
+                conversation['messages'] if conversation else [], conversation_id=conversation_id,
+                scope=None if conversation else chat_scope(scope, company, job_id),
+                permission_mode=permission_mode or (conversation or {}).get('permission_mode') or 'autonomous')
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        # 窗口口径与发起对话一致：会话级渠道覆盖 → 渠道登记值 → 全局配置。
+        usage['context_tokens'] = runs.resolve_llm_config(conversation)['llm'].get('context_tokens')
+        return usage
+
     @app.get('/api/conversations')
     def list_conversations(scope: str = 'global', company: str = Query('', max_length=300), job_id: str | None = Query(default=None, max_length=100)):
         return dict(conversations=repo.list_conversations(chat_scope(scope, company, job_id)))
