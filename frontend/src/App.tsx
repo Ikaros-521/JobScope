@@ -246,6 +246,9 @@ export default function App() {
     toast("范围已扩大，可继续提问");
   }, []);
   const [sourcesTab, setSourcesTab] = useState<SourcesTab>("collect");
+  // 公司快查预填（2026-12-04）：identity_pending（同名多主体待确认）跳转过来时带上公司名，
+  // 快查页自动发起该公司的候选检索，用户点选确认主体后回来重采。
+  const [lookupPrefill, setLookupPrefill] = useState("");
   // 公司对话入口前移（2026-11-17）：岗位详情直接跳公司对话；token 变化驱动 EvidenceWorkspace 锁主体。
   const [companyChatRequest, setCompanyChatRequest] = useState<{
     company: string;
@@ -676,8 +679,9 @@ export default function App() {
           onTotalChange={setJobsTotal}
           onOpenSettings={openSettings}
           onConfigureModel={configureModel}
-          onOpenSources={(tab) => {
+          onOpenSources={(tab, prefillCompany) => {
             setSourcesTab(tab);
+            setLookupPrefill(prefillCompany || "");
             setView("sources");
           }}
           onOpenCompanyChat={openCompanyChat}
@@ -935,6 +939,8 @@ export default function App() {
               cityPinyin={cityPinyin}
               locations={locations}
               sourceNames={sourceNames}
+              lookupPrefill={lookupPrefill}
+              onLookupPrefillConsumed={() => setLookupPrefill("")}
             />
           </LazyPane>
         )}

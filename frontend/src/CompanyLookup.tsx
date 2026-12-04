@@ -3,12 +3,18 @@ import type { FormEvent } from "react";
 import { api, post, safeUrl, openBossSearch } from "./api";
 import { toast, failedTaskToast, taskSucceeded } from "./toast";
 import type { BrowserStatus, Task } from "./api";
+import { CompanyIdentityPicker } from "./CompanyIdentityPicker";
+import type { IdentityCandidate } from "./CompanyIdentityPicker";
 
 type LookupCard = {
   name: string;
   url: string;
   fields: Record<string, string>;
   text: string;
+  city?: string;
+  legal_rep?: string;
+  credit_code?: string;
+  founded?: string;
 };
 type LookupResult = { task: Task; cards: LookupCard[] };
 
@@ -20,8 +26,14 @@ const CHANNELS = [
 
 export function CompanyLookup({
   refreshMetadata,
+  prefillCompany,
+  onPrefillConsumed,
 }: {
   refreshMetadata: () => Promise<unknown>;
+  // identity_pending（同名多主体待确认）跳转预填：非空时挂载即以该名发起快查，
+  // 消费后回调清空，防止切页回来重复触发（与 chat prefill 同款防重复约定）。
+  prefillCompany?: string;
+  onPrefillConsumed?: () => void;
 }) {
   const [channel, setChannel] = useState<"qcc" | "tyc" | "aiqicha">("qcc");
   const [company, setCompany] = useState("");
@@ -31,6 +43,9 @@ export function CompanyLookup({
   const [startBusy, setStartBusy] = useState(false);
   const [bossBusy, setBossBusy] = useState(false);
   const [error, setError] = useState("");
+  // 主体确认（2026-12-04）：候选卡片上提供「确认主体」入口——同名不同城的公司，
+  // 绑定信用代码后全链对准一家，不再靠名字碰运气。
+  const [picking, setPicking] = useState(false);
   useEffect(() => {
     let active = true;
     api<BrowserStatus>("/browser/status")
@@ -99,6 +114,33 @@ export function CompanyLookup({
       setBusy(false);
     }
   }
+  // identity_pending 跳转：预填公司名到输入框并立即发起一次快查（busy 由 lookup 自己管理）。
+  // 消费一次即清空，切页回来不重复触发。
+  useEffect(() => {
+    const name = (prefillCompany || "").trim();
+    if (!name) return;
+    setCompany(name);
+    onPrefillConsumed?.();
+    void (async () => {
+      setBusy(true);
+      setError("");
+      try {
+        const data = await post<LookupResult>("/company/lookup", {
+          channel,
+          company: name,
+        });
+        setResult(data);
+        if (taskSucceeded(data.task)) toast(data.task.message);
+        else failedTaskToast(data.task, CHANNELS.find((item) => item.id === channel)?.name || channel);
+        if (data.cards.length) await refreshMetadata();
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillCompany]);
   return (
     <section className="lookup-panel paper-panel">
       <div className="section-heading">
@@ -200,9 +242,17 @@ export function CompanyLookup({
                       ) : null}
                     </div>
                     <p className="lookup-fields">
-                      {Object.entries(card.fields)
-                        .map(([label, value]) => `${label}：${value}`)
-                        .join(" · ") ||
+                      {[
+                        card.city ? `城市：${card.city}` : "",
+                        card.legal_rep ? `法定代表人：${card.legal_rep}` : "",
+                        card.credit_code ? `信用代码：${card.credit_code}` : "",
+                        ...Object.entries(card.fields)
+                          .filter(
+                            ([label]) =>
+                              label !== "地址" && label !== "统一社会信用代码",
+                          )
+                          .map(([label, value]) => `${label}：${value}`),
+                      ].filter(Boolean).join(" · ") ||
                         "该页未给出更多结构化字段，原文已按快照保存"}
                     </p>
                   </article>
@@ -210,7 +260,26 @@ export function CompanyLookup({
               })}
             </div>
           )}
+          {Boolean(result.cards.some((card) => card.credit_code)) && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => setPicking(true)}
+            >
+              {result.cards.length === 1
+                ? "补绑信用代码（确认这是目标公司）"
+                : "确认目标主体（点选一家绑定信用代码）"}
+            </button>
+          )}
         </div>
+      )}
+      {picking && result && (
+        <CompanyIdentityPicker
+          company={result.cards.some((card) => card.credit_code) ? result.cards[0]?.name || company : company}
+          candidates={result.cards as IdentityCandidate[]}
+          onClose={() => setPicking(false)}
+          onConfirmed={() => setPicking(false)}
+        />
       )}
       {error && (
         <p className="alert error" role="alert">

@@ -1485,6 +1485,24 @@ export function collectCompanySignals(company: string, source: string) {
     { source },
   );
 }
+// 主体确认（2026-12-04）：把用户从候选中选定的统一社会信用代码绑定到规范化名实体。
+// 绑定后实体进入 confirmed 态，信号采集按码选卡、归并扫描按码互斥，同名不同城的公司从此分家。
+export type CompanyIdentity = {
+  entity: { id: string; name: string; credit_code: string; aliases: string[] };
+  state: "confirmed" | "unconfirmed";
+  message: string;
+};
+export function confirmCompanyIdentity(company: string, creditCode: string) {
+  return post<CompanyIdentity>(
+    `/companies/${encodeURIComponent(company)}/identity`,
+    { credit_code: creditCode },
+  );
+}
+export function readCompanyIdentity(company: string) {
+  return api<CompanyIdentity | null>(
+    `/companies/${encodeURIComponent(company)}/identity`,
+  );
+}
 export function extractCompanySignals(company: string, limit = 12) {
   return post<SignalExtractResult>(
     `/companies/${encodeURIComponent(company)}/signals/extract`,

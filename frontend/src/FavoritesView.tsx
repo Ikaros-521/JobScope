@@ -40,6 +40,7 @@ const taskStatusNames: Record<string, string> = {
   needs_login: "需要登录",
   needs_verification: "需要验证",
   backoff: "退避等待",
+  identity_pending: "待确认主体",
 };
 
 // 机会管线（2026-11-17）：收藏篮子上的投递跟进状态，顺序即推进方向。

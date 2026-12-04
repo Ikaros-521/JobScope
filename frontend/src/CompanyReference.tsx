@@ -436,6 +436,7 @@ export function CompanyReference({
   onSignalCollected,
   onConfigureSources,
   onAgentCollect,
+  onConfirmIdentity,
 }: {
   report: ReliabilityReport | null;
   history: ReliabilityHistory | null;
@@ -457,6 +458,8 @@ export function CompanyReference({
   onConfigureSources: () => void;
   // 把「按缺口补齐」的指令交给全局对话的 Agent：跳转 + 预填由外层（App）完成。
   onAgentCollect?: (prompt: string) => void;
+  // identity_pending（同名多主体待确认）的引导回调：宿主带用户去快查页确认主体。
+  onConfirmIdentity?: (company: string) => void;
 }) {
   const score = report?.score ?? null;
   // 三态判定需要知道「哪些来源当前可用」：来源清单与 SignalCollector 同一份接口，失败静默降级
@@ -721,6 +724,7 @@ export function CompanyReference({
         onBusyChange={onSignalBusy}
         onCollected={onSignalCollected}
         onConfigure={onConfigureSources}
+        onConfirmIdentity={onConfirmIdentity}
       />
 
       {/* 免责与边界是常驻区块，不放进 hover 或折叠里：读到分数的人要同时读到限制。 */}

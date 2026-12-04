@@ -43,6 +43,7 @@ export const signalStatusNames: Record<string, string> = {
   needs_login: "需要登录",
   backoff: "浏览器正忙",
   degraded: "已降级",
+  identity_pending: "待确认主体",
 };
 // 需要用户动手（登录/人工验证）或本轮干脆没采成的状态：当场红色长提示，不能被收尾的
 // 「已重算」话术盖过去。partial 拿到了部分数据，留在逐来源列表里说明即可。
@@ -54,6 +55,7 @@ const ATTENTION_STATUSES = new Set([
   "unsupported",
   "skipped",
   "degraded",
+  "identity_pending",
 ]);
 
 // 勾选记忆：换岗位 / 切页面后不丢勾选（岗位详情的参考组件按 job.id 重挂载，每次重置会逼用户重勾）。
@@ -197,7 +199,15 @@ export function SignalSourceChoices({
   );
 }
 
-export function SignalTaskResults({ tasks }: { tasks: Task[] }) {
+export function SignalTaskResults({
+  tasks,
+  onConfirmIdentity,
+}: {
+  tasks: Task[];
+  // identity_pending 任务的确认入口（2026-12-04）：候选清单在任务消息里，真正的点选确认
+  // 在公司快查页完成（那里有结构化候选卡片）；这里只提供跳转/引导，不内嵌弹窗。
+  onConfirmIdentity?: (company: string) => void;
+}) {
   if (!tasks.length) return null;
   return (
     <ul className="signal-results" aria-label="逐来源执行结果">
@@ -219,6 +229,15 @@ export function SignalTaskResults({ tasks }: { tasks: Task[] }) {
                 : "等待执行"}
             </summary>
             <p>{task.message || "等待执行"}</p>
+            {task.status === "identity_pending" && onConfirmIdentity && task.query && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => onConfirmIdentity(task.query)}
+              >
+                去公司快查确认主体
+              </button>
+            )}
           </details>
         </li>
       ))}
@@ -232,6 +251,7 @@ export function SignalCollector({
   onBusyChange,
   onCollected,
   onConfigure,
+  onConfirmIdentity,
 }: {
   company: string;
   disabled: boolean;
@@ -241,6 +261,8 @@ export function SignalCollector({
     history: ReliabilityHistory | null,
   ) => void;
   onConfigure: () => void;
+  // identity_pending（同名多主体待确认）的引导回调：由宿主视图决定怎么带用户去快查页。
+  onConfirmIdentity?: (company: string) => void;
 }) {
   const { sources, selected, setSelected, loading, error, load } =
     useSignalSourceSelection();
@@ -399,7 +421,7 @@ export function SignalCollector({
           {progress}
         </p>
       ) : null}
-      <SignalTaskResults tasks={results} />
+      <SignalTaskResults tasks={results} onConfirmIdentity={onConfirmIdentity} />
     </details>
   );
 }

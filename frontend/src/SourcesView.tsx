@@ -56,6 +56,8 @@ export function SourcesView({
   cityPinyin,
   locations,
   sourceNames,
+  lookupPrefill,
+  onLookupPrefillConsumed,
 }: {
   active: boolean;
   tab: SourcesTab;
@@ -85,6 +87,9 @@ export function SourcesView({
   cityPinyin: Record<string, string[]>;
   locations: SavedLocation[];
   sourceNames: Record<string, string>;
+  // 公司快查预填（2026-12-04）：identity_pending 跳转带公司名，非空时快查页自动发起检索。
+  lookupPrefill?: string;
+  onLookupPrefillConsumed?: () => void;
 }) {
   // 来源健康度：首次切到该页时拉一次，之后手动刷新（不自动轮询，与「任务记录」同一节奏）。
   const [sourceHealth, setSourceHealth] = useState<SourceHealth[] | null>(null);
@@ -430,7 +435,11 @@ export function SourcesView({
         aria-labelledby="sources-lookup-tab"
         hidden={tab !== "lookup"}
       >
-        <CompanyLookup refreshMetadata={refreshMetadata} />
+        <CompanyLookup
+          refreshMetadata={refreshMetadata}
+          prefillCompany={lookupPrefill}
+          onPrefillConsumed={onLookupPrefillConsumed}
+        />
       </div>
       <div
         id="sources-dedup-panel"

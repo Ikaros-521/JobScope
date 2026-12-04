@@ -107,7 +107,7 @@ export function JobResearch({
   onTotalChange: (total: number) => void;
   onOpenSettings: (tab: SettingsTab) => void;
   onConfigureModel: () => void;
-  onOpenSources: (tab: SourcesTab) => void;
+  onOpenSources: (tab: SourcesTab, prefillCompany?: string) => void;
   onOpenCompanyChat: (company: string) => void;
   onOpenGlobalAgent: (prompt: string) => void;
   onOpenCompare: () => void;
@@ -1549,6 +1549,9 @@ export function JobResearch({
                             }}
                             onConfigureSources={() => onOpenSources("catalog")}
                             onAgentCollect={onOpenGlobalAgent}
+                            onConfirmIdentity={(name) =>
+                              onOpenSources("lookup", name)
+                            }
                             report={reliability}
                             history={reliabilityHistory}
                             busy={Boolean(busy)}

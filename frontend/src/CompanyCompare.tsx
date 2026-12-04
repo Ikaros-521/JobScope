@@ -412,8 +412,11 @@ export function CompanyCompare() {
         }),
       );
       setCollectionResults((previous) => ({ ...previous, [company]: results }));
+      // identity_pending 是宁缺毋滥的待确认闸门（2026-12-04）：同名多主体没确认主体前不落信号。
+      // 不算进「未完整完成」的红 toast——它有自己的确认入口，收尾话术如实分开说。
       const failed = results.filter(
-        (task) => !["completed", "success"].includes(task.status),
+        (task) =>
+          !["completed", "success", "identity_pending"].includes(task.status),
       );
       // 后台收尾已重算；读取它生成的报告，避免再次采集或吞掉重算失败。
       const data = await getReliability(company);

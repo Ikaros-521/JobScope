@@ -5062,6 +5062,52 @@ button.today-stat::after {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* 主体确认面板（2026-12-04）：候选单选列表，有码候选才可选；样式沿用 modal 约定。 */
+.identity-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.identity-candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: stretch;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.identity-candidate.active {
+  border-color: var(--accent, var(--line-strong));
+}
+.identity-candidate.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.identity-candidate-name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.identity-candidate-name strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.identity-candidate-meta {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
 .tasks-panel {
   margin-top: 24px;
 }
