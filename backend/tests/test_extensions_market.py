@@ -183,7 +183,7 @@ def test_market_catalog_install_and_refresh(client, monkeypatch):
 def test_market_online_refresh_and_online_skill_install(client, monkeypatch):
     TREE = {'tree': [{'type': 'blob', 'path': 'skills/demo/SKILL.md'}, {'type': 'blob', 'path': 'README.md'}]}
     ONLINE_SKILL = SKILL_MD.replace('name: folder-skill', 'name: online-skill')
-    NPM = {'objects': [{'package': {'name': '@scope/fake-mcp', 'description': '演示 npm MCP', 'links': {'repository': 'https://github.com/scope/fake-mcp'}}}]}
+    NPM = {'objects': [{'package': {'name': '@scope/fake-mcp', 'version': '1.2.3', 'description': '演示 npm MCP', 'links': {'repository': 'https://github.com/scope/fake-mcp'}}}]}
 
     def fake_get(self, url, **kwargs):
         if isinstance(self, TestClient):
@@ -206,6 +206,7 @@ def test_market_online_refresh_and_online_skill_install(client, monkeypatch):
     online = refreshed.json()['online']
     assert online['skills'] and online['skills'][0]['repo'] and not online['skills'][0].get('content')
     assert online['mcp'][0]['command'] == 'npx'
+    assert online['mcp'][0]['args'] == ['-y', '@scope/fake-mcp@1.2.3']  # 检索即钉版本
     assert online['skills'][0]['stars'] == 42
     cached = client.get('/api/agent/market').json()['online']
     assert cached['skills'][0]['name'] == 'online-skill'
@@ -219,7 +220,7 @@ def test_market_online_refresh_and_online_skill_install(client, monkeypatch):
 def test_market_live_skill_search_and_install(client, monkeypatch):
     import jobscope.market as market
     market._SEARCH_CACHE.clear()
-    NPM = {'objects': [{'package': {'name': '@playwright/mcp', 'description': 'Playwright MCP server', 'links': {}}}]}
+    NPM = {'objects': [{'package': {'name': '@playwright/mcp', 'version': '0.0.30', 'description': 'Playwright MCP server', 'links': {}}}]}
     REPOS = {'items': [{'full_name': 'user/pdf-skill', 'stargazers_count': 7, 'description': 'pdf skill'}]}
     TREE = {'tree': [{'type': 'blob', 'path': 'SKILL.md'}]}
     SKILL_DOC = SKILL_MD.replace('name: folder-skill', 'name: pdf-skill-live')
@@ -257,7 +258,7 @@ def test_market_live_search_filters_and_caches(client, monkeypatch):
     import jobscope.market as market
     market._SEARCH_CACHE.clear()
     NPM = {'objects': [
-        {'package': {'name': '@playwright/mcp', 'description': 'Playwright MCP server', 'links': {'repository': 'https://github.com/microsoft/playwright-mcp'}}},
+        {'package': {'name': '@playwright/mcp', 'version': '0.0.30', 'description': 'Playwright MCP server', 'links': {'repository': 'https://github.com/microsoft/playwright-mcp'}}},
         {'package': {'name': 'unrelated-pkg', 'description': '完全不相关的软件包', 'links': {}}},
         {'package': {'name': 'playwright-mcp-extra', 'description': 'another model context protocol tool', 'links': {}}},
     ]}
@@ -276,7 +277,7 @@ def test_market_live_search_filters_and_caches(client, monkeypatch):
     payload = first.json()
     # 只保留名称或描述提到 MCP 的结果
     assert [item['name'] for item in payload['mcp']] == ['@playwright/mcp', 'playwright-mcp-extra']
-    assert payload['mcp'][0]['command'] == 'npx' and payload['mcp'][0]['args'] == ['-y', '@playwright/mcp']
+    assert payload['mcp'][0]['command'] == 'npx' and payload['mcp'][0]['args'] == ['-y', '@playwright/mcp@0.0.30']
     assert 'playwright mcp' in calls[0]  # 检索词自动附加 mcp
     second = client.get('/api/agent/market/search', params={'q': 'Playwright'})
     assert second.status_code == 200 and second.json()['mcp'] == payload['mcp']
@@ -360,4 +361,45 @@ def test_market_search_cache_isolated_by_source(client, monkeypatch):
     assert hosts == ['mirror', 'official']
     assert client.get('/api/agent/market/search', params={'q': 'Dual'}).status_code == 200
     assert hosts == ['mirror', 'official']  # 同源同词大小写不敏感，命中本机缓存
+    market._SEARCH_CACHE.clear()
+
+
+def test_curated_mcp_stdio_entries_are_version_pinned():
+    # 2026-12-05 审计 P1 供应链收口：npx/uvx 安装的 MCP 是会被执行的代码，
+    # 策展条目必须钉精确版本（name@version），不许裸包名（上游每次发版自动进机器）。
+    import re
+    from jobscope.market import CURATED_MCP
+    pinned = re.compile(r'@[0-9][0-9A-Za-z._+-]*$')
+    for entry in CURATED_MCP:
+        if entry['transport'] != 'stdio':
+            continue
+        spec = entry['args'][0] if entry['command'] == 'uvx' else entry['args'][1]
+        assert pinned.search(spec), f"策展条目 {entry['id']} 未钉版本：{spec}"
+
+
+def test_market_search_pins_response_version_and_rejects_dirty_tokens(client, monkeypatch):
+    # 检索结果钉响应自带版本；注册表响应字段不可信——脏版本令牌退回裸包名，不进 argv。
+    import jobscope.market as market
+    market._SEARCH_CACHE.clear()
+    NPM = {'objects': [
+        {'package': {'name': '@ok/mcp', 'version': '2.10.0', 'description': 'model context protocol tool', 'links': {}}},
+        {'package': {'name': '@evil/mcp', 'version': '1.0; rm -rf /', 'description': 'model context protocol tool', 'links': {}}},
+        {'package': {'name': '@noversion/mcp', 'description': 'model context protocol tool', 'links': {}}},
+    ]}
+
+    def fake_get(self, url, **kwargs):
+        if isinstance(self, TestClient):
+            return original_get(self, url, **kwargs)
+        if 'registry.npmjs.org' in str(url):
+            return httpx.Response(200, json=NPM, request=httpx.Request('GET', str(url)))
+        return httpx.Response(200, json={'items': [], 'tree': {'tree': []}}, request=httpx.Request('GET', str(url)))
+
+    original_get = httpx.Client.get
+    monkeypatch.setattr(httpx.Client, 'get', fake_get)
+    result = client.get('/api/agent/market/search', params={'q': 'mcp'})
+    assert result.status_code == 200
+    by_name = {item['name']: item['args'] for item in result.json()['mcp']}
+    assert by_name['@ok/mcp'] == ['-y', '@ok/mcp@2.10.0']
+    assert by_name['@evil/mcp'] == ['-y', '@evil/mcp']      # 脏令牌退回裸包名
+    assert by_name['@noversion/mcp'] == ['-y', '@noversion/mcp']
     market._SEARCH_CACHE.clear()
