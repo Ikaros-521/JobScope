@@ -16,6 +16,7 @@ from .extensions import parse_skill_markdown, skill_entry
 
 MARKET_TTL = 900  # 在线目录缓存 15 分钟，与 orbit-tools 的做法一致。
 SEARCH_TTL = 300
+SEARCH_CACHE_MAX = 64  # 检索缓存条数上限（2026-12-05 审计：此前无淘汰，常驻进程只增不减）
 ONLINE_SKILL_LIMIT = 24
 ONLINE_NPM_LIMIT = 20
 SEARCH_RESULT_LIMIT = 12
@@ -343,8 +344,16 @@ def search_online(term: str, source: str = 'official'):
         except Exception:
             skills, skills_error = [], 'Skills 在线检索失败（GitHub 不可达或超出限额），请稍后重试。'
     payload = dict(term=term, mcp=results, skills=skills, skills_error=skills_error, fetched_at=now_ts)
-    _SEARCH_CACHE[key] = (now_ts, payload)
+    _cache_put(key, payload, now_ts)
     return payload
+
+
+def _cache_put(key, payload, now_ts):
+    """检索缓存写入 + FIFO 淘汰（键含源与词，无访问序可依）：上限足够覆盖一个站点的检索面。"""
+    if len(_SEARCH_CACHE) >= SEARCH_CACHE_MAX:
+        for stale_key in list(_SEARCH_CACHE)[:len(_SEARCH_CACHE) - SEARCH_CACHE_MAX + 1]:
+            _SEARCH_CACHE.pop(stale_key, None)
+    _SEARCH_CACHE[key] = (now_ts, payload)
 
 
 def _search_skills(client, term, source: str = 'official'):

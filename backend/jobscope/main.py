@@ -1020,8 +1020,10 @@ def create_app(data_dir=None):
 
     @app.post('/api/companies/merge/proposals/{proposal_id}/accept')
     def accept_merge_proposal(data: MergeAcceptInput, proposal_id: str = PathParam(min_length=3, max_length=40)):
+        # 只读校验在前、标记在后（2026-12-05 审计）：旧顺序先落 accepted 再合并——
+        # 两段事务之间合并失败时建议已被消耗，用户必须重建建议才能重试。
         try:
-            proposal = repo.resolve_merge_proposal(proposal_id, 'accepted')
+            proposal = repo.merge_proposal(proposal_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         a, b = _resolve_pair(proposal['company_a'], proposal['company_b'])
@@ -1033,6 +1035,10 @@ def create_app(data_dir=None):
         primary, secondary = (a, b) if keep == 'a' else (b, a)
         try:
             entity = repo.merge_companies(primary['id'], secondary['id'])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        try:
+            proposal = repo.resolve_merge_proposal(proposal_id, 'accepted')
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         _recompute(entity['name'])
