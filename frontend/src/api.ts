@@ -792,6 +792,8 @@ export type SystemSettings = {
   chat_auto_compress: boolean;
   // 每日自动备份（2026-12-05）：应用运行期间当天没备份过就自动落一份。
   backup_auto_daily: boolean;
+  // 数据裁剪（2026-12-05）：启动时删除超过 90 天的终态任务记录，失败与待处理全保留。
+  auto_prune_enabled: boolean;
   // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
   asr_model: "tiny" | "base" | "small" | "medium";
   experience_keep_media: boolean;

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -38,6 +39,14 @@ def _pid_alive(pid):
     except OSError:
         return False
 
+
+# 数据裁剪（2026-12-05 审计 P2 收尾，口径经用户确认）：tasks 只删「终态噪声」——
+# completed/backoff/skipped/partial 超过 90 天；failed/needs_login/needs_verification/
+# identity_pending 等可行动、可诊断状态全量保留。research_runs 快照前端不读历史，
+# 只留最近 100 条。挂在启动清扫上执行（实例感知守卫内），开关 auto_prune_enabled 默认开。
+RECORD_RETENTION_DAYS = 90
+RUN_SNAPSHOT_KEEP = 100
+PRUNE_NOISE_STATUSES = frozenset({'completed', 'backoff', 'skipped', 'partial'})
 
 # 版本化迁移（2026-11-28）：(目标 user_version, SQL) 升序追加，启动时按版本号执行一次。
 # 示例：MIGRATIONS.append((2, "ALTER TABLE jobs ADD COLUMN x TEXT NOT NULL DEFAULT ''"))
@@ -219,15 +228,52 @@ class Repository:
             """)
             self._backfill_salary_numbers(conn)
             self._apply_migrations(conn)
+            prune_enabled = self._auto_prune_enabled(conn)
             # A previous process can no longer complete its in-flight synchronous tasks.
             # 同数据目录的第二个存活实例不清扫（2026-12-05 审计 P2）：启动清扫曾经
             # 无差别执行，起第二个实例会把第一个实例正在跑的任务误标为失败。
+            # 数据裁剪同守卫：另一实例的 research_runs 行还在活跃写入，不动。
             if not getattr(self, 'other_live_instance', False):
+                cutoff = (datetime.now(timezone.utc) - timedelta(days=RECORD_RETENTION_DAYS))
+                prune_ids = []
                 for row in conn.execute("SELECT id,payload FROM tasks").fetchall():
                     task = json.loads(row["payload"])
                     if task["status"] == "running":
                         task.update(status="failed", message="上次进程中断，请重新采集")
                         conn.execute("UPDATE tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), row["id"]))
+                    elif prune_enabled and task["status"] in PRUNE_NOISE_STATUSES and self._older_than(task.get("created_at"), cutoff):
+                        prune_ids.append(row["id"])
+                if prune_ids:
+                    for task_id in prune_ids:
+                        conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+                    logging.getLogger(__name__).info('数据裁剪：删除 %s 条超过 %s 天的终态任务记录', len(prune_ids), RECORD_RETENTION_DAYS)
+                if prune_enabled:
+                    # research_runs 快照前端不读历史（运行状态走内存注册表），只留最近
+                    # RUN_SNAPSHOT_KEEP 条——按 created_at 倒序保留。表由 ResearchIndex
+                    # 创建，新库 init 期还不存在 → 跳过（建表后的下次启动自然生效）。
+                    try:
+                        conn.execute('DELETE FROM research_runs WHERE id NOT IN '
+                                     '(SELECT id FROM research_runs ORDER BY created_at DESC LIMIT ?)', (RUN_SNAPSHOT_KEEP,))
+                    except sqlite3.OperationalError:
+                        pass
+
+    @staticmethod
+    def _older_than(stamp, cutoff):
+        """created_at（UTC ISO）早于 cutoff 判定；解析失败保守保留（不删看不懂的行）。"""
+        if not stamp:
+            return False
+        try:
+            return datetime.fromisoformat(str(stamp)) < cutoff
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _auto_prune_enabled(conn):
+        try:
+            row = conn.execute("SELECT payload FROM system_settings WHERE key='auto_prune_enabled'").fetchone()
+            return json.loads(row[0]) if row is not None else True
+        except (sqlite3.OperationalError, ValueError):
+            return True  # system_settings 表还没建（新库 init 期）或值损坏：默认开
     def _apply_migrations(self, conn):
         """版本化迁移（2026-11-28 审计 P1-7）：schema 变更一律追加到模块级 MIGRATIONS，
         按 PRAGMA user_version 顺序执行一次。建表基线仍是各模块的幂等 CREATE IF NOT EXISTS

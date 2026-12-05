@@ -73,6 +73,10 @@ class SystemSettingsInput(BaseModel):
     # 每日自动备份（2026-12-05）：应用运行期间每 30 分钟检查一次，当天没备份过就落一份
     # （手动备份也算数）；RETENTION/PRE_RESTORE_RETENTION 自动裁剪。关闭退回纯手动。
     backup_auto_daily: bool = True
+    # 数据裁剪（2026-12-05，口径经用户确认）：启动时删除超过 90 天的终态任务记录
+    # （completed/backoff/skipped/partial），失败与待处理状态全保留；research_runs
+    # 快照留最近 100 条。关闭后只增不减。
+    auto_prune_enabled: bool = True
     # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
     asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
@@ -604,7 +608,7 @@ class SystemSettingsStore:
     def effective(self):
         result = dict(chat_display_mode='merged', show_reasoning=True, agent_limits=dict(AGENT_LIMIT_DEFAULTS),
                       market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
-                      chat_auto_compress=True, backup_auto_daily=True,
+                      chat_auto_compress=True, backup_auto_daily=True, auto_prune_enabled=True,
                       asr_model='small', experience_keep_media=False,
                       tts_engine='edge-tts', tts_voice='zh-CN-XiaoxiaoNeural', tts_rate='+0%')
         with self.repo.connection() as conn:
@@ -641,6 +645,8 @@ class SystemSettingsStore:
                          ('chat_auto_compress', json.dumps(bool(data.chat_auto_compress))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('backup_auto_daily', json.dumps(bool(data.backup_auto_daily))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('auto_prune_enabled', json.dumps(bool(data.auto_prune_enabled))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('asr_model', json.dumps(data.asr_model)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',

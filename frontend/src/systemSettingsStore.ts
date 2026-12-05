@@ -19,6 +19,7 @@ const DEFAULTS: SystemSettings = {
   // 上下文自动压缩与每日自动备份（2026-12-05 审计交付），默认开启。
   chat_auto_compress: true,
   backup_auto_daily: true,
+  auto_prune_enabled: true,
   asr_model: "small",
   experience_keep_media: false,
   tts_engine: "edge-tts",

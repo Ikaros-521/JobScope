@@ -242,3 +242,63 @@ def test_startup_sweep_skips_when_another_instance_is_live(tmp_path):
     assert third.other_live_instance is False
     statuses = {t['id']: t['status'] for t in third.tasks()}
     assert statuses[task['id']] == 'failed'  # 死 pid 正常接管清扫
+
+
+def test_old_noise_tasks_pruned_on_startup_with_ninety_day_window(tmp_path):
+    # 2026-12-05 数据裁剪（口径经用户确认）：completed/backoff/skipped/partial 超 90 天删；
+    # failed/needs_login 等可行动状态全量保留；created_at 解析失败保守保留；
+    # research_runs 快照只留最近 100 条；开关关闭后只增不减。
+    from datetime import datetime, timedelta, timezone
+    from jobscope.repository import Repository, now
+    repo = Repository(tmp_path)
+
+    def stamp(days):
+        return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+    def task(task_id, status, days):
+        repo.update_task(dict(id=task_id, source='boss', query='裁剪回归', status=status,
+                              message='', created_at=stamp(days), count=0))
+
+    task('T-noise-old', 'completed', 100)
+    task('T-noise-new', 'backoff', 10)
+    task('T-failed-old', 'failed', 100)
+    task('T-login-old', 'needs_login', 100)
+    repo.update_task(dict(id='T-broken', source='boss', query='裁剪回归', status='skipped',
+                          message='', created_at='not-a-date', count=0))  # created_at 损坏：保守保留
+    task('T-running', 'running', 100)
+    import sqlite3
+    conn = sqlite3.connect(repo.path)
+    try:
+        conn.execute('CREATE TABLE IF NOT EXISTS research_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL)')
+        for i in range(105):
+            conn.execute('INSERT INTO research_runs VALUES (?,?,?)', (f'R-{i:03d}', '{}', stamp(200 - i)))
+        conn.commit()
+    finally:
+        conn.close()
+
+    pruned = Repository(tmp_path)
+    ids = {t['id']: t['status'] for t in pruned.tasks()}
+    assert 'T-noise-old' not in ids                      # 终态噪声超 90 天：删
+    assert ids.get('T-noise-new') == 'backoff'           # 窗口内：留
+    assert ids.get('T-failed-old') == 'failed'           # 可诊断：全量保留
+    assert ids.get('T-login-old') == 'needs_login'       # 可行动：全量保留
+    assert ids.get('T-broken') == 'skipped'              # 解析失败：保守保留
+    assert ids.get('T-running') == 'failed'              # 启动清扫照常
+    conn = sqlite3.connect(pruned.path)
+    try:
+        runs = conn.execute('SELECT id FROM research_runs ORDER BY created_at DESC').fetchall()
+    finally:
+        conn.close()
+    assert len(runs) == 100 and runs[0][0] == 'R-104'    # 只留最近 100 条且最新在
+
+    # 开关关闭：什么都不删
+    from jobscope.settings import SystemSettingsInput, SystemSettingsStore
+    store = SystemSettingsStore(pruned)
+    task('T-noise-old2', 'completed', 100)
+    store.save(SystemSettingsInput(chat_display_mode='merged', show_reasoning=True,
+                                   agent_limits=dict(max_model_calls=60, max_tool_calls=50,
+                                                     context_characters=160000, max_seconds=900),
+                                   auto_prune_enabled=False))
+    again = Repository(tmp_path)
+    ids = {t['id']: t['status'] for t in again.tasks()}
+    assert ids.get('T-noise-old2') == 'completed'        # 关闭后只增不减
