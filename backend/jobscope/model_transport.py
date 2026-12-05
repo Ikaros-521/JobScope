@@ -1,11 +1,41 @@
 """Shared OpenAI Chat Completions / Anthropic Messages transport."""
 import logging
 import re
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# complete()/stream_complete() 的瞬时错误有界重试（2026-12-05）：429/5xx/网络异常最多
+# 重试 TRANSIENT_RETRY_MAX 次，退避尊重 Retry-After（封顶 TRANSIENT_RETRY_CAP）。
+# 流式仅在尚未发出任何增量时重试——已流出的内容重发会拼出重复文本。Agent 轮次
+# （tool_turn/stream_turn）在循环层有自己的分策重试，不走这里的兜底。
+# 2026-11 生产库信号抽取 16 次失败中可归类的为 502 网关 / 输出触顶 / 超时，
+# 均为此处有界退避可吸收的瞬时错误（当时 29 个调用点各自裸奔、一次即失败）。
+TRANSIENT_RETRY_MAX = 2
+TRANSIENT_RETRY_BASE = 0.5
+TRANSIENT_RETRY_CAP = 6.0
+
+
+def _transient_failure(exc):
+    """429/5xx/网络层异常视为瞬时；其余 4xx 是确定性失败，重试只会原样再炸。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+
+
+def _transient_delay(retries, exc):
+    delay = min(TRANSIENT_RETRY_BASE * (2 ** retries), TRANSIENT_RETRY_CAP)
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            retry_after = float(exc.response.headers.get('retry-after') or 0)
+        except (TypeError, ValueError):
+            retry_after = 0
+        if retry_after > 0:
+            delay = max(delay, min(retry_after, TRANSIENT_RETRY_CAP))
+    return delay
 
 # 上游嫌 max_tokens 超限的 400 里，真实上限写在响应体措辞中（2026-11-21 复盘 400：渠道填 256000、
 # Z.ai 真实上限 131072，报错原因全在 body 里而旧日志不带 body，排障卡壳）。
@@ -204,52 +234,71 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
         body['temperature'] = temperature
     text, usage = '', {}
     finish_reason = ''
+    emitted = False
+
+    def _forward(piece):
+        # 已发过增量就绝不再重试整轮：重发会拼出重复文本，宁可直接失败。
+        nonlocal emitted
+        emitted = True
+        if on_delta:
+            on_delta(piece)
+
     _log_call(config, 'complete', max_tokens)
-    try:
-        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-            with client.stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body) as response:
-                try:
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    # 与 agent_stream 同理：先 read() 再取 body，日志才能带出 4xx 响应体。
+    for round_index in range(TRANSIENT_RETRY_MAX + 1):
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                with client.stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body) as response:
                     try:
-                        exc.response.read()
-                    except Exception:
-                        pass
-                    logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
-                                 config.get('model'), exc.response.status_code, _status_detail(exc))
-                    raise ValueError('模型请求失败，请检查服务配置后重试') from None
-                for payload in _sse_payloads(response):
-                    data = json.loads(payload)
-                    if protocol == 'anthropic':
-                        usage = data.get('usage', usage) or usage
-                        if data.get('type') == 'message_delta':
-                            finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
-                        if data.get('type') == 'content_block_delta':
-                            delta = data.get('delta') or {}
-                            if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
-                                text += delta['text']
-                                if on_delta:
-                                    on_delta(delta['text'])
-                    else:
-                        if data.get('usage'):
-                            usage = data['usage']
-                        choices = data.get('choices') or []
-                        if not choices:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        # 与 agent_stream 同理：先 read() 再取 body，日志才能带出 4xx 响应体。
+                        try:
+                            exc.response.read()
+                        except Exception:
+                            pass
+                        logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
+                                     config.get('model'), exc.response.status_code, _status_detail(exc))
+                        if round_index < TRANSIENT_RETRY_MAX and not emitted and _transient_failure(exc):
+                            time.sleep(_transient_delay(round_index, exc))
+                            text, usage, finish_reason = '', {}, ''
                             continue
-                        finish_reason = choices[0].get('finish_reason') or finish_reason
-                        delta = choices[0].get('delta') or {}
-                        if isinstance(delta.get('content'), str):
-                            text += delta['content']
-                            if on_delta:
-                                on_delta(delta['content'])
-    except httpx.HTTPStatusError as exc:
-        logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
-                     config.get('model'), exc.response.status_code, _status_detail(exc))
-        raise ValueError('模型请求失败，请检查服务配置后重试') from None
-    except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError, IndexError):
-        logger.exception('模型调用失败[complete] model=%s', config.get('model'))
-        raise ValueError('模型请求失败，请检查服务配置后重试') from None
+                        raise ValueError('模型请求失败，请检查服务配置后重试') from None
+                    for payload in _sse_payloads(response):
+                        data = json.loads(payload)
+                        if protocol == 'anthropic':
+                            usage = data.get('usage', usage) or usage
+                            if data.get('type') == 'message_delta':
+                                finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
+                            if data.get('type') == 'content_block_delta':
+                                delta = data.get('delta') or {}
+                                if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
+                                    text += delta['text']
+                                    _forward(delta['text'])
+                        else:
+                            if data.get('usage'):
+                                usage = data['usage']
+                            choices = data.get('choices') or []
+                            if not choices:
+                                continue
+                            finish_reason = choices[0].get('finish_reason') or finish_reason
+                            delta = choices[0].get('delta') or {}
+                            if isinstance(delta.get('content'), str):
+                                text += delta['content']
+                                _forward(delta['content'])
+            break
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            if round_index < TRANSIENT_RETRY_MAX and not emitted:
+                delay = _transient_delay(round_index, None)
+                logger.warning('模型调用网络异常（%s），%.1fs 后重试[stream_complete] model=%s',
+                               type(exc).__name__, delay, config.get('model'))
+                time.sleep(delay)
+                text, usage, finish_reason = '', {}, ''
+                continue
+            logger.exception('模型调用失败[complete] model=%s', config.get('model'))
+            raise ValueError('模型请求失败，请检查服务配置后重试') from None
+        except (json.JSONDecodeError, KeyError, TypeError, IndexError):
+            logger.exception('模型调用失败[complete] model=%s', config.get('model'))
+            raise ValueError('模型请求失败，请检查服务配置后重试') from None
     if not isinstance(text, str) or not text.strip():
         truncated = finish_reason in ('max_tokens', 'length')
         if truncated:
@@ -273,36 +322,56 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
     if temperature is not None:
         body['temperature'] = temperature
     budget = max_tokens
+    data = None
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-            for attempt in (1, 2):
-                body['max_tokens'] = budget
-                response = client.post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body)
-                if response.status_code >= 400:
-                    # 400 常带着「max_tokens 超限」实锤：按它说的上限钳制重试一次，别整条调用失败。
-                    detail = (getattr(response, 'text', '') or '')[:600]
-                    cap = parse_max_tokens_cap(detail, requested=budget)
-                    if attempt == 1 and response.status_code == 400 and cap and cap < budget:
-                        remember_cap(config, cap)
-                        logger.warning('上游拒绝 max_tokens=%s，按其上限 %s 钳制重试[model=%s]：%s',
-                                       max_tokens, cap, config.get('model'), detail)
-                        budget = cap
-                        continue
-                    # 思考模型把预算全花在推理上、正文为空，被上游包成 5xx（Z.ai "empty reply …
-                    # whole output spent on reasoning"，2026-11-21 抽取管线实测）：同参数重试必然再炸，
-                    # 提升预算重试一次；真实网关故障的 5xx 不带这个特征，照旧快速失败。
-                    if attempt == 1 and response.status_code >= 500 and 'empty reply' in detail.lower():
-                        lifted = min(max(budget * 4, 8192), output_budget(config, 32768))
-                        if lifted > budget:
-                            logger.warning('上游 5xx 空回复（思考耗尽预算），max_tokens %s→%s 重试一次[model=%s]：%s',
-                                           budget, lifted, config.get('model'), detail)
-                            budget = lifted
-                            continue
-                response.raise_for_status()
-                if len(response.content) > 2000000:
-                    raise ValueError('模型响应超过上限')
-                data = response.json()
+        for round_index in range(TRANSIENT_RETRY_MAX + 1):
+            try:
+                with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                    for attempt in (1, 2):
+                        body['max_tokens'] = budget
+                        response = client.post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body)
+                        if response.status_code >= 400:
+                            # 400 常带着「max_tokens 超限」实锤：按它说的上限钳制重试一次，别整条调用失败。
+                            detail = (getattr(response, 'text', '') or '')[:600]
+                            cap = parse_max_tokens_cap(detail, requested=budget)
+                            if attempt == 1 and response.status_code == 400 and cap and cap < budget:
+                                remember_cap(config, cap)
+                                logger.warning('上游拒绝 max_tokens=%s，按其上限 %s 钳制重试[model=%s]：%s',
+                                               max_tokens, cap, config.get('model'), detail)
+                                budget = cap
+                                continue
+                            # 思考模型把预算全花在推理上、正文为空，被上游包成 5xx（Z.ai "empty reply …
+                            # whole output spent on reasoning"，2026-11-21 抽取管线实测）：同参数重试必然再炸，
+                            # 提升预算重试一次；真实网关故障的 5xx 不带这个特征，照旧快速失败。
+                            if attempt == 1 and response.status_code >= 500 and 'empty reply' in detail.lower():
+                                lifted = min(max(budget * 4, 8192), output_budget(config, 32768))
+                                if lifted > budget:
+                                    logger.warning('上游 5xx 空回复（思考耗尽预算），max_tokens %s→%s 重试一次[model=%s]：%s',
+                                                   budget, lifted, config.get('model'), detail)
+                                    budget = lifted
+                                    continue
+                        response.raise_for_status()
+                        if len(response.content) > 2000000:
+                            raise ValueError('模型响应超过上限')
+                        data = response.json()
+                        break
                 break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if round_index < TRANSIENT_RETRY_MAX:
+                    delay = _transient_delay(round_index, None)
+                    logger.warning('模型调用网络异常（%s），%.1fs 后重试[complete] model=%s',
+                                   type(exc).__name__, delay, config.get('model'))
+                    time.sleep(delay)
+                    continue
+                raise
+            except httpx.HTTPStatusError as exc:
+                if round_index < TRANSIENT_RETRY_MAX and _transient_failure(exc):
+                    delay = _transient_delay(round_index, exc)
+                    logger.warning('模型调用 HTTP %s，%.1fs 后重试[complete] model=%s',
+                                   exc.response.status_code, delay, config.get('model'))
+                    time.sleep(delay)
+                    continue
+                raise
     except (httpx.HTTPError, ValueError) as exc:
         detail = _status_detail(exc)
         logger.exception('模型调用失败[complete] model=%s%s', config.get('model'),

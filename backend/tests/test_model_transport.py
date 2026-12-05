@@ -117,3 +117,139 @@ def test_turn_body_stream_options_only_for_openai_stream():
     anthropic_config = dict(model='m', protocol='anthropic')
     anthro = _turn_body(anthropic_config, [dict(role='user', content='hi')], tools, stream=True)
     assert 'stream_options' not in anthro
+
+
+# ---------------------------------------------------------------- 瞬时错误有界重试（2026-12-05）
+
+def _status_error(status, headers=None):
+    request = httpx.Request('POST', 'https://example.com/v1/chat/completions')
+    return httpx.HTTPStatusError(f'HTTP {status}', request=request,
+                                 response=httpx.Response(status, headers=headers or {}, request=request))
+
+
+class FlakyPost:
+    """httpx.Client.post 替身：按序取失败脚本（异常或状态码），耗尽后返回 200 成功响应。"""
+
+    def __init__(self, failures):
+        self.failures = list(failures)
+        self.posts = 0
+
+    def __call__(self, url, **kwargs):
+        self.posts += 1
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            return httpx.Response(failure, request=httpx.Request('POST', url))
+        return httpx.Response(200, json={'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}],
+                                         'usage': dict(prompt_tokens=3, completion_tokens=2, total_tokens=5)},
+                              request=httpx.Request('POST', url))
+
+
+def test_complete_retries_transient_5xx_then_succeeds(monkeypatch):
+    from jobscope import model_transport as mt
+    flaky = FlakyPost([_status_error(502)])
+    sleeps = []
+    monkeypatch.setattr(httpx.Client, 'post', flaky)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    content, usage = mt.complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100)
+    assert content == 'ok' and usage['total_tokens'] == 5
+    assert flaky.posts == 2 and len(sleeps) == 1 and 0 < sleeps[0] <= mt.TRANSIENT_RETRY_CAP
+
+
+def test_complete_429_honors_retry_after(monkeypatch):
+    from jobscope import model_transport as mt
+    flaky = FlakyPost([_status_error(429, headers={'retry-after': '2'})])
+    sleeps = []
+    monkeypatch.setattr(httpx.Client, 'post', flaky)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    content, _usage = mt.complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100)
+    assert flaky.posts == 2
+    assert 2.0 <= sleeps[0] <= mt.TRANSIENT_RETRY_CAP
+
+
+def test_complete_does_not_retry_deterministic_4xx(monkeypatch):
+    from jobscope import model_transport as mt
+    flaky = FlakyPost([_status_error(422)])
+    sleeps = []
+    monkeypatch.setattr(httpx.Client, 'post', flaky)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    with pytest.raises(httpx.HTTPStatusError):
+        mt.complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100)
+    assert flaky.posts == 1 and sleeps == []
+
+
+def test_complete_retries_connect_timeout(monkeypatch):
+    from jobscope import model_transport as mt
+    request = httpx.Request('POST', 'https://example.com/v1/chat/completions')
+    flaky = FlakyPost([httpx.ConnectTimeout('timed out', request=request)])
+    monkeypatch.setattr(httpx.Client, 'post', flaky)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: None)
+    content, _usage = mt.complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100)
+    assert content == 'ok' and flaky.posts == 2
+
+
+def test_stream_complete_retries_only_before_first_delta(monkeypatch):
+    from jobscope import model_transport as mt
+    ok_lines = [
+        'data: ' + json.dumps(dict(choices=[dict(delta=dict(content='最终'))])),
+        'data: ' + json.dumps(dict(choices=[dict(delta={}, finish_reason='stop')])),
+        'data: [DONE]',
+    ]
+    calls = {'n': 0}
+
+    def fake_stream(self, method, url, **kwargs):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            class BadStatus:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def raise_for_status(self):
+                    raise _status_error(503)
+
+                def read(self):
+                    pass
+            return BadStatus()
+        return FakeStream(ok_lines)
+
+    sleeps = []
+    monkeypatch.setattr(httpx.Client, 'stream', fake_stream)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    content, _usage = stream_complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100)
+    assert content == '最终' and calls['n'] == 2 and len(sleeps) == 1
+
+
+def test_stream_complete_never_retries_after_deltas(monkeypatch):
+    # 已流出增量再断流：重发会拼出重复文本——不重试，直接报错，半截增量留给调用方处置。
+    from jobscope import model_transport as mt
+    calls = {'n': 0}
+
+    def fake_stream(self, method, url, **kwargs):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            class MidStreamDrop:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def raise_for_status(self):
+                    pass
+
+                def iter_lines(self):
+                    yield 'data: ' + json.dumps(dict(choices=[dict(delta=dict(content='半截'))]))
+                    raise httpx.ReadError('connection dropped')
+            return MidStreamDrop()
+        raise AssertionError('已流出增量后不应重试')
+
+    deltas = []
+    monkeypatch.setattr(httpx.Client, 'stream', fake_stream)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: None)
+    with pytest.raises(ValueError):
+        stream_complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100, on_delta=deltas.append)
+    assert deltas == ['半截'] and calls['n'] == 1
