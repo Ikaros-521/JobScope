@@ -521,3 +521,31 @@ def test_tool_error_event_carries_reason(client, monkeypatch):
     events = result.json()['trace']['events']
     error_event = next(item for item in events if item['tool'] == 'tool_error')
     assert '证据不存在' in error_event.get('note', '')
+
+
+def test_agent_passes_should_stop_into_long_builtin_tools(client, monkeypatch):
+    # 接线回归：hooks.should_stop 经 state 到达 import_applied/run_batch 的合作式取消检查点。
+    from jobscope import boss_import, job_details
+    captured = {}
+    configure(client)
+
+    def fake_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
+        captured['applied_should_stop'] = should_stop
+        return {'status': 'ok', 'message': '同步完成（桩）'}
+
+    def fake_batch(repo, task, limit=500, ids=None, collector=None, pause=None, message=None, should_stop=None):
+        captured['batch_should_stop'] = should_stop
+        task.update(status='completed', message='ok（桩）', count=0)
+        return task
+
+    monkeypatch.setattr(boss_import, 'import_applied', fake_applied)
+    monkeypatch.setattr(job_details, 'run_batch', fake_batch)
+    # 走后台 run 端点：同步适配路径（/api/chat）hooks 本来就是 None，测不到接线。
+    # 后台 run 走流式（stream_turn），用 stream_scripted 拦 httpx.Client.stream。
+    from test_chat_runs import await_run, stream_scripted, stream_final, stream_tool
+    stream_scripted(monkeypatch, [stream_tool('applied_sync', {}, call_id='c1'), stream_final('已同步')])
+    resp = client.post('/api/chat/runs', json=dict(message='同步一下投递记录', agent_mode='general',
+                                                   permission_mode='autonomous', company=''))
+    assert resp.status_code == 200
+    await_run(client, resp.json()['run_id'])
+    assert captured['applied_should_stop'] is not None  # hooks 存在时必须把停止检查点传下去

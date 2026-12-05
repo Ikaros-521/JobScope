@@ -1019,12 +1019,16 @@ def _read_applied_page(tab, attempts=2):
     return items, False, 'dom' if items else 'empty'
 
 
-def import_applied(repo, task, data_dir=None, max_pages=10):
+def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
     """Boss 投递记录同步：「已投递」逐页读取 → 库里的岗位回填「已投递」（真实投递时刻）→ 不在库的入篮。
 
     库内回填走 repository.sync_applied（状态只升不降 + 事件回溯），不经捕获篮——平台说「简历已发送」
     是既成事实，不需要再确认一次；不在库的岗位进捕获篮（imported_via='applied'），确认入库时落库并标记。
+    should_stop：合作式取消检查点（2026-12-05 审计遗留 1）——入口与每页开读前轮询，命中即按
+    interrupted 收尾；不做硬杀（浏览器锁/监听照常清理），已回填的不受影响。页面/定时入口不传，行为不变。
     """
+    if should_stop is not None and should_stop():
+        return {'status': 'interrupted', 'message': '已按停止要求中止：本轮未启动浏览器、未读取任何记录。'}
     port = browser._connection(data_dir)
     if not port:
         started = browser.start(data_dir, 'boss')
@@ -1048,6 +1052,10 @@ def import_applied(repo, task, data_dir=None, max_pages=10):
             pages = 0
             current = APPLIED_PRIMARY
             while pages < max_pages:
+                if should_stop is not None and should_stop():
+                    outcome = {'status': 'interrupted',
+                               'message': f'已按停止要求中止：读取到 {len(records)} 条但尚未回填；再次执行会重新同步。'}
+                    return outcome
                 tab.get(current, timeout=20)
                 if _login_wall(tab):
                     browser._front(tab)

@@ -301,6 +301,9 @@ class GeneralAgent:
         run = dict(id=run_id or 'R-' + uuid.uuid4().hex, status='running', scope=dict(scope), question=message, created_at=now(), events=[], strategy='agent', degraded=[], duration_ms=0, context_characters=0, limits=dict(limits))
         state = dict(run=run, scope=dict(scope), scope_binding=fingerprint(scope), actions=[], messages=messages, tools=tools, registry=registry, evidence={}, metrics=None, calls=0, turns=0, context_chars=0, conversation_id=conversation_id, question=message, resume_loaded=self.extensions.is_private(conversation_id), config_binding=self._model_binding(), started=time.time(), partial='', permission_mode=permission_mode, timeline=[], limits=dict(limits))
         state['condition_history'] = context['condition_history']
+        # 长耗时内置工具（补JD/投递同步等）的合作式取消检查点：state 携带 should_stop，
+        # 循环边界轮询（见 job_details.run_batch / boss_import.import_applied）。
+        state['should_stop'] = hooks.should_stop if hooks else None
         # 备用渠道（529 连续过载时切换）：config 显式进 state——contextvar 不跨审批暂停的持久化往返。
         if fallback_config:
             state['fallback_config'] = dict(fallback_config)
@@ -729,7 +732,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             from . import boss_import
             task = self.repo.create_task('boss', 'Boss 投递记录同步（对话触发）')
             try:
-                outcome = boss_import.import_applied(self.repo, task, data_dir=self.repo.data_dir)
+                outcome = boss_import.import_applied(self.repo, task, data_dir=self.repo.data_dir,
+                                                     should_stop=state.get('should_stop'))
             except Exception:
                 logger.exception('对话触发的 Boss 投递同步中断')
                 outcome = {'status': 'failed', 'message': '投递记录同步中断；库里已回填的记录不受影响。'}
@@ -741,6 +745,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                         '不重试、不绕过。')
             elif status == 'backoff':
                 note = '项目浏览器正被其他任务占用，稍后重试；不要连续调用本工具。'
+            elif status == 'interrupted':
+                note = '同步已按你的停止要求中止：' + str(outcome.get('message') or '') + ' 不要编造未回填的记录。'
             elif status == 'ok':
                 note = '同步完成；结合pipeline_funnel/today_brief继续分析投递进展，不要编造未回填的记录。'
             else:
@@ -807,12 +813,14 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                             message='完整JD批量补采正在占用项目浏览器，请稍后重试。')
             task = self.repo.create_task('job_details', identity['name'] + ' 完整JD补采（对话）')
             try:
-                job_details.run_batch(self.repo, task, limit=args.get('limit', 5), ids=[item['id'] for item in pending])
+                job_details.run_batch(self.repo, task, limit=args.get('limit', 5), ids=[item['id'] for item in pending],
+                                      should_stop=state.get('should_stop'))
             finally:
                 job_details.batch_lock.release()
             return dict(status=task['status'], message=task['message'], task_id=task['id'], saved=task['count'],
                         company_complete_jds=complete_count(),
-                        note='完整JD已落库；材料就绪后用signal_extract抽取、reliability_refresh重算。needs_login/needs_verification时请用户在项目浏览器处理后重试。')
+                        note=('已按你的停止要求中止；已保存的部分已落库，需要时再次调用本工具继续。' if task['status'] == 'interrupted'
+                              else '完整JD已落库；材料就绪后用signal_extract抽取、reliability_refresh重算。needs_login/needs_verification时请用户在项目浏览器处理后重试。'))
         if name == 'signal_extract':
             # 与 /signals/extract 端点同一条管线（reliability.service.run_signal_extract）：材料口径
             # （非岗位材料+完整JD）、team_size_statement 聚合、任务记录只有一份实现。
@@ -1604,6 +1612,7 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             state.setdefault('partial', '')
             state.setdefault('timeline', [])
             state.setdefault('limits', dict(AGENT_LIMIT_DEFAULTS))
+            state['should_stop'] = hooks.should_stop if hooks else None
             if 'paused_at' in state:
                 state['started'] += time.time() - state.pop('paused_at')
             if state['config_binding'] != self._model_binding():

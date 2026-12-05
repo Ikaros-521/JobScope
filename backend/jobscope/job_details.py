@@ -245,7 +245,10 @@ def pending_jobs(repo, jobs=None):
             and (j.get('description_status') != 'complete' or j.get('detail_transport') == 'page_state')]
 
 
-def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None):
+def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None, should_stop=None):
+    """should_stop：合作式取消检查点（2026-12-05 审计遗留 1）。每个岗位开读前轮询一次，
+    命中即置 interrupted 收尾——不做硬杀，已保存的岗位照常落库，续跑由再次调用完成。
+    对话侧 Agent 传 hooks.should_stop；页面/定时入口不传，行为不变。"""
     collector = collector or collect_detail
     if ids:
         # 反查指定岗位（收藏页入口）：不限 complete 状态——反查的意义就是重读已完整的岗位看变化。
@@ -260,8 +263,13 @@ def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep,
     repo.update_task(task)
     logger.info('完整JD批量补采开始：目标=%s 条', len(pending))
     consecutive_errors = 0
+    stopped = False
     try:
         for index, job in enumerate(pending):
+            if should_stop is not None and should_stop():
+                stopped = True
+                logger.info('完整JD批量补采因停止要求中止：已保存=%s 未读取=%s', task['count'], task['failed'])
+                break
             task.update(current_job=job['id'], message=f"正在读取 {index + 1}/{len(pending)}：{job['title']}")
             repo.update_task(task)
             output = collector(job, data_dir=repo.data_dir)
@@ -286,8 +294,11 @@ def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep,
             repo.update_task(task)
             if index < len(pending) - 1:
                 pause(2)
-        task.update(status='completed', message=f"本批完成：保存{task['count']}份完整JD，{task['failed']}份未读取；再次执行会跳过已完成岗位")
-        logger.info('完整JD批量补采完成：保存=%s 未读取=%s', task['count'], task['failed'])
+        if stopped:
+            task.update(status='interrupted', message=f"已按停止要求中止：已保存{task['count']}份完整JD，可再次执行继续未完成岗位")
+        else:
+            task.update(status='completed', message=f"本批完成：保存{task['count']}份完整JD，{task['failed']}份未读取；再次执行会跳过已完成岗位")
+            logger.info('完整JD批量补采完成：保存=%s 未读取=%s', task['count'], task['failed'])
     except Exception:
         logger.exception('完整JD批量补采中断')
         task.update(status='failed', message=f"补采中断，已保存{task['count']}份完整JD，可继续未完成岗位")

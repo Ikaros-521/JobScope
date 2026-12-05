@@ -196,3 +196,40 @@ def test_zhaopin_detail_saves_and_backfills_legacy_teaser(tmp_path):
     refreshed = repo.job(job['id'])
     assert refreshed['description_status'] == 'complete'
     assert '1、负责数据采集和整理' in refreshed['description']
+
+
+def test_batch_cooperative_stop_marks_interrupted_and_saves_progress(tmp_path):
+    # 2026-12-05 审计遗留 1：Agent 取消后长循环不再拖满整批——每个岗位开读前检查
+    # should_stop，命中即 interrupted 收尾；已保存的岗位照常落库，续跑交再次调用。
+    from jobscope.job_details import normalize_detail, run_batch
+    repo = Repository(tmp_path)
+    for identifier in ['stop1', 'stop2', 'stop3']:
+        listing(repo, identifier)
+    task = repo.create_task('boss', '完整JD补采')
+    calls = []
+
+    def collect(job, data_dir):
+        calls.append(job['id'])
+        return normalize_detail(job, snapshot(job))
+
+    run_batch(repo, task, limit=100, collector=collect, pause=lambda _: None,
+              should_stop=lambda: len(calls) >= 2)
+    result = next(t for t in repo.tasks() if t['id'] == task['id'])
+    assert len(calls) == 2  # 第 3 个岗位开读前就停了
+    assert result['status'] == 'interrupted'
+    assert result['count'] == 2
+    assert '停止' in result['message']
+    assert sum(j.get('description_status') == 'complete' for j in repo.jobs()) == 2
+
+
+def test_batch_without_should_stop_keeps_old_completion(tmp_path):
+    # 页面/定时入口不传 should_stop：行为与旧版一致（跑满整批、completed 收尾）。
+    from jobscope.job_details import normalize_detail, run_batch
+    repo = Repository(tmp_path)
+    for identifier in ['keep1', 'keep2']:
+        listing(repo, identifier)
+    task = repo.create_task('boss', '完整JD补采')
+    run_batch(repo, task, limit=100, collector=lambda job, data_dir: normalize_detail(job, snapshot(job)),
+              pause=lambda _: None)
+    result = next(t for t in repo.tasks() if t['id'] == task['id'])
+    assert result['status'] == 'completed' and result['count'] == 2

@@ -140,3 +140,15 @@ def test_mark_duplicates_carries_track_and_applied_provenance(repo):
     assert outcome['primary']['pipeline_track'] == 'shift'
     assert outcome['primary']['applied_at'] == APPLIED and outcome['primary']['applied_source'] == 'boss'
     assert repo.job(dup['id'])['duplicate_of'] == primary['id']
+
+
+def test_import_applied_should_stop_short_circuits_before_browser(tmp_path):
+    # 2026-12-05 审计遗留 1：入口处响应停止要求——不启动浏览器、不建会话、不留任何读取。
+    from jobscope import boss_import
+    repo = Repository(tmp_path)
+    task = repo.create_task('boss', '投递同步')
+    outcome = boss_import.import_applied(repo, task, data_dir=tmp_path, should_stop=lambda: True)
+    assert outcome['status'] == 'interrupted'
+    assert '未启动浏览器' in outcome['message']
+    # 没有触碰浏览器：connection 探测都未发生（monkeypatch 层面无法验证，这里以
+    # 「无 DrissionPage 环境也正常返回」为证——真入口在浏览器检查之前就返回了）。
