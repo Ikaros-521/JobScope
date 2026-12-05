@@ -11,6 +11,7 @@ import {
   getAsrStatus,
   getBackupStatus,
   getExperienceMediaCache,
+  getSystemSettings,
   getTask,
   getTtsStatus,
   installAsr,
@@ -18,6 +19,7 @@ import {
   listLlmChannels,
   restoreBackup,
   saveAppliedSyncSchedule,
+  saveSystemSettings,
   synthesizeTts,
 } from "./api";
 import type {
@@ -108,8 +110,10 @@ function formatSize(size: number) {
 
 // 数据备份（2026-11-18）：在线快照 → zip 存 .data/backups（保留最近 10 份）；
 // 恢复前自动落「恢复前」安全备份，选错也能退回。浏览器工作目录可再生，不入备份。
+// 每日自动备份（2026-12-05）：应用运行期间当天没备份过就自动落一份，此处开关。
 function BackupPanel() {
   const [status, setStatus] = useState<BackupStatus | null>(null);
+  const [autoDaily, setAutoDaily] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
   const [pendingRestore, setPendingRestore] = useState<{ file: File } | null>(
     null,
@@ -122,10 +126,27 @@ function BackupPanel() {
     } catch {
       /* 面板失败不阻塞其他设置 */
     }
+    try {
+      setAutoDaily((await getSystemSettings()).backup_auto_daily);
+    } catch {
+      /* 设置读取失败不阻塞备份面板 */
+    }
   }
   useEffect(() => {
     void load();
   }, []);
+
+  async function toggleAutoDaily(next: boolean) {
+    const previous = autoDaily;
+    setAutoDaily(next); // 乐观更新，失败回滚
+    try {
+      const settings = await getSystemSettings();
+      await saveSystemSettings({ ...settings, backup_auto_daily: next });
+    } catch (err) {
+      setAutoDaily(previous);
+      toast((err as Error).message, "error");
+    }
+  }
 
   function backupNow() {
     setBusy("create");
@@ -193,6 +214,19 @@ function BackupPanel() {
       <div className="backup-actions">
         <span className="body-small muted">{last}</span>
         <div className="backup-action-buttons">
+          <label
+            className="body-small muted"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            title="应用运行期间每 30 分钟检查一次，当天还没备份过就自动落一份；手动备份同样计入当天"
+          >
+            <input
+              type="checkbox"
+              checked={autoDaily === true}
+              disabled={autoDaily === null || Boolean(busy)}
+              onChange={(event) => void toggleAutoDaily(event.target.checked)}
+            />
+            每日自动备份
+          </label>
           <button
             type="button"
             className="button secondary"

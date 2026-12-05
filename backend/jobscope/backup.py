@@ -17,6 +17,7 @@
 import io
 import re
 import sqlite3
+import threading
 import zipfile
 from contextlib import closing
 from datetime import datetime, timezone
@@ -175,6 +176,9 @@ class BackupStore:
             with closing(sqlite3.connect(f"file:{snapshot}?mode=ro", uri=True, timeout=30)) as source, \
                     closing(sqlite3.connect(self.repo.path, timeout=60)) as dest:
                 source.backup(dest)
+            # 恢复自旧版本备份时活库 schema 可能落后于代码：整套幂等 DDL 再跑一遍
+            # （建表/ALTER 兜底/迁移/索引），不必重启（2026-12-05 审计遗留）。
+            self.repo.ensure_schema()
             counts = {"jobs": 0, "evidence": 0}
             with closing(sqlite3.connect(f"file:{self.repo.path}?mode=ro", uri=True)) as verify:
                 counts["jobs"] = verify.execute("SELECT count(*) FROM jobs").fetchone()[0]
@@ -205,3 +209,63 @@ class BackupStore:
         pre_restore = [item for item in items if item["pre_restore"]]
         for item in pre_restore[PRE_RESTORE_RETENTION:]:
             self.delete(item["id"])
+
+
+class BackupScheduler:
+    """每日自动备份（2026-12-05 审计 P1）：此前备份只能手动点，生产数据零自动兜底。
+
+    进程内日戳去重：当天已备份（手动或自动）就跳过，跨天首轮落一份——重启即补一次
+    当天备份，无害（RETENTION 自动裁剪）。开关是系统设置 backup_auto_daily（默认开）；
+    关闭的当天记下日期，不再每 30 分钟反复读设置。create() 自带 _prune，套件自平衡。
+    """
+
+    def __init__(self, store: "BackupStore", settings_store, interval=1800, first_delay=120):
+        self.store = store
+        self.settings_store = settings_store
+        self.interval = interval
+        self.first_delay = first_delay
+        self.stop_event = threading.Event()
+        self.thread = None
+        self._last_date = ""
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._loop, name="backup-daily", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        thread = self.thread
+        if thread and self.thread is not threading.current_thread():
+            thread.join(timeout=self.first_delay if self.first_delay < 5 else 5)
+
+    def _loop(self):
+        # 启动先等一轮：应用刚起来时让采集/调度先安顿，备份放低峰。
+        if self.stop_event.wait(self.first_delay):
+            return
+        while not self.stop_event.wait(self.interval):
+            try:
+                self.tick()
+            except Exception:
+                # 备份失败不杀线程：活库短暂被写事务占用等场景，下个周期再试。
+                import logging
+                logging.getLogger(__name__).exception("自动备份本轮失败（下个周期重试）")
+
+    def tick(self, today=None):
+        """检查一次：当天未备份且开关开启才落一份。返回备份信息，没跑返回 None。测试注入日期。"""
+        from .repository import business_today
+        today = today or business_today()
+        if self._last_date == today:
+            return None
+        try:
+            enabled = bool(self.settings_store.effective().get("backup_auto_daily", True))
+        except Exception:
+            enabled = True
+        if not enabled:
+            self._last_date = today
+            return None
+        backup = self.store.create()
+        self._last_date = today
+        return backup

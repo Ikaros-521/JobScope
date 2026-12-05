@@ -788,6 +788,10 @@ export type SystemSettings = {
   market_source: "official" | "china";
   agent_fallback_channel: string;
   chat_memory_enabled: boolean;
+  // 上下文自动压缩（2026-12-05）：可折叠历史超阈值后自动后台压缩。
+  chat_auto_compress: boolean;
+  // 每日自动备份（2026-12-05）：应用运行期间当天没备份过就自动落一份。
+  backup_auto_daily: boolean;
   // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
   asr_model: "tiny" | "base" | "small" | "medium";
   experience_keep_media: boolean;

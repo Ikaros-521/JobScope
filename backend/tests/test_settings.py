@@ -144,7 +144,7 @@ def test_system_settings_defaults_persist_and_clamp(client, tmp_path):
     assert defaults == {'chat_display_mode': 'merged', 'show_reasoning': True,
                         'agent_limits': {'max_model_calls': 60, 'max_tool_calls': 50, 'context_characters': 160000, 'max_seconds': 900},
                         'market_source': 'official', 'agent_fallback_channel': '', 'chat_memory_enabled': True,
-                        'chat_auto_compress': True,
+                        'chat_auto_compress': True, 'backup_auto_daily': True,
                         'asr_model': 'small', 'experience_keep_media': False,
                         'tts_engine': 'edge-tts', 'tts_voice': 'zh-CN-XiaoxiaoNeural', 'tts_rate': '+0%'}
     saved = client.put('/api/settings/system', json={'chat_display_mode': 'sequential', 'show_reasoning': False,
@@ -168,3 +168,36 @@ def test_system_settings_market_source_persist_and_validate(client):
     assert client.put('/api/settings/system', json={'chat_display_mode': 'merged', 'show_reasoning': True, 'market_source': 'bogus',
                                                     'agent_limits': dict(max_model_calls=60, max_tool_calls=50, context_characters=160000, max_seconds=900)}).status_code == 422
     assert client.get('/api/settings/system').json()['market_source'] == 'china'
+
+
+def test_versioned_migrations_apply_on_fresh_repository(tmp_path):
+    # 2026-12-05 审计：_apply_migrations 此前无调用点（死代码），版本化迁移从未生效。
+    # 接线后：新库 init 会按 PRAGMA user_version 顺序应用 MIGRATIONS 里未达的版本。
+    from jobscope.repository import MIGRATIONS, Repository
+    MIGRATIONS.append((99, "ALTER TABLE jobs ADD COLUMN audit_migration_marker TEXT NOT NULL DEFAULT ''"))
+    try:
+        repo = Repository(tmp_path)
+        import sqlite3
+        conn = sqlite3.connect(repo.path)
+        try:
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(jobs)').fetchall()}
+            version = conn.execute('PRAGMA user_version').fetchone()[0]
+        finally:
+            conn.close()
+        assert 'audit_migration_marker' in columns and version >= 99
+    finally:
+        MIGRATIONS.pop()
+    # 不带新迁移的新库：版本落在基线，不报错（幂等）。
+    Repository(tmp_path / 'again')
+
+
+def test_market_search_cache_is_bounded():
+    # 2026-12-05 审计：_SEARCH_CACHE 此前无淘汰，常驻进程只增不减。
+    from jobscope import market
+    market._SEARCH_CACHE.clear()
+    for i in range(market.SEARCH_CACHE_MAX + 5):
+        market._cache_put(f'official:词{i}', dict(payload=i), 1000.0 + i)
+    assert len(market._SEARCH_CACHE) == market.SEARCH_CACHE_MAX
+    assert 'official:词0' not in market._SEARCH_CACHE  # 最旧的被 FIFO 淘汰
+    assert market._SEARCH_CACHE[f'official:词{market.SEARCH_CACHE_MAX + 4}'][1]['payload'] == market.SEARCH_CACHE_MAX + 4
+    market._SEARCH_CACHE.clear()

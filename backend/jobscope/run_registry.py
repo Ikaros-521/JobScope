@@ -22,26 +22,54 @@ def sse_frame(event, data):
     return f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
 
 
-def event_stream(handle):
-    """SSE 生成器：从 handle 事件日志第 0 帧重放，断线重连从头重建进度态。"""
+import asyncio
+import json
+import threading
+import time
 
-    def generator():
+# 异步事件流的轮询节奏：每条在看的流 20 次/秒唤醒（持锁只 microseconds），增量
+# 到达浏览器的额外延迟 ≤50ms 不可感；无进展 15s 发 ping（300 次轮询）。
+STREAM_POLL_SECONDS = 0.05
+STREAM_PING_POLLS = 300
+
+
+def sse_frame(event, data):
+    return f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
+
+
+def event_stream(handle):
+    """SSE 事件流（async 生成器，2026-12-05 审计 P2）：旧同步版在 Starlette 里经
+    iterate_in_threadpool 跑——每条在看的流占死一个请求线程池名额（默认 40），
+    多页签直播与同步端点并发时互相饿死。异步版轮询事件日志，零线程占用；
+    断线重连仍从第 0 帧重放重建进度态，无进展 15s 发 ping，done 后补 end 帧。
+    契约不变：event_stream(handle) 返回生成器工厂，路由拿到后再调用一次。"""
+
+    async def generator():
         index = 0
+        polls = 0
         while True:
             with handle.condition:
-                if index >= len(handle.events) and not handle.done:
-                    handle.condition.wait(timeout=15)
-                frames = handle.events[index:]
-                index = len(handle.events)
+                if index < len(handle.events):
+                    frames = handle.events[index:]
+                    index = len(handle.events)
+                    polls = 0
+                else:
+                    frames = []
                 done = handle.done
-            if not frames and not done:
-                yield ': ping\n\n'
+            if frames:
+                for kind, payload in frames:
+                    yield sse_frame(kind, payload)
+                if done:
+                    break
                 continue
-            for kind, payload in frames:
-                yield sse_frame(kind, payload)
             if done:
-                yield sse_frame('end', dict(ok=True))
-                return
+                break
+            polls += 1
+            if polls >= STREAM_PING_POLLS:
+                polls = 0
+                yield ': ping\n\n'
+            await asyncio.sleep(STREAM_POLL_SECONDS)
+        yield sse_frame('end', dict(ok=True))
     return generator
 
 

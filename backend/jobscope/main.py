@@ -134,6 +134,13 @@ def create_app(data_dir=None):
     extensions = ExtensionStore(repo)
     # 数据备份（2026-11-18）：`.data/` 是生产数据，备份/恢复能力是一等公民而非运维纪律。
     backups = BackupStore(repo, data_dir)
+    # 每日自动备份（2026-12-05 审计 P1）：随应用启停；测试总闸沿用 JOBSCOPE_DISABLE_AUTO_SYNC
+    # （不起任何定时线程），另给 JOBSCOPE_DISABLE_BACKUP_SCHEDULER 一个独立逃生口。
+    backup_scheduler = None
+    if os.environ.get('JOBSCOPE_DISABLE_AUTO_SYNC') != '1' and os.environ.get('JOBSCOPE_DISABLE_BACKUP_SCHEDULER') != '1':
+        from .backup import BackupScheduler
+        backup_scheduler = BackupScheduler(backups, system_settings)
+        app.state.backup_scheduler = backup_scheduler  # exposed for tests: join worker thread
 
     @app.get('/api/agent/extensions')
     def agent_extensions():
@@ -1033,8 +1040,10 @@ def create_app(data_dir=None):
 
     @app.post('/api/companies/merge/proposals/{proposal_id}/accept')
     def accept_merge_proposal(data: MergeAcceptInput, proposal_id: str = PathParam(min_length=3, max_length=40)):
+        # 只读校验在前、标记在后（2026-12-05 审计）：旧顺序先落 accepted 再合并——
+        # 两段事务之间合并失败时建议已被消耗，用户必须重建建议才能重试。
         try:
-            proposal = repo.resolve_merge_proposal(proposal_id, 'accepted')
+            proposal = repo.merge_proposal(proposal_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         a, b = _resolve_pair(proposal['company_a'], proposal['company_b'])
@@ -1046,6 +1055,10 @@ def create_app(data_dir=None):
         primary, secondary = (a, b) if keep == 'a' else (b, a)
         try:
             entity = repo.merge_companies(primary['id'], secondary['id'])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        try:
+            proposal = repo.resolve_merge_proposal(proposal_id, 'accepted')
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         _recompute(entity['name'])
@@ -2810,6 +2823,10 @@ def create_app(data_dir=None):
         # 台账挂点随应用解绑：只摘自己挂的那个（同进程里后建的应用可能已换上它的台账）。
         if model_transport.usage_sink is usage_ledger:
             model_transport.usage_sink = None
+
+    if backup_scheduler is not None:
+        app.on_event('startup')(backup_scheduler.start)
+        app.on_event('shutdown')(backup_scheduler.stop)
 
     return app
 

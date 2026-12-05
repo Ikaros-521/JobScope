@@ -66,6 +66,12 @@ class Repository:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "jobscope.sqlite3"
+        self.ensure_schema()
+
+    def ensure_schema(self):
+        """建库 + 迁移 + 中断清扫整套幂等 DDL。__init__ 首次调用；备份恢复（backup.restore）
+        覆盖活库后再调一次——「恢复自旧版本备份」的库会被拉回当前代码的 schema，
+        不必重启（2026-12-05 审计遗留）。幂等：重复执行是全套 IF NOT EXISTS / table_info 兜底。"""
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("""
@@ -165,6 +171,7 @@ class Repository:
                 CREATE INDEX IF NOT EXISTS idx_resume_versions_job ON resume_versions(job_id, pinned);
             """)
             self._backfill_salary_numbers(conn)
+            self._apply_migrations(conn)
             # A previous process can no longer complete its in-flight synchronous tasks.
             for row in conn.execute("SELECT id,payload FROM tasks").fetchall():
                 task = json.loads(row["payload"])
@@ -1779,7 +1786,9 @@ class Repository:
                     raise ValueError('会话范围不匹配，请为当前范围新建对话')
                 return conversation_id, json.loads(row['messages'])
             conversation_id = 'C-' + uuid.uuid4().hex
-            conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            # 显式列名（INSERT 一律不依赖物理列序）：conversations 的后 7 列来自 ALTER 追加，
+            # 位置式 INSERT 在未来任何 ALTER 后会静默错位（历史踩过：source 进 created_at）。
+            conn.execute('INSERT INTO conversations (id, scope, messages, title, created_at, updated_at, mode, model, llm_channel, permission_mode) VALUES (?,?,?,?,?,?,?,?,?,?)',
                          (conversation_id, encoded, '[]', '', now(), now(), 'research', '', '', 'autonomous'))
         return conversation_id, []
 
@@ -1787,6 +1796,7 @@ class Repository:
         conversation_id = 'C-' + uuid.uuid4().hex
         encoded = json.dumps(scope, sort_keys=True, ensure_ascii=False)
         with self.connection() as conn:
+            # 显式列名（INSERT 一律不依赖物理列序）；reasoning_level 由推理档位功能追加（2026-12-05）。
             conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode,reasoning_level) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                          (conversation_id, encoded, '[]', '', now(), now(), mode, model, llm_channel, permission_mode, reasoning_level))
         return conversation_id
@@ -2400,6 +2410,17 @@ class Repository:
                 ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC, id LIMIT ?''',
                 (limit,)).fetchall()
         return [dict(row) for row in rows]
+
+    def merge_proposal(self, proposal_id):
+        """只读一条合并建议（不改状态）：accept 端点先读校验、合并成功才落 accepted，
+        避免「先标 accepted 再合并」两段事务在合并失败时把建议白白消耗。"""
+        with self.connection() as conn:
+            row = conn.execute('SELECT * FROM company_merge_proposals WHERE id=?', (proposal_id,)).fetchone()
+        if row is None:
+            raise ValueError('合并建议不存在')
+        if row['status'] != 'pending':
+            raise ValueError('这条合并建议已经处理过了')
+        return dict(row)
 
     def resolve_merge_proposal(self, proposal_id, status):
         """pending → accepted/dismissed 的单向流转；返回该 proposal（含双方规范化名），供调用方执行合并。"""
