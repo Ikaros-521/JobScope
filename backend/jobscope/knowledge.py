@@ -481,7 +481,10 @@ class KnowledgeImportManager:
 
     def _cleanup_staging(self):
         """进程启动时清理孤儿暂存目录：任务不存在或已非活动态即删（Repository 启动已把
-        中断的 running 任务标失败，所以这里只需按当前任务状态判断）。"""
+        中断的 running 任务标失败，所以这里只需按当前任务状态判断）。同目录的另一个
+        存活实例在跑时不动——暂存目录归它管（2026-12-05 审计 P2，与任务清扫同款守卫）。"""
+        if getattr(self.repo, 'other_live_instance', False):
+            return
         root = Path(self.repo.data_dir) / self._STAGING
         if not root.is_dir():
             return

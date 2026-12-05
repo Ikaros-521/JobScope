@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -210,3 +211,94 @@ def test_answer_question_streaming_keeps_final_validation(monkeypatch):
     assert seen2 and ''.join(seen2) == '有效回答 [E-1]。'
     assert result2['answer'].startswith('> ⚠️') and 'E-9' in result2['answer'] and '有效回答 [E-1]。' in result2['answer']
     assert [c['id'] for c in result2['citations']] == ['E-1']
+
+
+def test_startup_sweep_skips_when_another_instance_is_live(tmp_path):
+    # 2026-12-05 审计 P2：启动清扫曾不区分实例——同目录起第二个实例会把第一个实例
+    # 正在跑的任务误标为失败。锁文件判定：另一存活实例在跑则跳过清扫；死 pid 正常接管。
+    import subprocess
+    import sys as _sys
+    from jobscope.repository import Repository, _pid_alive
+    repo = Repository(tmp_path)
+    repo.save_job(dict(title='清扫回归', company='甲公司', description='x', external_id='sweep'), 'user_import')
+    repo.create_task('boss', '运行中任务')
+    task = repo.tasks()[0]
+    repo.update_task({**task, 'status': 'running'})
+    lock = tmp_path / '.instance-lock'
+    assert lock.exists() and lock.read_text().strip() == str(os.getpid())  # 首个实例写了自己的 pid
+    # 另一个存活实例：锁里写一个真实存活 pid（本进程自己另起的 python 不行——
+    # 直接用当前进程 pid 即「别的实例恰好是本进程」语义不成立，改为临时子进程）。
+    child = subprocess.Popen([_sys.executable, '-c', 'import time; time.sleep(30)'])
+    assert _pid_alive(child.pid)
+    lock.write_text(str(child.pid), encoding='ascii')
+    second = Repository(tmp_path)
+    assert second.other_live_instance is True
+    statuses = {t['id']: t['status'] for t in second.tasks()}
+    assert statuses[task['id']] == 'running'  # 第二实例不清扫
+    child.kill()
+    child.wait()
+    assert not _pid_alive(child.pid)
+    third = Repository(tmp_path)
+    assert third.other_live_instance is False
+    statuses = {t['id']: t['status'] for t in third.tasks()}
+    assert statuses[task['id']] == 'failed'  # 死 pid 正常接管清扫
+
+
+def test_old_noise_tasks_pruned_on_startup_with_ninety_day_window(tmp_path):
+    # 2026-12-05 数据裁剪（口径经用户确认）：completed/backoff/skipped/partial 超 90 天删；
+    # failed/needs_login 等可行动状态全量保留；created_at 解析失败保守保留；
+    # research_runs 快照只留最近 100 条；开关关闭后只增不减。
+    from datetime import datetime, timedelta, timezone
+    from jobscope.repository import Repository, now
+    repo = Repository(tmp_path)
+
+    def stamp(days):
+        return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+    def task(task_id, status, days):
+        repo.update_task(dict(id=task_id, source='boss', query='裁剪回归', status=status,
+                              message='', created_at=stamp(days), count=0))
+
+    task('T-noise-old', 'completed', 100)
+    task('T-noise-new', 'backoff', 10)
+    task('T-failed-old', 'failed', 100)
+    task('T-login-old', 'needs_login', 100)
+    repo.update_task(dict(id='T-broken', source='boss', query='裁剪回归', status='skipped',
+                          message='', created_at='not-a-date', count=0))  # created_at 损坏：保守保留
+    task('T-running', 'running', 100)
+    import sqlite3
+    conn = sqlite3.connect(repo.path)
+    try:
+        conn.execute('CREATE TABLE IF NOT EXISTS research_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL)')
+        for i in range(105):
+            conn.execute('INSERT INTO research_runs VALUES (?,?,?)', (f'R-{i:03d}', '{}', stamp(200 - i)))
+        conn.commit()
+    finally:
+        conn.close()
+
+    pruned = Repository(tmp_path)
+    ids = {t['id']: t['status'] for t in pruned.tasks()}
+    assert 'T-noise-old' not in ids                      # 终态噪声超 90 天：删
+    assert ids.get('T-noise-new') == 'backoff'           # 窗口内：留
+    assert ids.get('T-failed-old') == 'failed'           # 可诊断：全量保留
+    assert ids.get('T-login-old') == 'needs_login'       # 可行动：全量保留
+    assert ids.get('T-broken') == 'skipped'              # 解析失败：保守保留
+    assert ids.get('T-running') == 'failed'              # 启动清扫照常
+    conn = sqlite3.connect(pruned.path)
+    try:
+        runs = conn.execute('SELECT id FROM research_runs ORDER BY created_at DESC').fetchall()
+    finally:
+        conn.close()
+    assert len(runs) == 100 and runs[0][0] == 'R-104'    # 只留最近 100 条且最新在
+
+    # 开关关闭：什么都不删
+    from jobscope.settings import SystemSettingsInput, SystemSettingsStore
+    store = SystemSettingsStore(pruned)
+    task('T-noise-old2', 'completed', 100)
+    store.save(SystemSettingsInput(chat_display_mode='merged', show_reasoning=True,
+                                   agent_limits=dict(max_model_calls=60, max_tool_calls=50,
+                                                     context_characters=160000, max_seconds=900),
+                                   auto_prune_enabled=False))
+    again = Repository(tmp_path)
+    ids = {t['id']: t['status'] for t in again.tasks()}
+    assert ids.get('T-noise-old2') == 'completed'        # 关闭后只增不减

@@ -9,6 +9,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import secretbox
 from .model_transport import OutputLimitError
 from .repository import now
 
@@ -72,6 +73,10 @@ class SystemSettingsInput(BaseModel):
     # 每日自动备份（2026-12-05）：应用运行期间每 30 分钟检查一次，当天没备份过就落一份
     # （手动备份也算数）；RETENTION/PRE_RESTORE_RETENTION 自动裁剪。关闭退回纯手动。
     backup_auto_daily: bool = True
+    # 数据裁剪（2026-12-05，口径经用户确认）：启动时删除超过 90 天的终态任务记录
+    # （completed/backoff/skipped/partial），失败与待处理状态全保留；research_runs
+    # 快照留最近 100 条。关闭后只增不减。
+    auto_prune_enabled: bool = True
     # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
     asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
@@ -186,11 +191,18 @@ class ModelSettings:
         with self.repo.connection() as conn:
             for row in conn.execute('SELECT target,payload FROM model_settings'):
                 saved = json.loads(row[1])
+                # 密钥静态加密（2026-12-05 审计）：加载边界解密（历史明文原样放行，惰性迁移）。
+                if saved.get('key'):
+                    saved['key'] = secretbox.reveal(saved['key'])
                 result[row[0]].update(**dict(channel='custom', protocol='openai') | saved, source='saved')
             bindings = {row['purpose']: json.loads(row['payload'])
                         for row in conn.execute('SELECT purpose,payload FROM model_bindings')}
-            channels = {row['id']: json.loads(row['payload'])
-                        for row in conn.execute('SELECT id,payload FROM llm_channels')}
+            channels = {}
+            for row in conn.execute('SELECT id,payload FROM llm_channels'):
+                payload = json.loads(row[1])
+                if payload.get('key'):
+                    payload['key'] = secretbox.reveal(payload['key'])
+                channels[row[0]] = payload
 
         def resolve(purpose):
             binding = bindings.get(purpose)
@@ -282,7 +294,8 @@ class ModelSettings:
             current = self.effective()
             updates = {target: self.prepare(target, value, current) for target, value in [('llm', data.llm), ('embedding', data.embedding)] if value is not None}
             for target, value in updates.items():
-                conn.execute('INSERT OR REPLACE INTO model_settings VALUES (?,?)', (target, json.dumps(value, ensure_ascii=False)))
+                payload = {**value, 'key': secretbox.protect(value.get('key', ''))}
+                conn.execute('INSERT OR REPLACE INTO model_settings VALUES (?,?)', (target, json.dumps(payload, ensure_ascii=False)))
         return self.public(self.effective())
 
     def connection_config(self, target, value, channel_id=None, *, require_model=True):
@@ -487,6 +500,11 @@ class LlmChannelStore:
         with self.repo.connection() as conn:
             rows = conn.execute('SELECT payload FROM llm_channels').fetchall()
         channels = [json.loads(row[0]) for row in rows]
+        for item in channels:
+            # 密钥静态加密（2026-12-05 审计）：加载边界解密，业务层与 UI 逻辑不变
+            # （public() 本就不回 key）。
+            if item.get('key'):
+                item['key'] = secretbox.reveal(item['key'])
         channels.sort(key=lambda item: (item.get('created_at', ''), item.get('id', '')))
         return channels
 
@@ -499,7 +517,10 @@ class LlmChannelStore:
             row = conn.execute('SELECT payload FROM llm_channels WHERE id=?', (channel_id,)).fetchone()
         if row is None:
             raise ValueError('渠道不存在或已删除')
-        return json.loads(row[0])
+        payload = json.loads(row[0])
+        if payload.get('key'):
+            payload['key'] = secretbox.reveal(payload['key'])
+        return payload
 
     def save(self, data):
         from .chat import validate_model_url
@@ -538,9 +559,9 @@ class LlmChannelStore:
         if data.clear_key:
             payload['key'] = ''
         elif data.key.strip():
-            payload['key'] = data.key.strip()
+            payload['key'] = secretbox.protect(data.key.strip())
         else:
-            payload['key'] = old.get('key', '')
+            payload['key'] = secretbox.protect(old.get('key', ''))
         from .reasoning import default_level, validate_mapping
         # 推理档位：请求里带了该字段就按请求走（None=清掉），没带（老客户端）保留原值。
         reasoning = validate_mapping(data.reasoning if 'reasoning' in data.model_fields_set else old.get('reasoning'))
@@ -550,6 +571,9 @@ class LlmChannelStore:
                        quota=quota or None)
         with self.repo.connection() as conn:
             conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)', (channel_id, json.dumps(payload, ensure_ascii=False)))
+        # 返回给调用方（端点→前端）前还原为入参形态：明文 key 从不回传前端，端点侧
+        # 会转 public；这里 protect 后再 reveal 保证幂等语义对调用方透明。
+        payload['key'] = secretbox.reveal(payload['key'])
         return payload
 
     def delete(self, channel_id):
@@ -563,8 +587,10 @@ class LlmChannelStore:
         payload = self.get(channel_id)
         payload['last_test'] = dict(target=record['target'], model=str(record.get('model', ''))[:300],
                                     ok=bool(record['ok']), duration_ms=int(record['duration_ms']), at=record['at'])
+        key = payload.get('key')
         with self.repo.connection() as conn:
-            conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)', (channel_id, json.dumps(payload, ensure_ascii=False)))
+            conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)',
+                         (channel_id, json.dumps({**payload, 'key': secretbox.protect(key)}, ensure_ascii=False)))
         return payload['last_test']
 
     def activate(self, channel_id, bindings):
@@ -605,7 +631,7 @@ class SystemSettingsStore:
     def effective(self):
         result = dict(chat_display_mode='merged', show_reasoning=True, agent_limits=dict(AGENT_LIMIT_DEFAULTS),
                       market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
-                      chat_auto_compress=True, backup_auto_daily=True,
+                      chat_auto_compress=True, backup_auto_daily=True, auto_prune_enabled=True,
                       asr_model='small', experience_keep_media=False,
                       tts_engine='edge-tts', tts_voice='zh-CN-XiaoxiaoNeural', tts_rate='+0%')
         with self.repo.connection() as conn:
@@ -642,6 +668,8 @@ class SystemSettingsStore:
                          ('chat_auto_compress', json.dumps(bool(data.chat_auto_compress))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('backup_auto_daily', json.dumps(bool(data.backup_auto_daily))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('auto_prune_enabled', json.dumps(bool(data.auto_prune_enabled))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('asr_model', json.dumps(data.asr_model)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',

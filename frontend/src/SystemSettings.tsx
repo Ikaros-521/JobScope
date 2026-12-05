@@ -114,6 +114,7 @@ function formatSize(size: number) {
 function BackupPanel() {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [autoDaily, setAutoDaily] = useState<boolean | null>(null);
+  const [autoPrune, setAutoPrune] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
   const [pendingRestore, setPendingRestore] = useState<{ file: File } | null>(
     null,
@@ -127,7 +128,9 @@ function BackupPanel() {
       /* 面板失败不阻塞其他设置 */
     }
     try {
-      setAutoDaily((await getSystemSettings()).backup_auto_daily);
+      const settings = await getSystemSettings();
+      setAutoDaily(settings.backup_auto_daily);
+      setAutoPrune(settings.auto_prune_enabled);
     } catch {
       /* 设置读取失败不阻塞备份面板 */
     }
@@ -136,16 +139,26 @@ function BackupPanel() {
     void load();
   }, []);
 
-  async function toggleAutoDaily(next: boolean) {
-    const previous = autoDaily;
-    setAutoDaily(next); // 乐观更新，失败回滚
+  async function toggleSetting(patch: Partial<SystemSettingsPayload>, rollback: () => void) {
     try {
       const settings = await getSystemSettings();
-      await saveSystemSettings({ ...settings, backup_auto_daily: next });
+      await saveSystemSettings({ ...settings, ...patch });
     } catch (err) {
-      setAutoDaily(previous);
+      rollback();
       toast((err as Error).message, "error");
     }
+  }
+
+  function toggleAutoDaily(next: boolean) {
+    const previous = autoDaily;
+    setAutoDaily(next); // 乐观更新，失败回滚
+    void toggleSetting({ backup_auto_daily: next }, () => setAutoDaily(previous));
+  }
+
+  function toggleAutoPrune(next: boolean) {
+    const previous = autoPrune;
+    setAutoPrune(next);
+    void toggleSetting({ auto_prune_enabled: next }, () => setAutoPrune(previous));
   }
 
   function backupNow() {
@@ -226,6 +239,19 @@ function BackupPanel() {
               onChange={(event) => void toggleAutoDaily(event.target.checked)}
             />
             每日自动备份
+          </label>
+          <label
+            className="body-small muted"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            title="启动时删除超过 90 天的终态任务记录（已完成/被限流/跳过等噪声）；失败、待登录、待验证的任务全量保留；Agent 运行快照只留最近 100 条"
+          >
+            <input
+              type="checkbox"
+              checked={autoPrune === true}
+              disabled={autoPrune === null || Boolean(busy)}
+              onChange={(event) => void toggleAutoPrune(event.target.checked)}
+            />
+            清理 90 天前的任务记录
           </label>
           <button
             type="button"

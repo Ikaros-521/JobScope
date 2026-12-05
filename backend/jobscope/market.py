@@ -17,6 +17,17 @@ from .extensions import parse_skill_markdown, skill_entry
 MARKET_TTL = 900  # 在线目录缓存 15 分钟，与 orbit-tools 的做法一致。
 SEARCH_TTL = 300
 SEARCH_CACHE_MAX = 64  # 检索缓存条数上限（2026-12-05 审计：此前无淘汰，常驻进程只增不减）
+_VERSION_TOKEN = re.compile(r'^[0-9A-Za-z._+-]{1,64}$')
+
+
+def _versioned_spec(name, info):
+    """检索条目的安装规格：钉响应自带版本（装的就是检索那一刻看到的版本）。
+    版本令牌过白名单再进 argv——注册表响应字段不可信，脏值退回裸包名（宁可
+    不钉也不让可控字符串进命令）。"""
+    version = str((info or {}).get('version') or '').strip()
+    if _VERSION_TOKEN.match(version):
+        return f'{name}@{version}'
+    return name
 ONLINE_SKILL_LIMIT = 24
 ONLINE_NPM_LIMIT = 20
 SEARCH_RESULT_LIMIT = 12
@@ -24,21 +35,26 @@ SEARCH_SKILL_LIMIT = 8
 FEATURED_REPOS = ('anthropics/skills', 'addyosmani/skills', 'mattpocock/skills', 'vercel-labs/skills')
 _SEARCH_CACHE: dict[str, tuple[float, dict]] = {}
 
+# 版本策略（2026-12-05 审计 P1 供应链收口）：npx/uvx 安装的 MCP 服务是会被执行的真实
+# 代码，`-y 包名` 意味着「上游每次发版都自动跑进用户机器」。策略：策展条目钉精确版本
+# （下方 args 里的 name@version，钉于 2026-12-05；升级 = 重跑 npm view / 查 PyPI 更新
+# 这里并回归测试），检索生成的条目钉响应自带的 version（装的就是检索那一刻看到的版本）。
+# 版本令牌过白名单校验再进命令，注册表响应里的脏字段不会落进 argv。
 CURATED_MCP = [
     dict(id='cur-fetch', name='Fetch 网页抓取', icon='🌐', category='网页', official=True, transport='stdio',
-         command='uvx', args=['mcp-server-fetch'], desc='抓取公开网页并转为 Markdown 供 Agent 阅读，适合查岗位说明与公司公告。启用并设为自动授权后，Agent 会在需要时主动读取网页核实外部信息。', repo='https://github.com/modelcontextprotocol/servers'),
+         command='uvx', args=['mcp-server-fetch@2026.12.5'], desc='抓取公开网页并转为 Markdown 供 Agent 阅读，适合查岗位说明与公司公告。启用并设为自动授权后，Agent 会在需要时主动读取网页核实外部信息。', repo='https://github.com/modelcontextprotocol/servers'),
     dict(id='cur-time', name='Time 时间时区', icon='🕐', category='工具', official=True, transport='stdio',
-         command='uvx', args=['mcp-server-time'], desc='查询当前时间与时区换算，安排面试和截止日期时使用。', repo='https://github.com/modelcontextprotocol/servers'),
+         command='uvx', args=['mcp-server-time@2026.12.5'], desc='查询当前时间与时区换算，安排面试和截止日期时使用。', repo='https://github.com/modelcontextprotocol/servers'),
     dict(id='cur-memory', name='Memory 知识记忆', icon='🧠', category='工具', official=True, transport='stdio',
-         command='npx', args=['-y', '@modelcontextprotocol/server-memory'], desc='以知识图谱保存长期记忆，跨对话记住求职进展。', repo='https://github.com/modelcontextprotocol/servers'),
+         command='npx', args=['-y', '@modelcontextprotocol/server-memory@2.2.3'], desc='以知识图谱保存长期记忆，跨对话记住求职进展。', repo='https://github.com/modelcontextprotocol/servers'),
     dict(id='cur-seq', name='Sequential Thinking 分步推理', icon='🧩', category='工具', official=True, transport='stdio',
-         command='npx', args=['-y', '@modelcontextprotocol/server-sequential-thinking'], desc='引导模型按步骤推理复杂问题，适合准备案例面试。', repo='https://github.com/modelcontextprotocol/servers'),
+         command='npx', args=['-y', '@modelcontextprotocol/server-sequential-thinking@2.2.1'], desc='引导模型按步骤推理复杂问题，适合准备案例面试。', repo='https://github.com/modelcontextprotocol/servers'),
     dict(id='cur-fs', name='Filesystem 文件访问', icon='📁', category='工具', official=True, transport='stdio',
-         command='npx', args=['-y', '@modelcontextprotocol/server-filesystem', '在此填入允许访问的目录'], desc='读写指定目录内文件。安装后必须把最后一个参数改成你信任的目录，范围越窄越安全。', repo='https://github.com/modelcontextprotocol/servers', needs_config=True),
+         command='npx', args=['-y', '@modelcontextprotocol/server-filesystem@2.4.2', '在此填入允许访问的目录'], desc='读写指定目录内文件。安装后必须把最后一个参数改成你信任的目录，范围越窄越安全。', repo='https://github.com/modelcontextprotocol/servers', needs_config=True),
     dict(id='cur-brave', name='Brave Search 网页搜索', icon='🔎', category='检索', official=True, transport='stdio',
-         command='npx', args=['-y', '@modelcontextprotocol/server-brave-search'], desc='联网搜索公开信息，需在环境变量中填入 BRAVE_API_KEY。启用并设为自动授权后，Agent 会在项目资料不足时主动联网核实公司与行业信息。', repo='https://github.com/modelcontextprotocol/servers', needs_key='BRAVE_API_KEY'),
+         command='npx', args=['-y', '@modelcontextprotocol/server-brave-search@0.6.2'], desc='联网搜索公开信息，需在环境变量中填入 BRAVE_API_KEY。启用并设为自动授权后，Agent 会在项目资料不足时主动联网核实公司与行业信息。', repo='https://github.com/modelcontextprotocol/servers', needs_key='BRAVE_API_KEY'),
     dict(id='cur-tavily', name='Tavily Search 深度搜索', icon='📡', category='检索', official=False, transport='stdio',
-         command='npx', args=['-y', 'tavily-mcp'], desc='面向研究与摘要的搜索服务，需在环境变量中填入 TAVILY_API_KEY。启用并设为自动授权后，Agent 会在项目资料不足时主动联网检索并汇总来源。', repo='https://github.com/tavily-ai/tavily-mcp', needs_key='TAVILY_API_KEY'),
+         command='npx', args=['-y', 'tavily-mcp@0.2.22'], desc='面向研究与摘要的搜索服务，需在环境变量中填入 TAVILY_API_KEY。启用并设为自动授权后，Agent 会在项目资料不足时主动联网检索并汇总来源。', repo='https://github.com/tavily-ai/tavily-mcp', needs_key='TAVILY_API_KEY'),
     dict(id='cur-context7', name='Context7 文档检索', icon='📚', category='检索', official=False, transport='http',
          url='https://mcp.context7.com/mcp', desc='查询各类框架与库的最新官方文档，无需密钥。', repo='https://github.com/upstash/context7'),
     dict(id='cur-deepwiki', name='DeepWiki 仓库问答', icon='📖', category='检索', official=False, transport='http',
@@ -46,9 +62,10 @@ CURATED_MCP = [
     dict(id='cur-amap', name='高德地图', icon='🗺️', category='工具', official=True, transport='http',
          url='https://mcp.amap.com/mcp?key=在此填入你的Key', desc='查询通勤路线与周边配套。安装后把地址中的 Key 替换为高德开放平台申请的密钥。', repo='https://lbs.amap.com/api/mcp-server/summary', needs_config=True),
     dict(id='cur-12306', name='12306 车票查询', icon='🚄', category='工具', official=False, transport='stdio',
-         command='npx', args=['-y', '12306-mcp'], desc='查询火车票余票与时刻，跨城面试安排行程时使用。', repo='https://github.com/Joooook/12306-mcp'),
+         command='npx', args=['-y', '12306-mcp@0.3.10'], desc='查询火车票余票与时刻，跨城面试安排行程时使用。', repo='https://github.com/Joooook/12306-mcp'),
+    # 官方 Everything 演示服务只发布在 npm（PyPI 无此包，uvx 拉不到——旧条目装上即失败）。
     dict(id='cur-everything', name='Everything 演示服务', icon='🧪', category='演示', official=True, transport='stdio',
-         command='uvx', args=['mcp-server-everything'], desc='官方演示服务，用于验证本机 MCP 链路是否可用，不含真实业务数据。', repo='https://github.com/modelcontextprotocol/servers'),
+         command='npx', args=['-y', '@modelcontextprotocol/server-everything@2.4.1'], desc='官方演示服务，用于验证本机 MCP 链路是否可用，不含真实业务数据。', repo='https://github.com/modelcontextprotocol/servers'),
 ]
 
 CURATED_SKILLS = [
@@ -272,7 +289,7 @@ def refresh_online(source: str = 'official'):
                     continue
                 online_mcp.append(dict(id='npm:' + name, name=name[:80], icon='⬢', category='在线',
                                        desc=(info.get('description') or 'npm 上的 MCP 服务（描述缺失）')[:200],
-                                       transport='stdio', command='npx', args=['-y', name],
+                                       transport='stdio', command='npx', args=['-y', _versioned_spec(name, info)],
                                        repo=(info.get('links') or {}).get('repository', '')))
         except Exception:
             logger.warning('市场目录刷新：npm MCP 检索失败，本轮目录没有 npm 条目')
@@ -336,7 +353,7 @@ def search_online(term: str, source: str = 'official'):
                 break
             results.append(dict(id='npm:' + name, name=name[:80], icon='⬢', category='在线',
                                 desc=desc[:200] or 'npm 上的 MCP 服务（描述缺失）',
-                                transport='stdio', command='npx', args=['-y', name],
+                                transport='stdio', command='npx', args=['-y', _versioned_spec(name, info)],
                                 repo=(info.get('links') or {}).get('repository', '')))
         try:
             skills = _search_skills(client, term, source)

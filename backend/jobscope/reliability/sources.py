@@ -261,7 +261,12 @@ class SignalSourceStore:
     def stored(self, source_id):
         with self.repo.connection() as conn:
             row = conn.execute('SELECT payload FROM signal_sources WHERE id=?', (source_id,)).fetchone()
-        return json.loads(row['payload']) if row else {}
+        payload = json.loads(row['payload']) if row else {}
+        if payload.get('key'):
+            # 密钥静态加密（2026-12-05 审计）：加载边界解密，历史明文原样放行（惰性迁移）。
+            from .. import secretbox
+            payload['key'] = secretbox.reveal(payload['key'])
+        return payload
 
     def effective(self):
         """Internal only: includes keys. Unimplemented sources are never default-enabled."""
@@ -366,6 +371,8 @@ class SignalSourceStore:
         if contains_key(visible, payload['key']):
             raise ValueError('密钥只能填写在密钥字段，不能出现在公开配置中')
         payload.update(mode=data.mode, tier=spec['tier'], updated_at=now())
+        from .. import secretbox
+        payload = {**payload, 'key': secretbox.protect(payload.get('key', ''))}
         with self.repo.connection() as conn:
             conn.execute('INSERT OR REPLACE INTO signal_sources VALUES (?,?)', (source_id, json.dumps(payload, ensure_ascii=False)))
         return self.public()[source_id]
