@@ -192,24 +192,32 @@ def test_complete_retries_5xx_empty_reply_with_lifted_budget(monkeypatch):
     assert [body['max_tokens'] for body in calls] == [1200, 8192]
 
 
-def test_complete_plain_5xx_fails_fast_without_retry(monkeypatch):
+def test_complete_plain_5xx_retries_bounded_then_fails(monkeypatch):
+    # 2026-12-05 修复 E（9563db0）改约：普通 5xx 属瞬时错误，complete() 退避重试
+    # TRANSIENT_RETRY_MAX 次耗尽后才失败。本用例钉住三条契约：重试有界、
+    # 仍以 HTTPStatusError 收场、不带 'empty reply' 特征不走预算提升路径。
     import jobscope.model_transport as mt
     mt.learned_caps.clear()
     calls = []
+    sleeps = []
     original = httpx.Client.post
 
     def post(self, url, **kwargs):
         from fastapi.testclient import TestClient
         if isinstance(self, TestClient):
             return original(self, url, **kwargs)
-        calls.append(1)
+        calls.append(kwargs.get('json', {}).get('max_tokens'))
         return httpx.Response(502, json={'error': {'message': 'bad gateway'}}, request=httpx.Request('POST', url))
 
     monkeypatch.setattr(httpx.Client, 'post', post)
+    monkeypatch.setattr(mt.time, 'sleep', lambda seconds: sleeps.append(seconds))
     config = dict(mode='remote', protocol='openai', url='http://127.0.0.1:9/v1/chat/completions', model='fixture', key='')
     with pytest.raises(httpx.HTTPStatusError):
         mt.complete(config, 'sys', 'user', max_tokens=1200, timeout=5)
-    assert len(calls) == 1
+    assert len(calls) == 1 + mt.TRANSIENT_RETRY_MAX
+    assert calls == [1200] * (1 + mt.TRANSIENT_RETRY_MAX)  # max_tokens 全程未变：没有走预算提升
+    assert len(sleeps) == mt.TRANSIENT_RETRY_MAX
+    assert all(0 < seconds <= mt.TRANSIENT_RETRY_CAP for seconds in sleeps)
 
 
 def test_channel_test_auto_adjusts_output_cap(client, monkeypatch):
