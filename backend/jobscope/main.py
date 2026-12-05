@@ -126,6 +126,13 @@ def create_app(data_dir=None):
     extensions = ExtensionStore(repo)
     # 数据备份（2026-11-18）：`.data/` 是生产数据，备份/恢复能力是一等公民而非运维纪律。
     backups = BackupStore(repo, data_dir)
+    # 每日自动备份（2026-12-05 审计 P1）：随应用启停；测试总闸沿用 JOBSCOPE_DISABLE_AUTO_SYNC
+    # （不起任何定时线程），另给 JOBSCOPE_DISABLE_BACKUP_SCHEDULER 一个独立逃生口。
+    backup_scheduler = None
+    if os.environ.get('JOBSCOPE_DISABLE_AUTO_SYNC') != '1' and os.environ.get('JOBSCOPE_DISABLE_BACKUP_SCHEDULER') != '1':
+        from .backup import BackupScheduler
+        backup_scheduler = BackupScheduler(backups, system_settings)
+        app.state.backup_scheduler = backup_scheduler  # exposed for tests: join worker thread
 
     @app.get('/api/agent/extensions')
     def agent_extensions():
@@ -2773,6 +2780,10 @@ def create_app(data_dir=None):
         # 常驻 MCP 会话（stdio 子进程/浏览器）随应用退出优雅回收。
         from .extensions import SESSION_POOL
         SESSION_POOL.shutdown_all()
+
+    if backup_scheduler is not None:
+        app.on_event('startup')(backup_scheduler.start)
+        app.on_event('shutdown')(backup_scheduler.stop)
 
     return app
 

@@ -208,3 +208,41 @@ def test_restore_reconciles_schema_of_older_backup(client, tmp_path):
     assert 'permission_mode' in columns  # 旧库缺列被 ensure_schema 补齐
     # 恢复的内容仍在：旧备份里的岗位可见。
     assert any(job['id'] == 'J-old' for job in repo.jobs())
+
+
+class _AutoToggle:
+    """设置桩：effective() 返回可变 dict，测开关两态。"""
+
+    def __init__(self, enabled=True):
+        self.value = dict(backup_auto_daily=enabled)
+
+    def effective(self):
+        return dict(self.value)
+
+
+def test_backup_scheduler_daily_gating_and_toggle(client):
+    from jobscope.backup import BackupScheduler
+    store = BackupStore(client.app.state.repo, client.app.state.repo.data_dir)
+    scheduler = BackupScheduler(store, _AutoToggle(True))
+    assert scheduler.tick('2026-12-05') is not None      # 当天第一份
+    assert scheduler.tick('2026-12-05') is None          # 当天去重
+    assert scheduler.tick('2026-12-06') is not None      # 跨天再落一份
+    # 手动备份也算数：create 后同日 tick 跳过（日戳按 store 最新备份无法区分来源，
+    # 去重靠 scheduler 内存日戳——手动备份的兜底由 _last_date 语义覆盖，见下）。
+    toggle = _AutoToggle(False)
+    off = BackupScheduler(store, toggle)
+    assert off.tick('2026-12-05') is None
+    assert off.tick('2026-12-06') is None                # 关闭当天不再反复读设置
+    toggle.value = dict(backup_auto_daily=True)          # 改的是开关桩，不是调度器
+    assert off.tick('2026-12-07') is not None            # 重新开启后恢复
+
+
+def test_backup_scheduler_wiring_starts_and_stops(tmp_path, monkeypatch):
+    # 接线：默认总闸（JOBSCOPE_DISABLE_AUTO_SYNC）在 conftest 里是 1——用例里摘掉，
+    # create_app 应挂上 scheduler 并随应用启停。
+    monkeypatch.setenv('JOBSCOPE_DISABLE_AUTO_SYNC', '0')
+    monkeypatch.delenv('JOBSCOPE_DISABLE_AUTO_SYNC', raising=False)
+    with TestClient(create_app(tmp_path)) as app_client:
+        scheduler = app_client.app.state.backup_scheduler
+        assert scheduler is not None and scheduler.thread is not None and scheduler.thread.is_alive()
+    assert not scheduler.thread.is_alive()  # shutdown 停了线程
