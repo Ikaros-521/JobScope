@@ -56,7 +56,7 @@ def test_today_brief_aggregates_dashboard_sources(agent):
 def test_applied_sync_records_task_and_passes_outcome(agent, monkeypatch):
     calls = {}
 
-    def fake_import(repo, task, data_dir=None):
+    def fake_import(repo, task, data_dir=None, should_stop=None):
         calls['task_id'] = task['id']
         return {'status': 'ok', 'message': '回填 3 条投递记录', 'added': 0, 'updated': 3}
 
@@ -77,12 +77,12 @@ def test_applied_sync_needs_browser_and_backoff_notes(agent, monkeypatch):
     import jobscope.boss_import as boss_import
     state = state_for(dict(kind='global'))
     monkeypatch.setattr(boss_import, 'import_applied',
-                        lambda repo, task, data_dir=None: {'status': 'needs_browser', 'message': '项目浏览器未运行'})
+                        lambda repo, task, data_dir=None, should_stop=None: {'status': 'needs_browser', 'message': '项目浏览器未运行'})
     result = agent._builtin(state, 'applied_sync', {})
     assert result['status'] == 'needs_browser'
     assert '不重试' in result['note'] or '不绕过' in result['note']
     monkeypatch.setattr(boss_import, 'import_applied',
-                        lambda repo, task, data_dir=None: {'status': 'backoff', 'message': '浏览器任务正在运行'})
+                        lambda repo, task, data_dir=None, should_stop=None: {'status': 'backoff', 'message': '浏览器任务正在运行'})
     again = agent._builtin(state_for(dict(kind='global')), 'applied_sync', {})
     assert again['status'] == 'backoff' and '不要连续调用' in again['note']
 

@@ -10,7 +10,7 @@ import json
 import httpx
 from fastapi.testclient import TestClient
 
-from test_chat_runs import (FakeStream, await_run, configure, join_worker,
+from test_chat_runs import (FakeStream, await_run, client, configure, join_worker,
                             read_stream, sse_chunk, stored_messages, stream_final,
                             stream_tool)
 
