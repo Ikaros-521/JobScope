@@ -289,7 +289,7 @@ class GeneralAgent:
             return '当前会话为「完全访问」模式：MCP工具将自动执行，无需用户逐次确认。'
         return '当前会话为「自主」模式：只读或已标记自动执行的MCP工具直接执行，其余调用参数会展示给用户确认。'
 
-    def start(self, message, history, conversation_id, hooks=None, run_id=None, scope=None, permission_mode='autonomous', fallback_config=None):
+    def start(self, message, history, conversation_id, hooks=None, run_id=None, scope=None, permission_mode='autonomous', fallback_config=None, fallback_channel_id=None):
         scope = resolve_scope(self.repo, conversation_id, scope).as_dict()
         if permission_mode not in self.PERMISSION_MODES:
             raise ValueError('未知的工具权限模式')
@@ -307,7 +307,11 @@ class GeneralAgent:
         state['condition_history'] = context['condition_history']
         # 备用渠道（529 连续过载时切换）：config 显式进 state——contextvar 不跨审批暂停的持久化往返。
         if fallback_config:
+            # 活的 state 保留完整 config（本轮 529 切换要用真 key）；审批暂停落 agent_pending
+            # 前由 extensions.pending 把 key 抹掉，fallback_channel_id 留给 claim 重解
+            # （顺带拿到轮换后的新 key）。
             state['fallback_config'] = dict(fallback_config)
+            state['fallback_channel_id'] = fallback_channel_id or ''
         # 上下文预算按全量消息 content 估算（system/历史/正文/工具结果都计入）：旧口径只算 tool 消息，
         # 长 system + 历史下会低估真实占用，本地不触顶而上游判超长。
         state['context_chars'] = sum(len(m.get('content') or '') for m in messages)
@@ -1117,6 +1121,17 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 raise ValueError('MCP配置或权限已改变，请重新提问')
         return name, args, binding
 
+    @staticmethod
+    def _scrub_secrets(server, result):
+        """MCP 结果里的本服务器凭证统一替换（2026-12-05 审计 P2）：token、env 值与
+        自定义 headers 值——headers 曾被漏掉，服务方回显请求头时密钥会进模型上下文
+        并随 trace 落库。≥4 字符才替换，避免把 'sk-' 这类短前缀打花正文。"""
+        secrets = [server.get('token', ''), *(server.get('env') or {}).values(),
+                   *((server.get('headers') or {}).values())]
+        for secret in secrets:
+            if isinstance(secret, str) and len(secret) >= 4:
+                result['text'] = result['text'].replace(secret, '[已隐藏凭证]')
+
     def _execute(self, state, call, approved=False, hooks=None):
         """校验并调用一个工具（不合并结果）。返回 dict(kind='pending') 或
         dict(kind='done', args=..., result=..., label=..., started=...)；
@@ -1151,9 +1166,7 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 return dict(kind='pending')
             result = MCPClient.call(server, binding['tool_name'], args,
                                     should_stop=hooks.should_stop if hooks else None)
-            for secret in [server.get('token', ''), *server.get('env', {}).values()]:
-                if len(secret) >= 4:
-                    result['text'] = result['text'].replace(secret, '[已隐藏凭证]')
+            self._scrub_secrets(server, result)
             return dict(kind='done', args=args, result=result, label=binding['label'], started=started)
         # 内置高危工具与 MCP 同款二次确认：autonomous/confirm 档都拦，full 档直放（与 MCP destructive 一致）；
         # 「本会话始终允许」对内置工具登记在 'builtin' 命名空间。审批/拒绝/续跑全走既有 pending_call 通道。

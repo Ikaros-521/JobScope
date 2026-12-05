@@ -587,3 +587,18 @@ def test_vault_root_must_come_from_user_turn(client, monkeypatch, tmp_path):
     steps3 = [seg['event'] for seg in conv3.get('timeline', []) if seg['kind'] == 'step']
     error3 = [e for e in steps3 if e.get('tool') == 'tool_error']
     assert error3 and 'UNC' in error3[0].get('note', '')
+
+
+def test_mcp_result_scrubs_token_env_and_headers():
+    # 2026-12-05 审计 P2：headers 值此前不在脱敏清单——服务方回显请求头时密钥会
+    # 进模型上下文并随 trace 落库。
+    from jobscope.general_agent import GeneralAgent
+    server = dict(token='sk-token-abcdef', env={'BRAVE_KEY': 'env-key-123456'},
+                  headers={'X-Api-Key': 'hdr-key-987654'})
+    result = dict(text='调用完成：token=sk-token-abcdef key=env-key-123456 header=hdr-key-987654',
+                  is_error=False)
+    GeneralAgent._scrub_secrets(server, result)
+    assert 'sk-token-abcdef' not in result['text']
+    assert 'env-key-123456' not in result['text']
+    assert 'hdr-key-987654' not in result['text']
+    assert result['text'].count('[已隐藏凭证]') == 3

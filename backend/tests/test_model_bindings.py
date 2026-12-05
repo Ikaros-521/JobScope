@@ -190,3 +190,44 @@ def test_migration_promotes_legacy_activation_marker(client):
     assert llm['url'] == 'https://migrate.example/v1/chat/completions' and llm['saved_channel_id'] == channel['id']
     # 再次迁移是幂等空操作
     assert ModelBindings(repo).migrate_legacy_activation(settings) is None
+
+
+def test_pending_scrubs_fallback_key_and_claim_reresolves(tmp_path):
+    # 2026-12-05 审计 P1：审批暂停把整个 agent state 落 agent_pending，其中
+    # fallback_config 含备用渠道 key——落库即明文入库。pending 抹 key、claim 按渠道
+    # id 重解（渠道已删则留空，529 降级静默不启用）。
+    from jobscope.extensions import ExtensionStore
+    from jobscope.repository import Repository
+    from jobscope.settings import LlmChannelInput, LlmChannelStore
+    repo = Repository(tmp_path)
+    channel = LlmChannelStore(repo).save(LlmChannelInput(
+        name='备用', channel='deepseek', protocol='openai', url='https://api.deepseek.com/v1',
+        model='deepseek-chat', key='sk-fallback-secret'))
+    state = dict(fallback_config=dict(mode='remote', url='https://api.deepseek.com/v1',
+                                      model='deepseek-chat', key='sk-fallback-secret'),
+                 fallback_channel_id=channel['id'],
+                 run=dict(pending=dict(approval_id='audit-approval-1')))
+    store = ExtensionStore(repo)
+    store.pending('R-audit', state)
+    import sqlite3
+    conn = sqlite3.connect(repo.path)
+    try:
+        blob = conn.execute("SELECT payload FROM agent_pending WHERE run_id=?", ('R-audit',)).fetchone()[0]
+    finally:
+        conn.close()
+    assert 'sk-fallback-secret' not in blob
+    # live state 未被净化路径污染：原 dict 的 key 仍在（本轮 529 切换要用）
+    assert state['fallback_config']['key'] == 'sk-fallback-secret'
+    claimed = store.claim('R-audit', 'audit-approval-1')
+    assert claimed['fallback_config']['key'] == 'sk-fallback-secret'  # 从渠道重解
+    # 渠道删除后续跑：key 留空，不再从任何地方恢复明文
+    LlmChannelStore(repo).delete(channel['id'])
+    store.pending('R-audit2', state)
+    conn = sqlite3.connect(repo.path)
+    try:
+        blob2 = conn.execute("SELECT payload FROM agent_pending WHERE run_id=?", ('R-audit2',)).fetchone()[0]
+    finally:
+        conn.close()
+    claimed2 = store.claim('R-audit2', 'audit-approval-1')
+    assert json.loads(blob2)['run']['pending']['approval_id'] == 'audit-approval-1'
+    assert claimed2['fallback_config']['key'] == ''

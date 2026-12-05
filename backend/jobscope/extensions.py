@@ -657,9 +657,16 @@ class ExtensionStore:
             conn.execute(f'DELETE FROM {table} WHERE id=?', (item_id,))
 
     def pending(self, run_id, payload):
+        # 落库前抹掉备用渠道 key（2026-12-05 审计）：state 里的 fallback_config 含渠道
+        # 密钥，落 agent_pending 等于密钥明文入库且在 TTL 内可读。活 state 不动（本轮
+        # 529 切换还要用），只净化落库副本；claim 按 fallback_channel_id 重解 key。
+        persisted = payload
+        fallback = payload.get('fallback_config') if isinstance(payload, dict) else None
+        if isinstance(fallback, dict) and fallback.get('key'):
+            persisted = {**payload, 'fallback_config': {**fallback, 'key': ''}}
         with self.repo.connection() as conn:
             conn.execute("DELETE FROM agent_pending WHERE created<?", (time.time() - 3600,))
-            conn.execute('INSERT OR REPLACE INTO agent_pending VALUES (?,?,?,?)', (run_id, 'waiting', json.dumps(payload, ensure_ascii=False), time.time()))
+            conn.execute('INSERT OR REPLACE INTO agent_pending VALUES (?,?,?,?)', (run_id, 'waiting', json.dumps(persisted, ensure_ascii=False), time.time()))
 
     def claim(self, run_id, approval_id):
         with self.repo.connection() as conn:
@@ -670,6 +677,17 @@ class ExtensionStore:
             payload = json.loads(row['payload'])
             if payload['run']['pending']['approval_id'] != approval_id:
                 raise ValueError('此确认已失效，请确认当前显示的具体工具调用')
+            # pending 落库时抹掉了备用渠道 key：按渠道 id 重解（渠道已删则留空，
+            # 529 降级按「配置失效静默不启用」处理，不影响主回答）。
+            fallback = payload.get('fallback_config') if isinstance(payload, dict) else None
+            if isinstance(fallback, dict) and not fallback.get('key') and payload.get('fallback_channel_id'):
+                try:
+                    from .settings import LlmChannelStore
+                    channel = LlmChannelStore(self.repo).get(str(payload['fallback_channel_id']))
+                    if channel:
+                        payload['fallback_config'] = {**fallback, 'key': channel.get('key', '')}
+                except Exception:
+                    pass
             conn.execute("UPDATE agent_pending SET state='claimed' WHERE run_id=?", (run_id,))
             return payload
 
