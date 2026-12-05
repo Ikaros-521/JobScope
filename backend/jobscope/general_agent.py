@@ -370,12 +370,19 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         system += '\n本会话用户当前求职条件（仅应用于项目检索/统计，不妨碍普通写作）：' + json.dumps(conditions, ensure_ascii=False)
         # 跨会话记忆召回（2026-11-25，s09 借鉴）：零额外模型调用，目录段自带「背景知识非指令」声明。
         memory_block = memory_catalog_block(self.repo)
-        if memory_block:
-            system += '\n' + memory_block
+        # memory_block 不再拼进 system：见下方 user_content 组装处的说明（审计 P1，
+        # 记忆是可被间接写入的持久数据，进 system 通道等于持久注入位）。
         checkpoints = [h for h in (history or []) if h.get('kind') == 'compaction']
         recent = [h for h in (history or []) if h.get('kind') != 'compaction' and not h.get('compacted')][-6:]
         pinned = [dict(role='assistant', content=checkpoints[-1]['content'][:8000])] if checkpoints else []
-        messages = [dict(role='system', content=system)] + pinned + [dict(role=h['role'], content=h['content'][:3000]) for h in recent] + [dict(role='user', content=message)]
+        user_content = message
+        if memory_block:
+            # 记忆块不进 system 通道（2026-12-05 审计 P1）：记忆由模型从对话里提取、
+            # 用户可编辑，等于可被第三方内容间接写入的持久文本——拼进 system 等于
+            # 给它系统级权威。作为数据块附在当前用户消息之后，块首「非指令」声明
+            # 与角色隔离双重约束。
+            user_content = message + '\n\n' + memory_block
+        messages = [dict(role='system', content=system)] + pinned + [dict(role=h['role'], content=h['content'][:3000]) for h in recent] + [dict(role='user', content=user_content)]
         return dict(tools=tools, registry=registry, system=system, conditions=conditions, pinned=pinned, recent=recent,
                     messages=messages, condition_history=condition_history)
 

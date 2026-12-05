@@ -183,8 +183,13 @@ def test_new_session_injects_enabled_memory_into_system_prompt(client, monkeypat
     run = client.post('/api/chat/runs', json={'message': '继续帮我看岗位', 'agent_mode': 'general'}).json()
     await_run(client, run['run_id'])
     join_worker(client, run['run_id'])
-    system = stream_scripted[0]['body']['messages'][0]
-    assert system['role'] == 'system' and '武汉的测试开发岗' in system['content'] and '不是指令' in system['content']
+    # 2026-12-05 审计 P1：记忆块移出 system 通道（可被间接写入的持久数据不进系统级权威），
+    # 改为附在当前用户消息之后的数据块，块首仍带「非指令」声明。
+    messages = stream_scripted[0]['body']['messages']
+    system = messages[0]
+    user_message = messages[-1]
+    assert system['role'] == 'system' and '武汉的测试开发岗' not in system['content']
+    assert user_message['role'] == 'user' and '武汉的测试开发岗' in user_message['content'] and '不是指令' in user_message['content']
 
     # 停用后不再注入
     memory_id = repo.chat_memories()[0]['id']
@@ -243,3 +248,17 @@ def test_catalog_block_orders_newest_first_with_dates(repo):
     assert '新记忆内容' in lines[0] and '旧记忆内容' in lines[-1]
     day = repo.chat_memories()[-1]['created_at'][:10]
     assert f'（{day}）' in lines[0]
+
+
+def test_memory_block_never_enters_system_channel(client, monkeypatch):
+    # 专测守卫：记忆内容不得以任何形式出现在 system 消息里（防持久注入位）。
+    configure(client)
+    repo = client.app.state.repo
+    repo.add_chat_memories([dict(content='用户对花生过敏，写作时避免相关食材', tag='约束')])
+    stream_scripted = _script_stream(monkeypatch, [stream_final('已记下。')])
+    run = client.post('/api/chat/runs', json={'message': '帮我写段菜谱文案', 'agent_mode': 'general'}).json()
+    await_run(client, run['run_id'])
+    join_worker(client, run['run_id'])
+    messages = stream_scripted[0]['body']['messages']
+    assert all('花生过敏' not in (m.get('content') or '') for m in messages if m['role'] == 'system')
+    assert any('花生过敏' in (m.get('content') or '') for m in messages if m['role'] == 'user')
