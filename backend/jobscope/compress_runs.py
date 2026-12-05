@@ -25,6 +25,24 @@ SUMMARY_CHUNK_CHARS = 16000
 # 整段历史的硬上限：超过时明确拒绝，而不是悄悄丢掉后面的内容。
 SUMMARY_MAX_CHARS = 240000
 
+# 自动压缩阈值（2026-12-05 审计遗留 3）：成功轮之后可折叠正文超过该字符数就后台触发
+# 一次压缩 run——固定 6 条窗口下，没有检查点的长会话早期上下文会静默掉出模型视野。
+# 阈值取摘要单块上限（16000）再留余量：低于它压缩产物不比原文省，不值得一次模型调用。
+AUTO_COMPRESS_KEEP_RECENT = 4
+AUTO_COMPRESS_CHARS = 20000
+
+
+def should_auto_compress(messages, threshold=AUTO_COMPRESS_CHARS):
+    """与 _execute 的折叠口径一致（keep_recent=4、跳过已 compacted）：
+    可折叠消息 ≥2 条且正文总量达阈值才值得压缩。纯函数，供同步判断与测试共用。"""
+    boundary = len(messages) - AUTO_COMPRESS_KEEP_RECENT
+    if boundary <= 0:
+        return False
+    foldable = [m for m in messages[:boundary] if not m.get('compacted')]
+    if len(foldable) < 2:
+        return False
+    return sum(len(m.get('content') or '') for m in foldable) >= threshold
+
 
 def _summary_chunks(messages):
     chunks, current, size = [], [], 0

@@ -105,6 +105,9 @@ def create_app(data_dir=None):
     gap_runs = GapNarrativeManager(repo)
     optimize_runs = ResumeOptimizeManager(repo)
     compress_runs = CompressManager(repo, runs)
+    # 对话收尾的自动压缩（2026-12-05）：RunManager 拿到压缩管理器引用才能在成功轮后
+    # 复用同一条压缩管线（注册表单例，冲突/复用语义都在 CompressManager.start 里）。
+    runs.compress_runs = compress_runs
     scope_expansions = ScopeExpansionStore(repo)
     knowledge = KnowledgeStore(repo)
     knowledge_imports = KnowledgeImportManager(knowledge, repo)

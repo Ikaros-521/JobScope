@@ -230,3 +230,16 @@ def _script_stream(monkeypatch, streams):
 
     monkeypatch.setattr(httpx.Client, 'stream', stream)
     return calls
+
+
+def test_catalog_block_orders_newest_first_with_dates(repo):
+    # 2026-12-05 审计遗留 3：召回改新到旧（旧到新截断丢的是最新记忆），每行带沉淀日期。
+    repo.clear_chat_memories()
+    repo.add_chat_memories([dict(content='旧记忆内容', tag='偏好')])
+    repo.add_chat_memories([dict(content='新记忆内容', tag='约束')])
+    block = memory_catalog_block(repo)
+    lines = [line for line in block.splitlines() if line.startswith('- ')]
+    assert len(lines) == 2
+    assert '新记忆内容' in lines[0] and '旧记忆内容' in lines[-1]
+    day = repo.chat_memories()[-1]['created_at'][:10]
+    assert f'（{day}）' in lines[0]

@@ -66,6 +66,9 @@ class SystemSettingsInput(BaseModel):
     # 对话记忆（2026-11-25）：对话完成后自动提取跨会话用户事实/约束并在新会话召回注入；
     # 管理入口在「个人资料库」页的对话记忆分区（列表/启停/删除/清空）。
     chat_memory_enabled: bool = True
+    # 上下文自动压缩（2026-12-05）：成功轮后可折叠历史超阈值即后台复用压缩 run；
+    # 关闭后退回纯手动压缩。
+    chat_auto_compress: bool = True
     # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
     asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
@@ -576,6 +579,7 @@ class SystemSettingsStore:
     def effective(self):
         result = dict(chat_display_mode='merged', show_reasoning=True, agent_limits=dict(AGENT_LIMIT_DEFAULTS),
                       market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
+                      chat_auto_compress=True,
                       asr_model='small', experience_keep_media=False,
                       tts_engine='edge-tts', tts_voice='zh-CN-XiaoxiaoNeural', tts_rate='+0%')
         with self.repo.connection() as conn:
@@ -608,6 +612,8 @@ class SystemSettingsStore:
                          ('agent_fallback_channel', json.dumps(fallback_channel)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('chat_memory_enabled', json.dumps(bool(data.chat_memory_enabled))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('chat_auto_compress', json.dumps(bool(data.chat_auto_compress))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('asr_model', json.dumps(data.asr_model)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
