@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -49,6 +50,7 @@ from .transcript import parse_labeled_transcript
 from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
+from .logs import setup_file_logging
 from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
 from .scope_expansion import ScopeExpansionStore
@@ -83,6 +85,7 @@ def create_app(data_dir=None):
     root = Path(__file__).resolve().parents[2]
     data_dir = Path(data_dir or os.getenv("JOBSCOPE_DATA_DIR", str(root / ".data")))
     logger.info('JobScope 服务启动：数据目录=%s', data_dir)
+    setup_file_logging(data_dir)
     repo = Repository(data_dir)
     app = FastAPI(title="知根 JobScope", docs_url="/api/docs", redoc_url=None)
     app.state.repo = repo
@@ -456,6 +459,16 @@ def create_app(data_dir=None):
         # Pydantic errors normally echo input; suppress potentially sensitive bodies.
         return JSONResponse(status_code=422, content={"detail": "输入格式、长度或字段无效"})
 
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception):
+        # 兜底（2026-12-05 审计遗留）：未处理异常此前是 Starlette 纯文本 500，无关联 id，
+        # 用户报障时无从对日志。request_id 进日志与响应各一份，反馈时可直接对上现场。
+        request_id = uuid.uuid4().hex[:12]
+        logger.exception('未处理异常 request_id=%s %s %s', request_id, request.method, request.url.path)
+        return JSONResponse(status_code=500, content={
+            'detail': '服务内部错误，请稍后重试；反馈问题时附上 request_id。',
+            'request_id': request_id})
+
     def get_job(job_id):
         job = repo.job(job_id)
         if job is None:
@@ -552,6 +565,15 @@ def create_app(data_dir=None):
         """
         from .logs import recent_logs
         return recent_logs(after=after, level=level, q=q, limit=limit, source=source)
+
+    @app.get('/api/model-usage')
+    def model_usage():
+        """模型调用用量聚合（本进程，按用途分桶）：token 消耗此前只在日志行里。
+
+        Agent 轮次的逐次明细仍在 research_runs 的事件里；这里是总量视图，
+        供成本核对与「今天烧了多少」类问题快速取数。重启清零。"""
+        from .model_transport import usage_summary
+        return dict(scope='process', purposes=usage_summary())
 
     @app.get('/api/cities')
     def cities():

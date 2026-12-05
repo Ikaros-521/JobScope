@@ -9,8 +9,10 @@ JOBSCOPE_LOG_LEVEL=DEBUG 可调到调试级别。幂等：重复导入/多测试
 TTY 才上色，管道/重定向到文件自动退回纯文本；未安装 colorlog 时退回纯格式。
 
 同一份记录同时进进程内环形缓冲（_RING）：前端「运行日志」页经 main 的 /api/logs
-轮询这份缓冲。只保留最近 RING_SIZE 条、服务重启即清空、不落盘——它是「看现场」
-工具，历史问题的排查仍以任务记录与控制台为准。
+轮询这份缓冲。只保留最近 RING_SIZE 条、服务重启即清空——它是「看现场」工具。
+落盘（2026-12-05 审计遗留）：create_app 经 setup_file_logging 把同一份记录再写进
+数据目录 logs/jobscope.log（RotatingFileHandler 5MB×4），崩溃/重启后仍有现场可查；
+历史问题排查不再只靠控制台窗口是否还开着。
 """
 import collections
 import itertools
@@ -18,6 +20,8 @@ import logging
 import os
 import sys
 import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 _FORMAT = '%(asctime)s %(levelname)-7s %(name)s: %(message)s'
 _COLOR_FORMAT = ('%(time_log_color)s%(asctime)s %(log_color)s%(levelname)-7s%(reset)s '
@@ -106,6 +110,28 @@ def _handler():
         secondary_log_colors={'time': {level: 'green' for level in _LEVELS},
                               'name': {level: 'cyan' for level in _LEVELS}}))
     return handler
+
+
+def setup_file_logging(data_dir):
+    """把根 Logger 再挂一个落盘 handler（幂等）：logs/jobscope.log，5MB 轮转 ×4 份。
+
+    create_app 在解析出数据目录后调用；import 期的 setup() 那时还不知道目录。
+    只挂第一份：一个进程一个应用实例是正常形态，测试里多个 create_app 不会各自
+    开文件句柄；要换目录（换数据目录重启）本就是新进程。"""
+    root = logging.getLogger()
+    if any(getattr(handler, '_jobscope_file_log', False) for handler in root.handlers):
+        return root
+    log_dir = Path(data_dir) / 'logs'
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(log_dir / 'jobscope.log', maxBytes=5 * 1024 * 1024,
+                                      backupCount=4, encoding='utf-8', delay=True)
+    except OSError:
+        return root  # 数据目录不可写时放弃落盘：控制台与环形缓冲不受影响
+    handler._jobscope_file_log = True
+    handler.setFormatter(logging.Formatter(_FORMAT))
+    root.addHandler(handler)
+    return root
 
 
 def setup():
