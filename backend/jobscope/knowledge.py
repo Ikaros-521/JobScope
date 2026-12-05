@@ -69,7 +69,7 @@ class KnowledgeStore:
                 try:
                     entry = json.loads(row['payload'])
                     self._write_doc(conn, {**entry, 'source': entry.get('source', 'manual')},
-                                    strategy='recursive', size=None, overlap=None, embed=False)
+                                    strategy='recursive', size=None, overlap=None)
                 except (ValueError, KeyError, TypeError):
                     continue  # 单条异常文档跳过，不阻断整个库的迁移
             conn.execute("INSERT OR REPLACE INTO knowledge_meta VALUES ('schema',?)", (SCHEMA_VERSION,))
@@ -125,8 +125,11 @@ class KnowledgeStore:
 
         return chat
 
-    def _write_doc(self, conn, entry, strategy=None, size=None, overlap=None, embed=True):
-        """按策略切块并写 doc + chunks + FTS；返回更新后的 entry。嵌入失败保持待补，不阻塞。"""
+    def _write_doc(self, conn, entry, strategy=None, size=None, overlap=None):
+        """按策略切块并写 doc + chunks + FTS；返回更新后的 entry。
+        向量不在本事务内补（2026-12-05 自锁修复）：嵌入写库走第二条连接，事务内调用
+        会等写锁到 busy 超时（OperationalError 不在可捕获类型里 → 整条回滚）。
+        调用方在事务提交后经 _embed_pending 补齐，嵌入失败不阻断已落库的文档。"""
         requested = strategy or entry.get('chunk_strategy') or self.settings()['strategy']
         size = clamp_size(size if size is not None else entry.get('chunk_size') or self.settings()['size'])
         overlap = clamp_overlap(overlap if overlap is not None else entry.get('chunk_overlap') or self.settings()['overlap'], size)
@@ -145,23 +148,40 @@ class KnowledgeStore:
         conn.execute('DELETE FROM knowledge_chunks WHERE doc_id=?', (entry['id'],))
         from .research.query import tokenize
         title_tokens = ' '.join(tokenize(entry['title']))
-        hashes = []
         for ordinal, text in enumerate(chunks):
             text = text.strip()
             if not text:
                 continue
-            content_hash = digest(text)
-            hashes.append(content_hash)
             cursor = conn.execute('INSERT INTO knowledge_chunks(doc_id,ordinal,text,content_hash) VALUES (?,?,?,?)',
-                                  (entry['id'], ordinal, text, content_hash))
+                                  (entry['id'], ordinal, text, digest(text)))
             conn.execute('INSERT INTO knowledge_fts(rowid,body,title) VALUES (?,?,?)',
                          (cursor.lastrowid, ' '.join(tokenize(text)), title_tokens))
-        if embed and hashes:
-            try:
-                self._embed_chunks([(text, digest(text)) for text in chunks if text.strip()])
-            except (ValueError, RuntimeError, OSError) as exc:
-                logger.warning('知识嵌入失败（向量保持待补，词法不受影响）entry=%s：%s', entry['id'], exc)  # status 会如实报告 pending
         return entry
+
+    def _embed_pending(self, entry_id):
+        """事务提交后补本条文档缺失的向量。嵌入是增强：任何失败只记 warning，
+        词法检索不受影响，向量保持待补（reembed 可重建）。"""
+        pairs = self._pending_pairs([entry_id])
+        if not pairs:
+            return
+        try:
+            self._embed_chunks(pairs)
+        except Exception as exc:  # noqa: BLE001 — 增强路径失败不阻断已提交的文档
+            logger.warning('知识嵌入失败（向量保持待补，词法不受影响）entry=%s：%s', entry_id, type(exc).__name__)
+
+    def _pending_pairs(self, doc_ids):
+        """给定文档缺失向量的 (text, content_hash) 清单；未配置嵌入服务时为空。"""
+        provider = self._embedder()
+        if provider is None or not doc_ids:
+            return []
+        with self.repo.connection() as conn:
+            pairs = []
+            for doc_id in doc_ids:
+                rows = conn.execute('''SELECT c.text,c.content_hash FROM knowledge_chunks c
+                     LEFT JOIN knowledge_vectors v ON v.content_hash=c.content_hash AND v.model=?
+                     WHERE c.doc_id=? AND v.content_hash IS NULL''', (provider.identity, doc_id)).fetchall()
+                pairs.extend((row['text'], row['content_hash']) for row in rows)
+        return pairs
 
     def _embedding_identity(self):
         provider = self._embedder()
@@ -216,6 +236,8 @@ class KnowledgeStore:
                 entry['updated_at'] = now()
                 conn.execute('INSERT OR REPLACE INTO knowledge VALUES (?,?,?)',
                              (entry_id, json.dumps(entry, ensure_ascii=False), entry['updated_at']))
+        if content_changed:
+            self._embed_pending(entry['id'])
         return self._public(entry)
 
     def import_file(self, filename, content, title=''):
@@ -234,6 +256,7 @@ class KnowledgeStore:
                      file_name=parsed['file_name'], file_size=parsed['file_size'])
         with self.repo.connection() as conn:
             entry = self._write_doc(conn, entry)
+        self._embed_pending(entry['id'])
         return dict(entry=self._public(entry), warnings=parsed['warnings'])
 
     def delete(self, entry_id):
@@ -674,19 +697,8 @@ class KnowledgeImportManager:
                      chunk_overlap=settings['overlap'])
         with self.repo.connection() as conn:
             entry = self.store._write_doc(conn, entry, strategy=settings['strategy'], size=settings['size'],
-                                          overlap=settings['overlap'], embed=False)
+                                          overlap=settings['overlap'])
         return dict(entry=entry, warnings=parsed['warnings'])
 
     def _pending_pairs(self, doc_ids):
-        from .research.providers import EmbeddingProvider
-        provider = EmbeddingProvider()
-        if not provider.configured or not doc_ids:
-            return []
-        pairs = []
-        with self.repo.connection() as conn:
-            for doc_id in doc_ids:
-                rows = conn.execute('''SELECT c.text,c.content_hash FROM knowledge_chunks c
-                     LEFT JOIN knowledge_vectors v ON v.content_hash=c.content_hash AND v.model=?
-                     WHERE c.doc_id=? AND v.content_hash IS NULL''', (provider.identity, doc_id)).fetchall()
-                pairs.extend((row['text'], row['content_hash']) for row in rows)
-        return pairs
+        return self.store._pending_pairs(doc_ids)

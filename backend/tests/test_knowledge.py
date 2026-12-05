@@ -483,3 +483,46 @@ def test_upload_and_stage_over_600kb_pass_middleware(client):
     state = client.get(f'/api/knowledge/imports/{task_id}').json()
     assert state['files'][0]['state'] == 'staged'
     client.post(f'/api/knowledge/imports/{task_id}/cancel')
+
+
+class _FakeEmbedder:
+    """进程内假嵌入器：不走网络，但向量落库仍走 _embed_chunks 的第二条连接——
+    旧实现在写事务内调用它时同样会撞 busy 锁，因此足以回归自锁。"""
+
+    configured = True
+    identity = 'audit:fake-embedder'
+
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def embed(self, texts):
+        if self.fail:
+            raise ValueError('嵌入服务不可用（测试桩）')
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+
+def test_save_with_embedding_provider_persists_and_embeds(client, monkeypatch):
+    # 2026-12-05 自锁回归：嵌入曾嵌在写事务内调用——_embed_chunks 的第二条连接等写锁
+    # 直到 busy 超时（实测 15s 后 OperationalError），条目整体回滚。现在嵌入在事务
+    # 提交后经 _embed_pending 补齐，保存照常落库且向量写入成功。
+    from jobscope.knowledge import KnowledgeStore
+    store = KnowledgeStore(client.app.state.repo)
+    monkeypatch.setattr(store, '_embedder', lambda: _FakeEmbedder())
+    entry = store.save(dict(title='自锁回归', content=''.join(
+        f'第{i}段：主题{i}的展开论述、关键细节与边界条件描述。' for i in range(120))))
+    assert entry['status'] == 'ready'
+    assert store.list()['total'] == 1
+    status = store.status()
+    assert status['chunks'] >= 1 and status['embedded'] == status['chunks'] and status['pending'] == 0
+
+
+def test_save_survives_embedder_failure(client, monkeypatch):
+    # 嵌入是增强：嵌入器失败只留待补向量，绝不影响已提交的文档与词法检索。
+    from jobscope.knowledge import KnowledgeStore
+    store = KnowledgeStore(client.app.state.repo)
+    monkeypatch.setattr(store, '_embedder', lambda: _FakeEmbedder(fail=True))
+    entry = store.save(dict(title='嵌入失败降级', content='词法检索不受嵌入失败影响的正文。' * 100))
+    assert entry['status'] == 'ready'
+    assert store.list()['total'] == 1
+    status = store.status()
+    assert status['embedded'] == 0 and status['pending'] >= 1
