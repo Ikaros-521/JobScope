@@ -6,17 +6,13 @@
 全部 stub 在 httpx 层，复用 test_chat_runs 的脚本化流与工具助手；退避基数打桩为 0 免等待。
 """
 import json
-import threading
-import time
-from pathlib import Path
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
-from test_chat_runs import (FakeStream, await_run, client, configure, join_worker,
+from test_chat_runs import (FakeStream, await_run, configure, join_worker,
                             read_stream, sse_chunk, stored_messages, stream_final,
-                            stream_parallel_tool_calls, stream_tool)
+                            stream_tool)
 
 from jobscope import general_agent as agent_module
 from jobscope.model_transport import (ContextOverflowError, OverloadedError, RateLimitError,

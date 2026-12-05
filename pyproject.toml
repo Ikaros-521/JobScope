@@ -1,0 +1,19 @@
+[tool.ruff]
+line-length = 200
+target-version = "py310"
+extend-exclude = [".data", ".venv", "output", "frontend", "ux-review", "docs"]
+
+[tool.ruff.lint]
+# 门禁从零争议的硬错误起步（2026-12-05 审计遗留 4）：E9=语法/缩进硬错误，
+# F=pyflakes（未定义名、未用导入、f-string 占位错）。全量 E/W 在 2.8 万行
+# 既有代码上噪声过大，按审计建议后续分批收敛；复杂度热点见审计报告
+# （_builtin CC=173、create_app 2632 行），先记录不加 C901 门禁。
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# 冒烟/评测脚本常带顶层执行与现场调试变量，只查硬错误（F821 仍生效）。
+"scripts/*" = ["F401", "F841", "F541"]
+"evals/*" = ["F401", "F841"]
+# 测试函数参数（client/monkeypatch…）遮蔽模块级同名导入是 pytest 夹具模式，非缺陷；
+# `resp = client.post(...)` 不取返回值也是测试惯用式——两处都只豁免测试目录。
+"backend/tests/*" = ["F811", "F841"]

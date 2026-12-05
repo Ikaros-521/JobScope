@@ -1,5 +1,4 @@
 """Outcome contracts for the research workbench; fictional fixtures only."""
-import json
 import sys
 from pathlib import Path
 

@@ -211,3 +211,50 @@ def test_summary_chunks_keep_every_message_whole():
     joined = '\n\n'.join(chunks)
     assert (long_text + '甲') in joined and (long_text + '乙') in joined and '短消息' in joined
     assert all(len(chunk) <= SUMMARY_CHUNK_CHARS + 10000 for chunk in chunks)
+
+
+def test_should_auto_compress_thresholds():
+    from jobscope.compress_runs import should_auto_compress
+    assert not should_auto_compress([dict(role='user', content='短')] * 10)  # 折叠量不足阈值
+    big = [dict(role='user', content='长' * 5000) for _ in range(6)] + [dict(role='assistant', content='回')] * 4
+    assert should_auto_compress(big)
+    compacted = [dict(role='user', content='长' * 5000, compacted=True) for _ in range(6)] + [dict(role='assistant', content='回')] * 4
+    assert not should_auto_compress(compacted)  # 已折叠的不重复计
+
+
+def test_auto_compress_triggers_after_successful_turn(client, monkeypatch):
+    from types import SimpleNamespace
+    from jobscope import compress_runs as compress_module
+    configure(client)
+    monkeypatch.setattr(compress_module, 'summarise_messages', lambda config, messages: '自动压缩摘要（测试）')
+    repo = client.app.state.repo
+    cid = repo.create_conversation({'kind': 'global'})
+    big = '历史正文' * 750  # 3000 字/条 ×12 = 36000，可折叠 8 条 = 24000 ≥ 阈值 20000
+    repo.append_messages(cid, [dict(role='user' if i % 2 == 0 else 'assistant', content=big) for i in range(12)])
+    runs = client.app.state.runs
+    compress_handle = runs._maybe_auto_compress(SimpleNamespace(conversation_id=cid), dict(answer='ok'))
+    assert compress_handle is not None
+    compress_handle.thread.join(timeout=15)
+    messages = repo.get_conversation(cid)['messages']
+    checkpoints = [m for m in messages if m.get('kind') == 'compaction']
+    assert len(checkpoints) == 1 and '自动压缩摘要' in checkpoints[0]['content']
+
+
+def test_auto_compress_guards_and_toggle(client, monkeypatch):
+    from types import SimpleNamespace
+    repo = client.app.state.repo
+    runs = client.app.state.runs
+    cid = repo.create_conversation({'kind': 'global'})
+    big = '历史正文' * 750
+    repo.append_messages(cid, [dict(role='user', content=big) for _ in range(12)])
+    handle = SimpleNamespace(conversation_id=cid)
+    # 失败/中断/待审批轮不触发
+    assert runs._maybe_auto_compress(handle, dict(failed=True)) is None
+    assert runs._maybe_auto_compress(handle, dict(interrupted=True)) is None
+    # 开关关闭（PUT 完整系统设置，仅必填三项 + 本开关）
+    saved = client.put('/api/settings/system', json={
+        'chat_display_mode': 'merged', 'show_reasoning': True,
+        'agent_limits': dict(max_model_calls=60, max_tool_calls=50, context_characters=160000, max_seconds=900),
+        'chat_auto_compress': False})
+    assert saved.status_code == 200 and saved.json()['chat_auto_compress'] is False
+    assert runs._maybe_auto_compress(handle, dict(answer='ok')) is None

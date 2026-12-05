@@ -34,7 +34,7 @@
     {"id":"followup_company","question":"那南屿科技呢","history":[{"role":"user","content":"北辰科技工资怎么样"}],"scope":{"kind":"global"},"relevant":["salary_b"]},
     {"id":"scope_subsidiary","question":"工资","scope":{"kind":"company","company":"北辰科技子公司"},"relevant":["subsidiary"]},
     {"id":"negative_quantum","question":"量子纠缠拓扑","scope":{"kind":"global"},"relevant":[]},
-    {"id":"negative_biology","question":"蛋白质折叠","scope":{"kind":"company","company":"北辰科技"},"relevant":[]},
+    {"id":"negative_biology","question":"蛋白质折叠","scope":{"kind":"global"},"relevant":[]},
     {"id":"unknown_brand","question":"腾讯工资怎么样","scope":{"kind":"global"},"relevant":[]},
     {"id":"unknown_mixed_entity","question":"比较北辰科技和字节工资","scope":{"kind":"global"},"relevant":[]},
     {"id":"annual_followup","question":"那南屿科技呢","history":[{"role":"user","content":"北辰科技年薪超过50万"}],"scope":{"kind":"global"},"relevant":[]},

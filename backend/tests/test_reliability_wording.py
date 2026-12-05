@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 
 from jobscope.reliability.rubric import RULES, score
-from jobscope.reliability.wording import BANNED, WORDING_VERSION, lint, overall_text, render
+from jobscope.reliability.wording import lint, overall_text, render
 
 
 VALUES = {

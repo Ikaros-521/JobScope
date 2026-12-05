@@ -2,7 +2,6 @@
 import json
 import re
 
-from .index import scope_clause
 
 
 def salary_query(index, plan, scope):

@@ -353,6 +353,8 @@ class RunManager:
             # 用户已解锁不阻塞；同一 worker 线程内 use_config 上下文现成；失败静默不影响本轮。
             if mode == 'general':
                 self._maybe_extract_memories(handle, result)
+                # 上下文自动压缩（2026-12-05）：同一收尾点顺带判断，超阈值后台起压缩 run。
+                self._maybe_auto_compress(handle, result)
         except RunCancelled:
             # Already acknowledged by cancel(); the worker just reached its checkpoint.
             return
@@ -394,6 +396,38 @@ class RunManager:
                 logger.info('对话记忆已沉淀 run=%s conv=%s 新增=%s条', handle.id, handle.conversation_id, added)
         except Exception as exc:
             logger.warning('对话记忆提取异常 run=%s：%s', handle.id, type(exc).__name__)
+
+    def _maybe_auto_compress(self, handle, result):
+        """上下文自动压缩接入点（2026-12-05 审计遗留 3）：成功 general 轮收尾时判断，
+        可折叠历史超阈值即后台复用既有压缩 run——固定 6 条窗口下没有检查点的长会话，
+        早期上下文会静默掉出模型视野（生产 12 会话 5 个超 3 轮、手动压缩检查点 0 个）。
+        开关 chat_auto_compress（默认开）；忙碌（正在生成/压缩）与任何异常都静默跳过。
+        返回压缩 run handle（未触发/未接线返回 None），供测试与日志。"""
+        if result.get('failed') or result.get('interrupted') or result.get('pending_approval'):
+            return None
+        compress_runs = getattr(self, 'compress_runs', None)
+        if compress_runs is None:
+            return None
+        try:
+            if not SystemSettingsStore(self.repo).effective().get('chat_auto_compress', True):
+                return None
+            from .compress_runs import should_auto_compress
+            conversation = self.repo.get_conversation(handle.conversation_id)
+            if not should_auto_compress(conversation['messages']):
+                return None
+        except Exception:
+            return None
+        try:
+            compress_handle, reused = compress_runs.start(handle.conversation_id)
+            if not reused:
+                logger.info('对话历史触达自动压缩阈值 conv=%s，已后台启动压缩 run=%s',
+                            handle.conversation_id, compress_handle.id)
+            return compress_handle
+        except ValueError:
+            return None  # 正在生成/压缩：本轮跳过，下次成功轮再判
+        except Exception:
+            logger.info('自动压缩启动失败 conv=%s（静默跳过）', handle.conversation_id)
+            return None
 
     def _resume(self, handle, approved, approval_id, grant=False):
         try:

@@ -1,6 +1,7 @@
 """Shared OpenAI Chat Completions / Anthropic Messages transport."""
 import logging
 import re
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -162,7 +163,9 @@ def _log_usage(purpose, usage, *, output_chars=None):
 
     兼容 OpenAI/Anthropic 字段名。渠道流式没回传 usage 时不静默：落一行带输出字数
     的兜底（量级参考，非精确 token），让「这次调用烧了多少」永远有迹可查。
+    同一笔记录进进程内用量聚合（_USAGE_COUNTS，/api/model-usage 可查）。
     """
+    _count_usage(purpose, usage, output_chars)
     prompt = usage.get('prompt_tokens', usage.get('input_tokens')) if usage else None
     completion = usage.get('completion_tokens', usage.get('output_tokens')) if usage else None
     if prompt is None and completion is None:
@@ -192,6 +195,40 @@ def _apply_reasoning(body, config):
         if lifted <= budget:
             raise ValueError(f'推理档位的思考预算（{budget} tokens）不小于该渠道的单次输出上限（{lifted}）：请调高渠道的最大输出或降低推理档位')
         body['max_tokens'] = lifted
+
+
+# 用量聚合（2026-12-05 审计遗留）：token 消耗此前只有日志行，无任何可查的数。
+# 进程内累计、按用途分桶；Agent 轮次的明细仍在 research_runs 的事件里，这里是总量视图。
+_USAGE_LOCK = threading.Lock()
+_USAGE_COUNTS = {}
+
+
+def _count_usage(purpose, usage, output_chars):
+    with _USAGE_LOCK:
+        entry = _USAGE_COUNTS.setdefault(purpose, dict(calls=0, prompt_tokens=0, completion_tokens=0,
+                                                       total_tokens=0, usage_missing=0, output_chars=0))
+        entry['calls'] += 1
+        prompt = usage.get('prompt_tokens', usage.get('input_tokens')) if usage else None
+        completion = usage.get('completion_tokens', usage.get('output_tokens')) if usage else None
+        if prompt is None and completion is None:
+            entry['usage_missing'] += 1
+            entry['output_chars'] += int(output_chars or 0)
+            return
+        try:
+            prompt = int(prompt or 0)
+            completion = int(completion or 0)
+            total = usage.get('total_tokens')
+            entry['prompt_tokens'] += prompt
+            entry['completion_tokens'] += completion
+            entry['total_tokens'] += int(total) if total is not None else prompt + completion
+        except (TypeError, ValueError):
+            pass  # 渠道给了非数值 usage：明细行照发，聚合跳过这笔
+
+
+def usage_summary():
+    """按用途返回本进程的模型调用用量聚合快照（purpose -> 计数字典的浅拷贝）。"""
+    with _USAGE_LOCK:
+        return {purpose: dict(counts) for purpose, counts in _USAGE_COUNTS.items()}
 
 
 class OutputLimitError(ValueError):

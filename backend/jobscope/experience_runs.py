@@ -13,7 +13,6 @@ import uuid
 
 from .chat_runs import RunHandle
 from .experience import analyze_experience
-from .repository import now
 from .run_registry import RunRegistry
 from .semantic import RunCancelled
 from .settings import ModelSettings, use_config

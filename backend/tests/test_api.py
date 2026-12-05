@@ -24,7 +24,6 @@ def test_end_to_end_import_resume_analyze_chat_and_scope(client):
 def test_static_assets_served_gzipped(client):
     """审计 P1-7：/assets 静态产物 gzip 直出（首包 1.9MB→约 0.5MB）。
     只压 /assets——全局 gzip 会把 SSE 一起压，zlib 缓冲吞掉逐帧实时性。"""
-    import sys as _sys
     assets = Path(__file__).resolve().parents[2] / 'frontend' / 'dist' / 'assets'
     files = sorted(assets.glob('*.js')) or sorted(assets.glob('*.css'))
     if not files:

@@ -6,7 +6,6 @@
 
 设计见 docs/proposals/2026-11-24-interview-prep-plan-design.md。
 """
-import json
 import re
 import uuid
 from datetime import date, datetime, timedelta

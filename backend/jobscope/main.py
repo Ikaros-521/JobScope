@@ -1,13 +1,13 @@
 """Local FastAPI service. Run on 127.0.0.1; API never accepts cookies."""
 
 import importlib
-import json
 import logging
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -30,7 +30,7 @@ from .resume_optimize_runs import ResumeOptimizeManager
 from .compress_runs import CompressManager
 from .run_registry import event_stream
 from .backup import BackupError, BackupStore
-from .chat import answer_question, model_configured
+from .chat import model_configured
 from .chat_runs import GLOBAL_SCOPE, RunManager
 from . import asr
 from . import model_transport
@@ -50,12 +50,13 @@ from .transcript import parse_labeled_transcript
 from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
+from .logs import setup_file_logging
 from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
 from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_options
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
-from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_model_config, get_purpose_config, purpose_configured, use_config
+from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_purpose_config, purpose_configured, use_config
 from .usage_ledger import UsageLedger, quota_snapshot
 
 
@@ -65,8 +66,7 @@ logger = logging.getLogger(__name__)
 
 # 上下文压缩摘要的常量与实现已迁 compress_runs（2026-11-28 审计 P1-4）；
 # 测试从 main 导入的符号经此再导出保持兼容。
-from .compress_runs import (SUMMARY_CHUNK_CHARS, SUMMARY_MAX_CHARS, SUMMARY_SYSTEM,
-                            _summary_chunks, summarise_messages)  # noqa: F401
+from .compress_runs import (_summary_chunks, summarise_messages)  # noqa: F401
 
 
 class StaticGZipMiddleware(GZipMiddleware):
@@ -86,6 +86,7 @@ def create_app(data_dir=None):
     root = Path(__file__).resolve().parents[2]
     data_dir = Path(data_dir or os.getenv("JOBSCOPE_DATA_DIR", str(root / ".data")))
     logger.info('JobScope 服务启动：数据目录=%s', data_dir)
+    setup_file_logging(data_dir)
     repo = Repository(data_dir)
     # 用量台账（配额窗口的唯一数据源）：挂到传输层出口，启动时顺手清掉保留期外的旧行。
     usage_ledger = UsageLedger(repo)
@@ -110,6 +111,9 @@ def create_app(data_dir=None):
     gap_runs = GapNarrativeManager(repo)
     optimize_runs = ResumeOptimizeManager(repo)
     compress_runs = CompressManager(repo, runs)
+    # 对话收尾的自动压缩（2026-12-05）：RunManager 拿到压缩管理器引用才能在成功轮后
+    # 复用同一条压缩管线（注册表单例，冲突/复用语义都在 CompressManager.start 里）。
+    runs.compress_runs = compress_runs
     scope_expansions = ScopeExpansionStore(repo)
     knowledge = KnowledgeStore(repo)
     knowledge_imports = KnowledgeImportManager(knowledge, repo)
@@ -469,6 +473,16 @@ def create_app(data_dir=None):
         # Pydantic errors normally echo input; suppress potentially sensitive bodies.
         return JSONResponse(status_code=422, content={"detail": "输入格式、长度或字段无效"})
 
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception):
+        # 兜底（2026-12-05 审计遗留）：未处理异常此前是 Starlette 纯文本 500，无关联 id，
+        # 用户报障时无从对日志。request_id 进日志与响应各一份，反馈时可直接对上现场。
+        request_id = uuid.uuid4().hex[:12]
+        logger.exception('未处理异常 request_id=%s %s %s', request_id, request.method, request.url.path)
+        return JSONResponse(status_code=500, content={
+            'detail': '服务内部错误，请稍后重试；反馈问题时附上 request_id。',
+            'request_id': request_id})
+
     def get_job(job_id):
         job = repo.job(job_id)
         if job is None:
@@ -565,6 +579,15 @@ def create_app(data_dir=None):
         """
         from .logs import recent_logs
         return recent_logs(after=after, level=level, q=q, limit=limit, source=source)
+
+    @app.get('/api/model-usage')
+    def model_usage():
+        """模型调用用量聚合（本进程，按用途分桶）：token 消耗此前只在日志行里。
+
+        Agent 轮次的逐次明细仍在 research_runs 的事件里；这里是总量视图，
+        供成本核对与「今天烧了多少」类问题快速取数。重启清零。"""
+        from .model_transport import usage_summary
+        return dict(scope='process', purposes=usage_summary())
 
     @app.get('/api/cities')
     def cities():
@@ -2190,9 +2213,8 @@ def create_app(data_dir=None):
     # ── 个人资料库（2026-11-17）：完整版个人材料 + 求职偏好申报，简历工坊优化时按需取材 ──
     # 条目是用户手写的第一手事实；「我的简历」保持可为适配篇幅而删减的版本，两者分离。
     # preference 类（求职偏好）注入方向不同：启用即进评估事实池（见 preference_statements），
-    # 不作工坊扩写素材。
-
-    PROFILE_CATEGORIES = ('project', 'work', 'gap', 'education', 'skill', 'cert', 'award', 'preference', 'other')
+    # 不作工坊扩写素材。合法类别全集：project / work / gap / education / skill / cert /
+    # award / preference / other（保存侧校验与前端枚举同口径）。
 
     @app.get('/api/profile-entries')
     def list_profile_entries(enabled_only: bool = Query(default=False)):

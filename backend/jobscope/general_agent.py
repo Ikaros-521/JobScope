@@ -295,15 +295,16 @@ class GeneralAgent:
             raise ValueError('未知的工具权限模式')
         if not model_configured():
             raise ValueError('通用 Agent 需要先配置支持工具调用的对话模型。也可切回资料研究模式。')
+        # 长耗时内置工具（补JD/投递同步等）的合作式取消检查点挂在实例上：不能进 state——
+        # 审批暂停会把整个 state json.dumps 落库（extensions.pending），函数对象不可序列化。
+        # 同一实例贯穿 start→_loop 与 resume→续跑，检查点全程可用。
+        self._should_stop = hooks.should_stop if hooks else None
         limits = SystemSettingsStore(self.repo).effective()['agent_limits']
         context = self._assemble(scope, limits, message, history, conversation_id, permission_mode)
         tools, registry, messages = context['tools'], context['registry'], context['messages']
         run = dict(id=run_id or 'R-' + uuid.uuid4().hex, status='running', scope=dict(scope), question=message, created_at=now(), events=[], strategy='agent', degraded=[], duration_ms=0, context_characters=0, limits=dict(limits))
         state = dict(run=run, scope=dict(scope), scope_binding=fingerprint(scope), actions=[], messages=messages, tools=tools, registry=registry, evidence={}, metrics=None, calls=0, turns=0, context_chars=0, conversation_id=conversation_id, question=message, resume_loaded=self.extensions.is_private(conversation_id), config_binding=self._model_binding(), started=time.time(), partial='', permission_mode=permission_mode, timeline=[], limits=dict(limits))
         state['condition_history'] = context['condition_history']
-        # 长耗时内置工具（补JD/投递同步等）的合作式取消检查点：state 携带 should_stop，
-        # 循环边界轮询（见 job_details.run_batch / boss_import.import_applied）。
-        state['should_stop'] = hooks.should_stop if hooks else None
         # 备用渠道（529 连续过载时切换）：config 显式进 state——contextvar 不跨审批暂停的持久化往返。
         if fallback_config:
             state['fallback_config'] = dict(fallback_config)
@@ -733,7 +734,7 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             task = self.repo.create_task('boss', 'Boss 投递记录同步（对话触发）')
             try:
                 outcome = boss_import.import_applied(self.repo, task, data_dir=self.repo.data_dir,
-                                                     should_stop=state.get('should_stop'))
+                                                     should_stop=getattr(self, '_should_stop', None))
             except Exception:
                 logger.exception('对话触发的 Boss 投递同步中断')
                 outcome = {'status': 'failed', 'message': '投递记录同步中断；库里已回填的记录不受影响。'}
@@ -814,7 +815,7 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             task = self.repo.create_task('job_details', identity['name'] + ' 完整JD补采（对话）')
             try:
                 job_details.run_batch(self.repo, task, limit=args.get('limit', 5), ids=[item['id'] for item in pending],
-                                      should_stop=state.get('should_stop'))
+                                      should_stop=getattr(self, '_should_stop', None))
             finally:
                 job_details.batch_lock.release()
             return dict(status=task['status'], message=task['message'], task_id=task['id'], saved=task['count'],
@@ -1601,6 +1602,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
 
     def resume(self, run_id, approved, approval_id, hooks=None, grant=False):
         state = self.extensions.claim(run_id, approval_id)
+        # 审批后续跑复用同一取消检查点通道（见 start 的说明）。
+        self._should_stop = hooks.should_stop if hooks else None
         try:
             # A paused MCP approval cannot retain permissions after a scope edit
             # or conversation deletion. Legacy pending states have no binding
@@ -1612,7 +1615,6 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             state.setdefault('partial', '')
             state.setdefault('timeline', [])
             state.setdefault('limits', dict(AGENT_LIMIT_DEFAULTS))
-            state['should_stop'] = hooks.should_stop if hooks else None
             if 'paused_at' in state:
                 state['started'] += time.time() - state.pop('paused_at')
             if state['config_binding'] != self._model_binding():

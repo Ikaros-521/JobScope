@@ -11,7 +11,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from .interview import JD_SUMMARY_CHARS, _parse_json
+from .interview import _parse_json
 from .model_transport import output_budget
 from .settings import get_active_configs, use_config
 

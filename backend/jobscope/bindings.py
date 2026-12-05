@@ -6,7 +6,6 @@ global model_settings rows so existing setups keep working unchanged.
 """
 import json
 
-from .repository import now
 
 PURPOSES = ('agent', 'embedding', 'extraction', 'analysis')
 # agent 没有模型就没有对话，不允许关闭；embedding 另有 local；抽取/分析可以关闭。

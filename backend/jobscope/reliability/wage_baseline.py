@@ -21,7 +21,6 @@ parse() 返回 (rows, errors)：rows 是可直接入库的字典；errors 是「
 from __future__ import annotations
 
 import csv
-import io
 import math
 import re
 

@@ -13,7 +13,7 @@
 """
 import re
 
-from .repository import business_today, now
+from .repository import business_today
 
 _MONTH_RE = re.compile(r'^(\d{4})-(\d{2})$')
 
