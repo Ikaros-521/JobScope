@@ -38,6 +38,7 @@ RESOURCE_MAX_EACH = 60000
 RESOURCE_MAX_TOTAL = 240000
 ARCHIVE_MAX_BYTES = 2 * 1024 * 1024
 ARCHIVE_MAX_ENTRIES = 60
+ARCHIVE_MAX_ENTRY_BYTES = 8 * 1024 * 1024  # 单条目解压上限：压缩包本身 2MB，条目解压也不许超过此值
 HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
@@ -606,6 +607,11 @@ class ExtensionStore:
                     raise ValueError(f'Skill 压缩包最多包含 {ARCHIVE_MAX_ENTRIES} 个文件')
                 files = []
                 for info in infos:
+                    # 解压上限（2026-12-05 审计 P2）：600KB 压缩包内的条目声明解压后
+                    # 数十 MB（压缩炸弹）也会被 bundle.read 整块读进内存。
+                    if info.file_size > ARCHIVE_MAX_ENTRY_BYTES:
+                        raise ValueError(f'压缩包内 {info.filename} 解压后超过 '
+                                         f'{ARCHIVE_MAX_ENTRY_BYTES // (1024 * 1024)} MB，请精简后再导入')
                     data = bundle.read(info)
                     if b'\x00' in data:
                         text = None

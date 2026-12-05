@@ -24,8 +24,12 @@ from pathlib import Path
 
 from .repository import Repository
 
-RETENTION = 10  # 常规备份保留份数；「恢复前」安全备份另计
+RETENTION = 10  # 常规备份保留份数；「恢复前」安全备份另计（也封顶，见 PRE_RESTORE_RETENTION）
+PRE_RESTORE_RETENTION = 5  # 「恢复前」安全备份保留份数：足够反悔多次，又不无限生长
 SQLITE_HEADER = b"SQLite format 3\x00"
+# restore() 校验的本项目 schema 必备表（quick_check 只证明「没坏的 SQLite」，
+# 任意别的库也能过——覆盖活库前必须确认结构）。
+REQUIRED_TABLES = {"jobs", "evidence", "conversations", "tasks"}
 BACKUP_ID_PATTERN = re.compile(r"^jobscope-[A-Za-z0-9_-]+$")
 # restore() 自身的包体上限；请求中间件按同一常量放行 /api/backup/restore——
 # 通用 600KB 上限会把真实规模的备份包拦在端点之外（2026-12-05 实测：自导出的
@@ -138,7 +142,18 @@ class BackupStore:
                 names = archive.namelist()
                 if names != ["jobscope.sqlite3"]:
                     raise BackupError("备份包结构不符：应为仅含 jobscope.sqlite3 的 zip（由「立即备份」导出）")
-                snapshot.write_bytes(archive.read("jobscope.sqlite3"))
+                # 解压走流式并带上限（2026-12-05 审计 P2）：archive.read 会把解压结果整块
+                # 读进内存，压缩炸弹（zip 内声明超大 file_size）可以撑爆进程。
+                total = 0
+                with archive.open("jobscope.sqlite3") as source, snapshot.open("wb") as target:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > limit:
+                            raise BackupError("解压后的数据库超过 2 GB 上限，疑似压缩炸弹，拒绝处理")
+                        target.write(chunk)
             if snapshot.read_bytes()[:16] != SQLITE_HEADER:
                 raise BackupError("这不是有效的 SQLite 数据库文件")
             # quick_check 在只读连接上跑：损坏的备份在这里拦下，不进活库。
@@ -147,6 +162,13 @@ class BackupStore:
                     result = check.execute("PRAGMA quick_check").fetchone()
                     if not result or result[0] != "ok":
                         raise BackupError(f"备份完整性校验未通过：{result[0] if result else '无法读取'}")
+                    # 结构校验：quick_check 只证明「是个没坏的 SQLite」，任意别的库也能过——
+                    # 覆盖活库前必须确认是本项目 schema。
+                    tables = {row[0] for row in check.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    missing = {"jobs", "evidence", "conversations", "tasks"} - tables
+                    if missing:
+                        raise BackupError(f"备份不是本项目的数据库结构（缺少表：{'、'.join(sorted(missing))}）")
             except sqlite3.DatabaseError as exc:
                 raise BackupError(f"备份无法作为数据库打开：{exc}") from None
             safety = self.create(label="pre-restore")
@@ -174,7 +196,12 @@ class BackupStore:
         return path
 
     def _prune(self) -> None:
-        """超出保留份数时裁最旧的常规备份；「恢复前」安全备份不占常规名额。"""
-        regular = [item for item in self.list() if not item["pre_restore"]]
+        """超出保留份数时裁最旧的常规备份；「恢复前」安全备份不占常规名额，
+        但也封顶（2026-12-05 审计：此前只增不减）。"""
+        items = self.list()
+        regular = [item for item in items if not item["pre_restore"]]
         for item in regular[RETENTION:]:
+            self.delete(item["id"])
+        pre_restore = [item for item in items if item["pre_restore"]]
+        for item in pre_restore[PRE_RESTORE_RETENTION:]:
             self.delete(item["id"])

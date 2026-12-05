@@ -129,3 +129,47 @@ def test_delete_backup(client):
     backup_id = client.post('/api/backup').json()['backup']['id']
     assert client.delete(f'/api/backup/{backup_id}').json()['ok'] is True
     assert client.get(f'/api/backup/{backup_id}/download').status_code == 404
+
+
+def test_restore_rejects_foreign_schema_database(client, tmp_path):
+    # 2026-12-05 审计 P2：quick_check 只证明「没坏的 SQLite」——任意别的库也能过
+    # 并覆盖活库。恢复前必须确认是本项目 schema（必备表齐全）。
+    import io as _io
+    import sqlite3 as _sqlite3
+    foreign = tmp_path / 'foreign.sqlite3'
+    conn = _sqlite3.connect(foreign)
+    conn.execute('CREATE TABLE other (x TEXT)')
+    conn.commit()
+    conn.close()
+    buffer = _io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('jobscope.sqlite3', foreign.read_bytes())
+    result = client.post('/api/backup/restore', content=buffer.getvalue(),
+                         headers={'Content-Type': 'application/zip'})
+    assert result.status_code == 422
+    assert '本项目' in result.json()['detail']
+
+
+def test_restore_rejects_decompression_bomb(client, monkeypatch):
+    # 解压流式带上限：600KB 压缩包内声明解压后超限的条目不再被整块读进内存。
+    import io as _io
+    from jobscope import backup as backup_module
+    buffer = _io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('jobscope.sqlite3', b'0' * (3 * 1024 * 1024))  # 高度可压缩：zip 远小于 600KB
+    monkeypatch.setattr(backup_module, 'RESTORE_MAX_BYTES', 1024 * 1024)
+    with TestClient(create_app(client.app.state.repo.data_dir), raise_server_exceptions=False) as second:
+        result = second.post('/api/backup/restore', content=buffer.getvalue(),
+                             headers={'Content-Type': 'application/zip'})
+    assert result.status_code == 422
+    assert '超过' in result.json()['detail']
+
+
+def test_pre_restore_backups_are_pruned(client):
+    # 2026-12-05 审计：pre-restore 安全备份此前只增不减。裁剪后保留 PRE_RESTORE_RETENTION 份。
+    from jobscope.backup import BackupStore, PRE_RESTORE_RETENTION
+    store = BackupStore(client.app.state.repo, client.app.state.repo.data_dir)
+    for _ in range(PRE_RESTORE_RETENTION + 3):
+        store.create(label='pre-restore')
+    names = [item['name'] for item in client.get('/api/backup').json()['backups'] if 'pre-restore' in item['name']]
+    assert len(names) == PRE_RESTORE_RETENTION
