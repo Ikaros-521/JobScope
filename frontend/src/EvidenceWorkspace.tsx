@@ -217,10 +217,18 @@ export function EvidenceWorkspace({
             void run("search", () => load(1, values));
           }}
         >
-          <div>
-            <label className="field-label" htmlFor="evidence-company">
-              公司主体（精确匹配）
-            </label>
+          <div className="library-company-field">
+            <span className="label-help">
+              <label className="field-label" htmlFor="evidence-company">
+                公司主体（精确匹配）
+              </label>
+              <span
+                className="help-dot"
+                title="需输入资料库中的完整公司名；按关键词搜正文请用「来源档案」页签。"
+              >
+                ?
+              </span>
+            </span>
             <input
               id="evidence-company"
               list="known-companies"
@@ -265,28 +273,34 @@ export function EvidenceWorkspace({
             {busy === "collect" ? <span className="spinner" /> : null}
             检索巨潮公告
           </button>
-        </form>
-        <div className="library-scope">
-          <span>
-            资料筛选：{filter.company || "全部公司"}
-            {filter.q && ` · ${filter.q}`}
-          </span>
-          {(filter.company || filter.q) && (
-            <button
-              className="text-button"
-              onClick={() => {
-                setCompany("");
-                setSearch("");
-                const values = { company: "", q: "" };
-                setFilter(values);
-                void run("search", () => load(1, values));
-              }}
+          <div className="library-scope">
+            <span>
+              资料筛选：{filter.company || "全部公司"}
+              {filter.q && ` · ${filter.q}`}
+            </span>
+            {(filter.company || filter.q) && (
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => {
+                  setCompany("");
+                  setSearch("");
+                  const values = { company: "", q: "" };
+                  setFilter(values);
+                  void run("search", () => load(1, values));
+                }}
+              >
+                清除筛选
+              </button>
+            )}
+            <span
+              className="help-dot"
+              title="品牌、集团和子公司不自动合并；同一主体的不同写法在「主体归并」页签合并。"
             >
-              清除筛选
-            </button>
-          )}
-          <span>品牌、集团和子公司不自动合并；写法归并在「主体归并」</span>
-        </div>
+              ?
+            </span>
+          </div>
+        </form>
       </section>
       <div
         className="management-tabs"
@@ -467,34 +481,37 @@ export function EvidenceWorkspace({
         aria-labelledby="library-chat-tab"
       >
         <section className="paper-panel company-picker">
-          <div>
-            <label className="field-label" htmlFor="chat-company-select">
-              对话主体（精确匹配）
-            </label>
-            <div className="company-picker-row">
-              <input
-                id="chat-company-select"
-                list="known-companies"
-                value={company}
-                onChange={(event) => setCompany(event.target.value)}
-                placeholder="输入资料库中的精确公司名称"
-                maxLength={300}
-              />
-              <button
-                className="button secondary"
-                disabled={!company.trim() || company.trim() === chatCompany}
-                onClick={() => setChatCompany(company.trim())}
+          <div className="company-picker-row">
+            <span className="label-help">
+              <label className="field-label" htmlFor="chat-company-select">
+                对话主体（精确匹配）
+              </label>
+              <span
+                className="help-dot"
+                title="切换主体会另开新会话，之前的会话仍保留在左侧列表；资料筛选不会改变已锁定的对话范围。"
               >
-                确认公司
-              </button>
-            </div>
-            <p className="tiny-label">
-              切换主体会另开新会话，之前的会话仍保留在左侧列表；资料筛选不会改变已锁定的对话范围。
-            </p>
+                ?
+              </span>
+            </span>
+            <input
+              id="chat-company-select"
+              list="known-companies"
+              value={company}
+              onChange={(event) => setCompany(event.target.value)}
+              placeholder="输入资料库中的精确公司名称"
+              maxLength={300}
+            />
+            <button
+              className="button secondary"
+              disabled={!company.trim() || company.trim() === chatCompany}
+              onClick={() => setChatCompany(company.trim())}
+            >
+              确认公司
+            </button>
           </div>
           {chatCompany && (
             <span className="company-scope-chip">
-              <span>已锁定主体</span>
+              <span>已锁定</span>
               <strong>{chatCompany}</strong>
             </span>
           )}

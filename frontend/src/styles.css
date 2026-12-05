@@ -5150,24 +5150,52 @@ button.today-stat::after {
   white-space: nowrap;
 }
 .evidence-library-controls {
-  margin-bottom: 24px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
 }
 .evidence-library-controls form {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: 10px 12px;
+  margin-bottom: 0;
 }
-.evidence-library-controls form > div {
+.library-company-field {
   flex: 1;
-  min-width: 180px;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.library-company-field .field-label {
+  margin: 0;
+  white-space: nowrap;
+}
+.label-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--selected);
+  color: var(--green);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  cursor: help;
+  flex: none;
+  user-select: none;
 }
 .evidence-library-controls input {
-  width: 100%;
-}
-.evidence-library-controls .field-label {
-  margin-top: 0;
+  flex: 1;
+  min-width: 0;
 }
 .evidence-library-list .section-heading {
   flex-wrap: wrap;
@@ -5986,13 +6014,11 @@ mark.search-hit {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  color: #737373;
-  font-size: 12px;
-  line-height: 1.8;
-}
-.library-scope > span:last-child {
+  gap: 4px 12px;
   margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .company-link {
   display: inline-flex;
@@ -6021,45 +6047,46 @@ mark.search-hit {
 .company-picker {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-.company-picker > div {
-  flex: 1;
-  min-width: 260px;
-}
-.company-picker .field-label {
-  margin-top: 0;
+  align-items: center;
+  gap: 10px 12px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
 }
 .company-picker-row {
   display: flex;
-  gap: 12px;
-  max-width: 640px;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 260px;
+  max-width: 720px;
+}
+.company-picker .field-label {
+  margin: 0;
+  white-space: nowrap;
 }
 .company-picker input {
   flex: 1;
   width: 100%;
-}
-.company-picker .tiny-label {
-  margin-top: 12px;
+  min-width: 160px;
 }
 .company-scope-chip {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
   border-left: 3px solid var(--green);
   background: #f2f6f3;
   border-radius: 4px;
+  flex: none;
+  max-width: 100%;
 }
 .company-scope-chip span {
   font-size: 12px;
-  color: #525252;
+  color: var(--muted);
+  white-space: nowrap;
 }
 .company-scope-chip strong {
-  font-size: 14px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 .library-chat-panel .chat-page {
@@ -6326,9 +6353,6 @@ mark.search-hit {
   }
   .pagination button {
     min-height: 44px;
-  }
-  .library-scope > span:last-child {
-    margin-left: 0;
   }
   .company-link {
     min-height: 44px;
@@ -8776,11 +8800,11 @@ mark.search-hit {
     flex-shrink: 0;
   }
   .main-workbench .evidence-library-controls {
-    margin-bottom: 10px;
+    margin-bottom: 8px;
   }
   .main-workbench .evidence-library-controls form {
     gap: 10px;
-    margin-bottom: 6px;
+    margin-bottom: 0;
   }
   .main-workbench .evidence-library-controls input {
     min-height: 0;
@@ -8790,8 +8814,8 @@ mark.search-hit {
     min-height: 36px;
     padding: 6px 12px;
   }
-  .main-workbench .library-scope {
-    margin-top: 4px;
+  .main-workbench .company-picker {
+    margin-bottom: 8px;
   }
   .main-workbench .management-tabs {
     gap: 16px;
