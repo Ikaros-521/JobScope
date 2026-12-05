@@ -3,6 +3,8 @@
 不碰网络、不开浏览器：httpx 客户端与无头阅读器全部打桩，断言的是引擎阶梯、
 解析、SSRF 防线、缓存限速、诚实降级与 Agent 工具层的分发契约。
 """
+import ipaddress
+import json
 import sys
 from pathlib import Path
 
@@ -18,9 +20,9 @@ from jobscope.repository import Repository
 # ---------------------------------------------------------------- 桩件
 
 class FakeResponse:
-    def __init__(self, status_code=200, payload=b'', content_type='text/html; charset=utf-8', url='https://fake.example/x'):
+    def __init__(self, status_code=200, payload=b'', content_type='text/html; charset=utf-8', url='https://fake.example/x', headers=None):
         self.status_code = status_code
-        self.headers = {'content-type': content_type}
+        self.headers = {'content-type': content_type, **(headers or {})}
         self.url = url
         self._payload = payload
 
@@ -87,6 +89,18 @@ def clean(monkeypatch):
     """清缓存 + 关闸门等待，隔离模块级状态，测试不出网也不等待。"""
     web_research._CACHE.clear()
     monkeypatch.setattr(web_research, 'GATE_INTERVAL', 0.0)
+
+
+@pytest.fixture
+def fake_dns(monkeypatch):
+    """离线解析桩：域名一律解析到公网 IP，IP 字面量原样返回——跳转的公网校验照常生效。"""
+    def fake_getaddrinfo(host, *args, **kwargs):
+        try:
+            addr = str(ipaddress.ip_address(host))
+        except ValueError:
+            addr = '93.184.216.34'
+        return [(2, 1, 6, '', (addr, 0))]
+    monkeypatch.setattr(web_research.socket, 'getaddrinfo', fake_getaddrinfo)
 
 
 # ---------------------------------------------------------------- 搜索阶梯与解析
@@ -430,3 +444,57 @@ def test_source_nudge_integration(tmp_path, monkeypatch):
         assert len(calls) == 3  # 封底触发了一次补稿轮
         reminder = calls[2]['messages'][-1]
         assert reminder['role'] == 'user' and '来源 URL' in reminder['content'] and 'system-reminder' in reminder['content']
+
+
+# ---------------------------------------------------------------- 重定向逐跳校验（2026-12-05 SSRF 修复）
+
+LONG_BODY = ('<html><head><title>落地页</title></head><body>' + '正常文章内容，长度越过拦截判定门槛。' * 60 + '</body></html>').encode('utf-8')
+
+
+def test_read_refuses_redirect_to_loopback(clean, fake_dns):
+    # 公网页 302 到本机应用 API：旧实现 follow_redirects=True 会在首跳校验后照取照读（SSRF）。
+    fc = FakeClient([FakeResponse(302, headers={'location': 'http://127.0.0.1:8765/api/health'})])
+    outcome = web_research.read('https://public.example/redirect', client=fc)
+    assert outcome['status'] == 'failed'
+    assert '不是公网地址' in outcome['note']
+    assert fc.calls == ['https://public.example/redirect']  # 未向回环发起任何请求
+
+
+def test_read_refuses_redirect_to_private_ip(clean, fake_dns):
+    fc = FakeClient([FakeResponse(302, headers={'location': 'http://192.168.1.1/router'})])
+    outcome = web_research.read('https://public.example/x', client=fc)
+    assert outcome['status'] == 'failed'
+    assert '不是公网地址' in outcome['note']
+    assert fc.calls == ['https://public.example/x']
+
+
+def test_read_follows_public_redirect_chain(clean, fake_dns):
+    # 公网→公网的正常跳转链仍然可用：相对 Location 解析、最终 URL 如实上报。
+    fc = FakeClient([
+        FakeResponse(301, headers={'location': '/target'}),
+        FakeResponse(302, headers={'location': 'https://final.example/land'}),
+        FakeResponse(200, payload=LONG_BODY, url='https://final.example/land'),
+    ])
+    outcome = web_research.read('https://public.example/start', client=fc)
+    assert outcome['status'] == 'completed'
+    assert outcome['url'] == 'https://final.example/land'
+    assert fc.calls == ['https://public.example/start', 'https://public.example/target', 'https://final.example/land']
+
+
+def test_read_stops_at_redirect_hop_limit(clean, fake_dns):
+    fc = FakeClient([FakeResponse(302, headers={'location': f'https://hop{i}.example/x'}) for i in range(6)])
+    outcome = web_research.read('https://public.example/start', client=fc)
+    assert outcome['status'] == 'failed'
+    assert '超过 5 跳' in outcome['note']
+    assert len(fc.calls) == 6
+
+
+def test_read_browser_fallback_rejects_private_final_url(clean, fake_dns):
+    # http 直读被拦 → 无头兜底打开后页面自己 302 到内网：最终落点非公网，正文一律不采信。
+    fc = FakeClient([FakeResponse(403)])
+    stub = FakeBrowserModule(read_result=dict(status='completed', url='http://127.0.0.1:8765/api/resume',
+                                              title='内部', text='机密内容' * 100))
+    outcome = web_research.read('https://public.example/waf', client=fc, browser_module=stub)
+    assert outcome['status'] == 'failed'
+    assert '非公网' in outcome['note']
+    assert '机密内容' not in json.dumps(outcome, ensure_ascii=False)

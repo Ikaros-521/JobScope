@@ -16,7 +16,7 @@ import re
 import socket
 import threading
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
 
@@ -121,11 +121,15 @@ _CLIENT = None
 
 
 def _shared_client():
-    """进程级共享客户端：Baidu 的 BAIDUID 等 cookie 跨调用复用，省一次首页预热。"""
+    """进程级共享客户端：Baidu 的 BAIDUID 等 cookie 跨调用复用，省一次首页预热。
+
+    follow_redirects 必须关（2026-12-05 SSRF 修复）：自动跳转只在首跳过公网校验，
+    公网页 302 到回环/内网地址会被照取照读。重定向由 _fetch_page 逐跳手动跟随，
+    每一跳都重新过 _public_http_url。"""
     global _CLIENT
     with _CLIENT_LOCK:
         if _CLIENT is None:
-            _CLIENT = httpx.Client(timeout=20, follow_redirects=True, trust_env=False, headers=_HEADERS)
+            _CLIENT = httpx.Client(timeout=20, follow_redirects=False, trust_env=False, headers=_HEADERS)
         return _CLIENT
 
 
@@ -182,22 +186,41 @@ def _decode(payload, content_type=''):
     return payload.decode('utf-8', errors='replace')
 
 
+# 重定向逐跳手动跟随：每一跳都重新过公网校验（SSRF 防线的第二半，2026-12-05）。
+_MAX_REDIRECT_HOPS = 5
+_REDIRECT_CODES = {301, 302, 303, 307, 308}
+
+
 def _fetch_page(client, url, max_bytes):
-    """单次通过：流式读取带字节上限。429→backoff，401/403→challenge，其余非 2xx→failed。"""
-    with client.stream('GET', url) as response:
-        if response.status_code == 429:
-            return dict(code=429)
-        if response.status_code in (401, 403):
-            return dict(code=response.status_code)
-        if response.status_code >= 400:
-            return dict(code=response.status_code)
-        buffer = bytearray()
-        for chunk in response.iter_bytes(65536):
-            buffer.extend(chunk)
-            if len(buffer) >= max_bytes:
-                break
-        return dict(code=response.status_code, payload=bytes(buffer),
-                    content_type=response.headers.get('content-type', ''), url=str(response.url))
+    """逐跳手动跟随重定向（每跳重新校验公网地址），流式读取带字节上限。
+    429→backoff，401/403→challenge，其余非 2xx→failed；跳转被拒/超跳数带 blocked 说明返回。"""
+    current = url
+    for hop in range(_MAX_REDIRECT_HOPS + 1):
+        with client.stream('GET', current) as response:
+            if response.status_code in _REDIRECT_CODES:
+                location = (response.headers.get('location') or '').strip()
+                if not location:
+                    return dict(code=response.status_code, blocked=f'HTTP {response.status_code} 跳转缺少 Location，已停止跟随')
+                if hop >= _MAX_REDIRECT_HOPS:
+                    return dict(code=response.status_code, blocked=f'重定向超过 {_MAX_REDIRECT_HOPS} 跳，已停止跟随')
+                try:
+                    current = _public_http_url(urljoin(current, location))
+                except ValueError as exc:
+                    return dict(code=response.status_code, blocked=f'重定向目标不是公网地址，已拒绝跟随（{exc}）')
+                continue
+            if response.status_code == 429:
+                return dict(code=429)
+            if response.status_code in (401, 403):
+                return dict(code=response.status_code)
+            if response.status_code >= 400:
+                return dict(code=response.status_code)
+            buffer = bytearray()
+            for chunk in response.iter_bytes(65536):
+                buffer.extend(chunk)
+                if len(buffer) >= max_bytes:
+                    break
+            return dict(code=response.status_code, payload=bytes(buffer),
+                        content_type=response.headers.get('content-type', ''), url=str(response.url))
 
 
 def _site(url):
@@ -423,6 +446,10 @@ def _read_http(client, url, max_chars):
         return dict(status='failed', url=url, title='', text='', engine='http', truncated=False,
                     note=f'网页请求失败（{type(exc).__name__}），可尝试其他来源或换通路')
     code = page['code']
+    if page.get('blocked'):
+        # 跳转被公网校验拒绝/超跳数：如实按失败上报，不返回跳转链上的任何正文。
+        return dict(status='failed', url=url, title='', text='', engine='http', truncated=False,
+                    note=page['blocked'])
     if code == 429:
         return dict(status='backoff', url=url, title='', text='', engine='http', truncated=False,
                     note='目标站点限流（429），请稍后再试该来源')
@@ -479,8 +506,17 @@ def read(url, *, max_chars=8000, client=None, browser_module=None, data_dir=None
             logger.warning('无头浏览器阅读兜底失败 type=%s（详情不落日志）', type(exc).__name__)
             reader = None
         if isinstance(reader, dict) and reader.get('status') == 'completed' and (reader.get('text') or '').strip():
+            # 浏览器自己处理跳转，最终落点可能不是入口 URL：拿到的最终地址必须再过公网校验，
+            # 不合格（如公网页 302 到内网）一律不采信其正文。
+            final_url = str(reader.get('url') or safe_url)
+            try:
+                _public_http_url(final_url)
+            except ValueError as exc:
+                logger.warning('web_read 浏览器兜底最终落点非公网（%s），拒绝采信正文：%s', final_url[:120], exc)
+                return dict(status='failed', url=final_url, title='', text='', engine='http', truncated=False,
+                            note='页面重定向到了非公网地址，已拒绝读取其内容')
             text, suspect = _screen_untrusted(reader['text'])
-            payload = dict(status='completed', url=reader.get('url') or safe_url,
+            payload = dict(status='completed', url=final_url,
                            title=_screen_untrusted(reader.get('title') or '')[0][:200],
                            text=text, truncated=bool(reader.get('truncated', len(text) >= max_chars)),
                            engine='browser', note='http 直读被拦或正文过短，已走无头浏览器兜底')

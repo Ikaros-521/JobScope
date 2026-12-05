@@ -632,7 +632,10 @@ def reader_read(url, *, timeout=30, max_chars=10000, data_dir=None):
                 time.sleep(1.5)
                 payload = tab.run_js(READER_READ_JS, max_chars) or payload
             text = str(payload.get('text') or '')
-            return dict(status='completed', url=url, title=str(payload.get('title') or '')[:200],
+            # 返回浏览器实际落点而非入口 URL：跳转由浏览器自己处理，调用方（web_research）
+            # 要拿最终地址过公网校验，否则公网页 302 到内网的正文会被照读。
+            final_url = str(getattr(tab, 'url', '') or url)
+            return dict(status='completed', url=final_url, title=str(payload.get('title') or '')[:200],
                         text=text, truncated=len(text) >= max_chars, engine='browser')
         finally:
             try:
