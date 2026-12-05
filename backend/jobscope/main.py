@@ -424,10 +424,23 @@ def create_app(data_dir=None):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             length = request.headers.get("content-length")
             path = request.url.path
+            # 上限逐端点对齐其自身语义：中间件只做提前拦截（省得先把大 body 读进内存），
+            # 上限值必须与端点自身的校验一致，否则端点声明的容量会被这里静默腰斩
+            # （2026-12-05 审计：知识库上传/备份还原/技能包都被 600KB 误伤，413 到不了端点）。
             if request.method == 'POST' and path == '/api/resume/import':
                 maximum, too_large = 10 * 1024 * 1024, '文件超过 10 MB，请压缩或缩减后导入'
             elif request.method == 'POST' and path == '/api/asr/transcribe':
                 maximum, too_large = MAX_ASR_AUDIO_BYTES, '录音文件过大（上限 25 MB），请分段录制'
+            elif request.method == 'POST' and (path == '/api/knowledge/upload'
+                    or (path.startswith('/api/knowledge/imports/') and path.endswith('/files'))):
+                from .kb_import import KB_MAX_FILE_BYTES
+                maximum, too_large = KB_MAX_FILE_BYTES, f'文件超过 {KB_MAX_FILE_BYTES // (1024 * 1024)} MB，请压缩或拆分后导入'
+            elif request.method == 'POST' and path == '/api/backup/restore':
+                from .backup import RESTORE_MAX_BYTES
+                maximum, too_large = RESTORE_MAX_BYTES, '备份包超过 2 GB，拒绝处理'
+            elif request.method == 'POST' and path == '/api/agent/skills/archive':
+                from .extensions import ARCHIVE_MAX_BYTES
+                maximum, too_large = ARCHIVE_MAX_BYTES, 'zip 包超过 2 MB，请精简后再导入'
             else:
                 maximum, too_large = 600000, '请求超过大小限制'
             if length and (not length.isdigit() or int(length) > maximum):

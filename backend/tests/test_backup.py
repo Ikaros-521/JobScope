@@ -3,6 +3,7 @@
 全部 tmp_path 隔离，不触碰真实 .data。
 """
 import io
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -68,6 +69,22 @@ def test_restore_round_trip_replaces_content_and_keeps_safety_backup(client, tmp
         # 恢复前自动落了安全备份：岗位B 那份旧库还在备份目录里，可反悔。
         names = [item['name'] for item in second.get('/api/backup').json()['backups']]
         assert any('pre-restore' in name for name in names)
+
+
+def test_restore_accepts_realistic_backup_over_600kb(client):
+    # 2026-12-05 回归：通用 600KB 请求上限曾把应用自导出的备份包拦在 /api/backup/restore
+    # 之外（真实库 22MB，应用内恢复完全不可用）。该端点上限已豁免为备份模块自身的 2GB。
+    repo = client.app.state.repo
+    blob = os.urandom(100_000).hex() * 8  # ~1.6MB 近不可压文本，zip 不会缩回 600KB 以下
+    for i in range(4):
+        repo.save_evidence(dict(title=f'填充{i}', company='审计填充', kind='user_material', text=blob), 'audit')
+    backup_id = client.post('/api/backup').json()['backup']['id']
+    packed = client.get(f'/api/backup/{backup_id}/download').content
+    assert len(packed) > 600_000, f'测试前置失效：备份包只有 {len(packed)} 字节，压得太小测不到上限'
+    result = client.post('/api/backup/restore', content=packed, headers={'Content-Type': 'application/zip'})
+    assert result.status_code == 200, result.text
+    assert result.json()['restored'] is True
+    assert len(client.app.state.repo.evidence()) >= 4
 
 
 def test_restore_rejects_foreign_archives(client):

@@ -27,6 +27,10 @@ from .repository import Repository
 RETENTION = 10  # 常规备份保留份数；「恢复前」安全备份另计
 SQLITE_HEADER = b"SQLite format 3\x00"
 BACKUP_ID_PATTERN = re.compile(r"^jobscope-[A-Za-z0-9_-]+$")
+# restore() 自身的包体上限；请求中间件按同一常量放行 /api/backup/restore——
+# 通用 600KB 上限会把真实规模的备份包拦在端点之外（2026-12-05 实测：自导出的
+# 1.8MB 备份包被 413，应用内恢复对真实数据不可用）。
+RESTORE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class BackupError(ValueError):
@@ -125,7 +129,7 @@ class BackupStore:
         备份内容在内存/临时文件中校验（SQLite 文件头 + quick_check），通过才动活库；
         全程不按原名解包，避免任何路径覆盖到活库。
         """
-        limit = 2 * 1024 * 1024 * 1024
+        limit = RESTORE_MAX_BYTES
         if len(data) > limit:
             raise BackupError("备份包超过 2 GB，拒绝处理")
         snapshot = self.data_dir / f"restore-{_now_stamp()}.sqlite3"

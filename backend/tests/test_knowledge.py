@@ -464,3 +464,22 @@ def test_import_stage_concurrent_uploads_serialize(client):
     assert all(item['state'] == 'staged' for item in state['files'])
     assert state['message'] == f'已上传 {len(names)}/{len(names)} 个文件'
     client.post(f"/api/knowledge/imports/{task['id']}/cancel")
+
+
+def test_upload_and_stage_over_600kb_pass_middleware(client):
+    # 2026-12-05 回归：通用 600KB 请求上限曾把知识库两条上传通路拦在端点之外
+    # （端点自身上限 100MB）。中间件已按端点语义豁免，700KB 应直达到端点并成功。
+    big = ('# 大文档\n\n' + '正文内容。' * 100_000).encode('utf-8')
+    assert len(big) > 600_000
+    outcome = upload_kb(client, 'big.md', big)
+    assert outcome.status_code == 200, outcome.text
+    assert outcome.json()['entry']['id']
+    task = client.post('/api/knowledge/imports', json=dict(names=['staged.md']))
+    assert task.status_code == 200, task.text
+    task_id = task.json()['id']
+    staged = client.post(f'/api/knowledge/imports/{task_id}/files', params={'index': 0, 'filename': 'staged.md'},
+                         content=b'x' * 700_000, headers={'Content-Type': 'application/octet-stream'})
+    assert staged.status_code == 200, staged.text
+    state = client.get(f'/api/knowledge/imports/{task_id}').json()
+    assert state['files'][0]['state'] == 'staged'
+    client.post(f'/api/knowledge/imports/{task_id}/cancel')
