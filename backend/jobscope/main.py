@@ -1,7 +1,6 @@
 """Local FastAPI service. Run on 127.0.0.1; API never accepts cookies."""
 
 import importlib
-import json
 import logging
 import os
 import subprocess
@@ -31,7 +30,7 @@ from .resume_optimize_runs import ResumeOptimizeManager
 from .compress_runs import CompressManager
 from .run_registry import event_stream
 from .backup import BackupError, BackupStore
-from .chat import answer_question, model_configured
+from .chat import model_configured
 from .chat_runs import GLOBAL_SCOPE, RunManager
 from . import asr
 from . import tts
@@ -55,7 +54,7 @@ from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpe
 from .repository import Repository, business_today, now
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
-from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_model_config, get_purpose_config, purpose_configured, use_config
+from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_purpose_config, purpose_configured, use_config
 
 
 setup_logs()
@@ -64,8 +63,7 @@ logger = logging.getLogger(__name__)
 
 # 上下文压缩摘要的常量与实现已迁 compress_runs（2026-11-28 审计 P1-4）；
 # 测试从 main 导入的符号经此再导出保持兼容。
-from .compress_runs import (SUMMARY_CHUNK_CHARS, SUMMARY_MAX_CHARS, SUMMARY_SYSTEM,
-                            _summary_chunks, summarise_messages)  # noqa: F401
+from .compress_runs import (_summary_chunks, summarise_messages)  # noqa: F401
 
 
 class StaticGZipMiddleware(GZipMiddleware):
@@ -2202,9 +2200,8 @@ def create_app(data_dir=None):
     # ── 个人资料库（2026-11-17）：完整版个人材料 + 求职偏好申报，简历工坊优化时按需取材 ──
     # 条目是用户手写的第一手事实；「我的简历」保持可为适配篇幅而删减的版本，两者分离。
     # preference 类（求职偏好）注入方向不同：启用即进评估事实池（见 preference_statements），
-    # 不作工坊扩写素材。
-
-    PROFILE_CATEGORIES = ('project', 'work', 'gap', 'education', 'skill', 'cert', 'award', 'preference', 'other')
+    # 不作工坊扩写素材。合法类别全集：project / work / gap / education / skill / cert /
+    # award / preference / other（保存侧校验与前端枚举同口径）。
 
     @app.get('/api/profile-entries')
     def list_profile_entries(enabled_only: bool = Query(default=False)):

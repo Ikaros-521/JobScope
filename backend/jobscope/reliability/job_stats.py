@@ -239,8 +239,8 @@ def pay_analysis(jobs, names, baselines=()):
     else:
         # 分不出可比层：全零统计量，让闸门缺口说清「分层凑不齐」，而不是无声无息。
         value = dict(ratio=0, company_jobs=0, city_jobs=0)
-    lines = [f'pay_vs_city_median 口径：按职类、经验要求、学历要求分层对比已存岗位的月薪报价中位数，'
-             f'单条报价取区间中点，年薪、时薪与外币报价不计入。']
+    lines = ['pay_vs_city_median 口径：按职类、经验要求、学历要求分层对比已存岗位的月薪报价中位数，'
+             '单条报价取区间中点，年薪、时薪与外币报价不计入。']
     lines.extend(f'第 {index} 层 {line}' for index, line in enumerate(detail, 1))
     if excluded:
         lines.append('另有' + '、'.join(excluded) + '，未参与对比。')

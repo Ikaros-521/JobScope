@@ -56,7 +56,7 @@ def _fallback(job, kind, days):
         body = '您好，看到贵司「{}」岗位，与我的背景比较匹配{}。方便的话想进一步沟通，谢谢！'.format(
             job.get('title', ''), f'（{tags}）' if tags else '')
     else:
-        waited = f'前一段时间' if not days else f'{days} 天前'
+        waited = '前一段时间' if not days else f'{days} 天前'
         body = '您好，{}投递了贵司「{}」岗位，想跟进一下进展。如需补充材料或安排沟通，我随时方便，谢谢！'.format(
             waited, job.get('title', ''))
     return body

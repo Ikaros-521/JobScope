@@ -101,7 +101,7 @@ def _handler():
         import colorlog
     except ImportError:
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(logging.Formatter(_PLAIN_FORMAT))
+        handler.setFormatter(logging.Formatter(_FORMAT))
         return handler
     handler = colorlog.StreamHandler(sys.stderr)  # Windows 下用 colorama 转义到终端。
     handler.setFormatter(colorlog.ColoredFormatter(

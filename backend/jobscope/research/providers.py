@@ -1,7 +1,6 @@
 """Bounded HTTP adapters. No implicit third-party provider or hidden credentials."""
 import hashlib
 import json
-import os
 import re
 import threading
 

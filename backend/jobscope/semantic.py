@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 from .analysis import analyze, parse_resume
-from .chat import validate_model_url
 
 logger = logging.getLogger(__name__)
 

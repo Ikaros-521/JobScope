@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_chat_runs import (client, configure, join_worker, stream_final, await_run)
+from test_chat_runs import (configure, join_worker, stream_final, await_run)
 
 from jobscope import chat_memory
 from jobscope.chat_memory import (CONSOLIDATE_THRESHOLD, EXTRACT_ITEM_CHARS,

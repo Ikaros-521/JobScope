@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    # 锁文件由 Windows 开发环境 freeze 生成（含 pywin32 等 Windows 专属包），
+    # CI 与开发环境同平台，避免约束集在别的 OS 上不可解析。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'  # 与开发 venv 一致；3.10 已过安全支持期，升级见审计遗留
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -r backend/requirements.txt -c backend/requirements-lock.txt
+      - name: Lint (hard errors only)
+        run: |
+          pip install ruff==0.17.6
+          ruff check backend/jobscope backend/tests scripts evals
+      - name: Retrieval quality gate
+        run: |
+          python evals/run.py --check
+      - name: Tests
+        env:
+          JOBSCOPE_DISABLE_AUTO_SYNC: '1'
+        run: |
+          python -m pytest backend/tests -q --tb=short

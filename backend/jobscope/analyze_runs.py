@@ -71,7 +71,7 @@ class AnalyzeManager:
             logger.warning('评估适配失败 job=%s「%s」：%s', job['id'], job['title'], exc)
             handle.error = str(exc)
             handle.push('error', dict(message=str(exc)))
-        except Exception as exc:  # 未预期异常也要让前端解锁，不能让 run 卡在“分析中”。
+        except Exception:  # 未预期异常也要让前端解锁，不能让 run 卡在“分析中”。
             logger.exception('评估适配异常 job=%s「%s」', job['id'], job['title'])
             handle.error = '评估适配发生意外错误，详情见运行日志'
             handle.push('error', dict(message=handle.error))

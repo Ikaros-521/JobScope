@@ -284,7 +284,6 @@ def test_import_task_full_flow_stages_processes_and_cleans_up(client):
     doc = client.get(f"/api/knowledge/{imported[0]['entry_id']}").json()
     assert doc['title'] == '指南一' and doc['source'] == 'upload'
     # 暂存目录已清理
-    import tempfile
     assert not (client.app.state.repo.data_dir / 'knowledge_imports' / task['id']).exists()
 
 

@@ -4,7 +4,7 @@ import logging
 import time
 import uuid
 
-from ..chat import answer_question, citation, model_configured
+from ..chat import answer_question, citation
 from ..repository import now
 from .index import ResearchIndex, scope_clause
 from .providers import EmbeddingProvider, model_plan

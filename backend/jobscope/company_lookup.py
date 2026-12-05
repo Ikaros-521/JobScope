@@ -245,7 +245,7 @@ def collect(channel, company, *, browser_module, data_dir=None):
         launched = str(started.get('message') or '')
         if not browser_module._connection(data_dir):
             return _outcome('needs_login', launched or
-                            f'项目浏览器未能启动；请确认本机已安装项目浏览器依赖后重试。')
+                            '项目浏览器未能启动；请确认本机已安装项目浏览器依赖后重试。')
     with browser_module.session_lock(data_dir) as acquired:
         if not acquired:
             # 会话被占用就退让，不排队、不抢占——同一时刻只允许一个浏览器任务。
@@ -256,7 +256,7 @@ def collect(channel, company, *, browser_module, data_dir=None):
             logger.exception('接入项目浏览器失败：%s「%s」', channel, keyword)
             return _outcome('failed', '无法接入项目浏览器会话；请确认它仍在运行后重试。')
         if tab is None:
-            return _outcome('needs_login', f'项目浏览器会话已中断，请重新发起本次查询。'
+            return _outcome('needs_login', '项目浏览器会话已中断，请重新发起本次查询。'
                             + (f'（{launched}）' if launched else ''))
         try:
             cards, markers = _read_cards(tab, spec, keyword)

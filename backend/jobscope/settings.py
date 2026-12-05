@@ -294,7 +294,7 @@ class ModelSettings:
 
     def _probe(self, target, config):
         """一次连接探测：embedding 返回向量维度，llm 只要求有效回答；失败抛原始异常。"""
-        from .model_transport import complete, OutputLimitError, output_budget
+        from .model_transport import complete, output_budget
         if target == 'embedding':
             from .research.providers import EmbeddingProvider
             vectors = EmbeddingProvider(config=config).embed(['连接测试'])
