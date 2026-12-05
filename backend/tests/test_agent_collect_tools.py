@@ -551,3 +551,18 @@ def test_signal_extract_reads_pipeline_signals_as_dicts(agent, monkeypatch):
     assert result['status'] == 'completed' and result['accepted'] == 1 and result['task_id'] == 'T-2'
     assert result['signals'] == [dict(rule='team_size_statement', value={'size': 50})]
     assert result['citable_evidence'] == []
+
+
+def test_skill_archive_rejects_oversized_entry(tmp_path):
+    # 2026-12-05 审计 P2：压缩包 600KB 内的单条目声明解压后超大（压缩炸弹）要被拦下。
+    import io as _io
+    import zipfile as _zipfile
+    from jobscope.extensions import ExtensionStore
+    from jobscope.repository import Repository
+    store = ExtensionStore(Repository(tmp_path))
+    buffer = _io.BytesIO()
+    with _zipfile.ZipFile(buffer, 'w', _zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr('SKILL.md', '正常内容')
+        bundle.writestr('bomb.txt', b'0' * (20 * 1024 * 1024))  # 解压 20MB，压缩后极小
+    with pytest.raises(ValueError, match='解压后超过'):
+        store.save_skill_archive(buffer.getvalue())

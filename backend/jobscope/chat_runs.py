@@ -209,6 +209,7 @@ class RunManager:
             # 备用渠道（529 连续过载时切换，2026-11-25）：默认空=不降级；解析失败/渠道缺失静默跳过——
             # 备用渠道是韧性增强，它的坏配置不能把正常发起的对话一起拦下来。
             fallback_llm = None
+            fallback_channel = ''
             if mode == 'general':
                 try:
                     fallback_channel = SystemSettingsStore(self.repo).effective().get('agent_fallback_channel') or ''
@@ -238,8 +239,10 @@ class RunManager:
             history = list(history)
             handle = RunHandle('R-' + uuid.uuid4().hex, conversation_id, config, scope)
             handle.streaming = background
-            # 备用渠道 config 挂 handle：worker 线程启动后经 start(fallback_config=…) 传给 Agent。
+            # 备用渠道 config 挂 handle：worker 线程启动后经 start(fallback_config=…) 传给 Agent；
+            # 渠道 id 单独挂——审批暂停会把 state 落库，key 不落库，续跑时按 id 从渠道重解。
             handle.fallback_llm = fallback_llm
+            handle.fallback_channel_id = fallback_channel if fallback_llm else ''
             user_message = self.repo.append_messages(conversation_id, [dict(role='user', content=message)])[0]
             if title:
                 self.repo.ensure_title(conversation_id, scope, title)
@@ -337,7 +340,7 @@ class RunManager:
             # usage_trace 与 use_config 同处挂上：台账按会话归属（含收尾的记忆提取）。
             with use_config(handle.config), usage_trace(conversation_id=handle.conversation_id):
                 if mode == 'general':
-                    result = GeneralAgent(self.repo).start(message, history, handle.conversation_id, self._hooks(handle), run_id=handle.id, scope=handle.scope, permission_mode=permission_mode, fallback_config=getattr(handle, 'fallback_llm', None))
+                    result = GeneralAgent(self.repo).start(message, history, handle.conversation_id, self._hooks(handle), run_id=handle.id, scope=handle.scope, permission_mode=permission_mode, fallback_config=getattr(handle, 'fallback_llm', None), fallback_channel_id=getattr(handle, 'fallback_channel_id', None))
                 else:
                     from .research.agent import ResearchAgent
                     saved = self.repo.resume()

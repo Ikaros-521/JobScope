@@ -26,7 +26,10 @@ def retrieve(index, plan, scope, provider=None, limit=8, budget=18000):
     if scope['kind'] != 'global':
         # Colloquial prompts ("这是个什么公司") may carry zero searchable terms. The SQL
         # clause already restricts candidates to this company, so its own name is the
-        # strongest safe recall signal there.
+        # strongest safe recall signal there. 刻意设计（8b1bf8d）：公司名无条件进 MATCH，
+        # 口语/垃圾查询在窄范围内也能召回本公司证据（test_colloquial_* 钉死）。代价是
+        # 离题查询（如「蛋白质折叠」）也会返回本公司材料——「空结果」契约只在 global
+        # 范围强制（评测 gold negative_* 均 global），窄范围的噪声由模型按相关性行事。
         company_tokens = set(tokenize(scope['company']))
         terms += [token for token in company_tokens if token not in terms]
     hits = []
