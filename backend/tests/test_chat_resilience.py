@@ -10,7 +10,8 @@ import json
 import httpx
 from fastapi.testclient import TestClient
 
-from test_chat_runs import (FakeStream, await_run, configure, join_worker,
+# client 是 pytest fixture 再导出（按参数名解析），ruff F401 视角的「未用」是误报，勿删。
+from test_chat_runs import (FakeStream, await_run, client, configure, join_worker,  # noqa: F401
                             read_stream, sse_chunk, stored_messages, stream_final,
                             stream_tool)
 

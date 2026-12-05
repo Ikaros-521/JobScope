@@ -13,7 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_chat_runs import (configure, join_worker, stream_final, await_run)
+# client 是 pytest fixture 再导出（按参数名解析），ruff F401 视角的「未用」是误报，勿删。
+from test_chat_runs import (client, configure, join_worker, stream_final, await_run)  # noqa: F401
 
 from jobscope import chat_memory
 from jobscope.chat_memory import (CONSOLIDATE_THRESHOLD, EXTRACT_ITEM_CHARS,

@@ -66,7 +66,8 @@ logger = logging.getLogger(__name__)
 
 # 上下文压缩摘要的常量与实现已迁 compress_runs（2026-11-28 审计 P1-4）；
 # 测试从 main 导入的符号经此再导出保持兼容。
-from .compress_runs import (_summary_chunks, summarise_messages)  # noqa: F401
+from .compress_runs import (SUMMARY_CHUNK_CHARS, SUMMARY_MAX_CHARS, SUMMARY_SYSTEM,
+                            _summary_chunks, summarise_messages)  # noqa: F401
 
 
 class StaticGZipMiddleware(GZipMiddleware):
