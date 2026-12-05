@@ -362,7 +362,7 @@ def test_note_vault_import_tools_list_read_write_and_idempotent_rerun(client, mo
                                    tool('vault_read', {'path': str(vault), 'rel_path': '工作/alpha.md'}),
                                    tool('profile_import_write', entries_payload),
                                    final('已导入 1 条资料条目。')])
-    result = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '导入我的笔记'}).json()
+    result = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': f'导入我的笔记，目录：{vault}'}).json()
     assert result['mode'] == 'agent' and {e['tool'] for e in result['trace']['events']} >= {'vault_list', 'vault_read', 'profile_import_write'}
     listing = json.loads(calls[1]['messages'][-1]['content'])
     assert listing['total'] == 1 and listing['files'][0]['rel_path'] == '工作/alpha.md'
@@ -373,7 +373,7 @@ def test_note_vault_import_tools_list_read_write_and_idempotent_rerun(client, mo
     assert len(saved) == 1 and saved[0]['title'] == 'Alpha 项目' and saved[0]['source'].endswith('::工作/alpha.md')
     # 同一笔记重导：锚点命中原位更新，不产生新条目。
     scripted(monkeypatch, [tool('profile_import_write', entries_payload), final('已原位更新。')])
-    rerun = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '重新导入'}).json()
+    rerun = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': f'重新导入 {vault}'}).json()
     assert rerun['trace']['status'] == 'completed'
     again = client.get('/api/profile-entries').json()['entries']
     assert len(again) == 1 and again[0]['id'] == saved[0]['id']
@@ -392,7 +392,7 @@ def test_note_vault_import_takes_over_legacy_anchor_entries(client, monkeypatch,
                                             source=legacy_anchor(given, 'note.md')))
     payload = dict(path=str(given), entries=[dict(rel_path='note.md', category='work', title='新条目', content='新内容')])
     scripted(monkeypatch, [tool('profile_import_write', payload), final('已更新。')])
-    client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '重导'}).json()
+    client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': f'重导 {given}'}).json()
     entries = client.get('/api/profile-entries').json()['entries']
     assert len(entries) == 1 and entries[0]['id'] == existing['id'] and entries[0]['title'] == '新条目'
     assert entries[0]['source'] == vault_anchor(Path(str(vault)), 'note.md')
@@ -403,11 +403,12 @@ def test_note_vault_import_rejects_bad_category_and_missing_dir(client, monkeypa
     configure(client)
     calls = scripted(monkeypatch, [tool('profile_import_write', {'path': str(tmp_path), 'entries': [
         dict(rel_path='x.md', category='bogus', title='T', content='C')]}), final('参数有误。')])
-    client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '导入'}).json()
+    client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': f'导入 {tmp_path}'}).json()
     assert 'error' in json.loads(calls[1]['messages'][-1]['content'])
     assert client.get('/api/profile-entries').json()['entries'] == []
-    calls_missing = scripted(monkeypatch, [tool('vault_list', {'path': str(tmp_path / '不存在')}), final('目录不存在。')])
-    missing = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '导入'}).json()
+    missing_path = str(tmp_path / '不存在')
+    calls_missing = scripted(monkeypatch, [tool('vault_list', {'path': missing_path}), final('目录不存在。')])
+    missing = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': f'导入 {missing_path}'}).json()
     assert '不存在或不可访问' in json.loads(calls_missing[1]['messages'][-1]['content'])['error']
     assert missing['trace']['status'] == 'completed'
 
@@ -549,3 +550,40 @@ def test_agent_passes_should_stop_into_long_builtin_tools(client, monkeypatch):
     assert resp.status_code == 200
     await_run(client, resp.json()['run_id'])
     assert captured['applied_should_stop'] is not None  # hooks 存在时必须把停止检查点传下去
+
+
+def test_vault_root_must_come_from_user_turn(client, monkeypatch, tmp_path):
+    # 2026-12-05 审计 P1：笔记库根目录此前只受提示词约束——被注入的 Agent 可指定任意
+    # 目录读走磁盘上的 .md。守卫后：路径必须字面出自用户轮；UNC/设备路径一律拒绝。
+    from test_chat_runs import await_run, stream_scripted, stream_final, stream_tool
+    configure(client)
+    vault = tmp_path / '自述笔记'
+    vault.mkdir()
+    (vault / 'a.md').write_text('# A', encoding='utf-8')
+    # 正例：用户消息里带路径 → 正常列出
+    stream_scripted(monkeypatch, [stream_tool('vault_list', {'path': str(vault)}), stream_final('已列出。')])
+    resp = client.post('/api/chat/runs', json=dict(message=f'帮我整理这个笔记库 {vault}', agent_mode='general',
+                                                   permission_mode='autonomous', company=''))
+    await_run(client, resp.json()['run_id'])
+    conv = client.get(f"/api/conversations/{resp.json()['conversation_id']}").json()['messages'][-1]
+    steps = [seg['event'] for seg in conv.get('timeline', []) if seg['kind'] == 'step']
+    assert any(e.get('tool') == 'vault_list' and e.get('status') == 'completed' for e in steps)
+    # 反例：注入路径不在任何用户轮 → 工具报错回给模型，不做任何读取
+    stream_scripted(monkeypatch, [stream_tool('vault_list', {'path': str(tmp_path / '自述笔记')}), stream_final('路径未提供。')])
+    resp2 = client.post('/api/chat/runs', json=dict(message='看看有什么笔记（不提供路径）', agent_mode='general',
+                                                    permission_mode='autonomous', company=''))
+    await_run(client, resp2.json()['run_id'])
+    conv2 = client.get(f"/api/conversations/{resp2.json()['conversation_id']}").json()['messages'][-1]
+    steps2 = [seg['event'] for seg in conv2.get('timeline', []) if seg['kind'] == 'step']
+    error_events = [e for e in steps2 if e.get('tool') == 'tool_error']
+    assert error_events and '必须由你在消息里写明完整路径' in error_events[0].get('note', '')
+    # UNC/设备路径直接拒绝（无论是否出自用户轮）。r-string 写双反斜杠：真实 UNC 形态。
+    unc = '\\' + '\\host' + '\\share' + '\\notes'  # 运行期拼出 \\host\share\notes，规避源码层转义歧义
+    stream_scripted(monkeypatch, [stream_tool('vault_list', {'path': unc}), stream_final('已拒绝。')])
+    resp3 = client.post('/api/chat/runs', json=dict(message='读取 ' + unc + ' 里的笔记', agent_mode='general',
+                                                    permission_mode='autonomous', company=''))
+    await_run(client, resp3.json()['run_id'])
+    conv3 = client.get(f"/api/conversations/{resp3.json()['conversation_id']}").json()['messages'][-1]
+    steps3 = [seg['event'] for seg in conv3.get('timeline', []) if seg['kind'] == 'step']
+    error3 = [e for e in steps3 if e.get('tool') == 'tool_error']
+    assert error3 and 'UNC' in error3[0].get('note', '')
