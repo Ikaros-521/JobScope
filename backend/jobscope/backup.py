@@ -175,6 +175,9 @@ class BackupStore:
             with closing(sqlite3.connect(f"file:{snapshot}?mode=ro", uri=True, timeout=30)) as source, \
                     closing(sqlite3.connect(self.repo.path, timeout=60)) as dest:
                 source.backup(dest)
+            # 恢复自旧版本备份时活库 schema 可能落后于代码：整套幂等 DDL 再跑一遍
+            # （建表/ALTER 兜底/迁移/索引），不必重启（2026-12-05 审计遗留）。
+            self.repo.ensure_schema()
             counts = {"jobs": 0, "evidence": 0}
             with closing(sqlite3.connect(f"file:{self.repo.path}?mode=ro", uri=True)) as verify:
                 counts["jobs"] = verify.execute("SELECT count(*) FROM jobs").fetchone()[0]

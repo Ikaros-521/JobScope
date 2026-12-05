@@ -62,6 +62,12 @@ class Repository:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "jobscope.sqlite3"
+        self.ensure_schema()
+
+    def ensure_schema(self):
+        """建库 + 迁移 + 中断清扫整套幂等 DDL。__init__ 首次调用；备份恢复（backup.restore）
+        覆盖活库后再调一次——「恢复自旧版本备份」的库会被拉回当前代码的 schema，
+        不必重启（2026-12-05 审计遗留）。幂等：重复执行是全套 IF NOT EXISTS / table_info 兜底。"""
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("""

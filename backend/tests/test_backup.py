@@ -173,3 +173,38 @@ def test_pre_restore_backups_are_pruned(client):
         store.create(label='pre-restore')
     names = [item['name'] for item in client.get('/api/backup').json()['backups'] if 'pre-restore' in item['name']]
     assert len(names) == PRE_RESTORE_RETENTION
+
+
+def test_restore_reconciles_schema_of_older_backup(client, tmp_path):
+    # 2026-12-05 审计遗留：恢复自旧版本备份时活库 schema 落后于代码——ensure_schema
+    # 在恢复后再跑一遍，缺列被补齐，不必重启。
+    import io as _io
+    import sqlite3 as _sqlite3
+    # 造一个「旧版本」库：有必备表但缺 conversations.permission_mode 列。
+    old = tmp_path / 'old.sqlite3'
+    conn = _sqlite3.connect(old)
+    conn.executescript("""
+        CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE evidence (id TEXT PRIMARY KEY, identity TEXT UNIQUE NOT NULL, company TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE conversations (id TEXT PRIMARY KEY, scope TEXT NOT NULL, messages TEXT NOT NULL);
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        INSERT INTO jobs VALUES ('J-old', '{"id": "J-old", "title": "\u65e7\u5c97\u4f4d", "company": "\u65e7\u516c\u53f8", "description": "", "location": "", "salary": "", "external_id": "old-1"}', '2026-01-01');
+    """)
+    conn.commit()
+    conn.close()
+    buffer = _io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('jobscope.sqlite3', old.read_bytes())
+    result = client.post('/api/backup/restore', content=buffer.getvalue(),
+                         headers={'Content-Type': 'application/zip'})
+    assert result.status_code == 200, result.text
+    repo = client.app.state.repo
+    import sqlite3 as _sq
+    live = _sq.connect(repo.path)
+    try:
+        columns = {row[1] for row in live.execute('PRAGMA table_info(conversations)').fetchall()}
+    finally:
+        live.close()
+    assert 'permission_mode' in columns  # 旧库缺列被 ensure_schema 补齐
+    # 恢复的内容仍在：旧备份里的岗位可见。
+    assert any(job['id'] == 'J-old' for job in repo.jobs())
