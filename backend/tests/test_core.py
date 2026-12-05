@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -210,3 +211,34 @@ def test_answer_question_streaming_keeps_final_validation(monkeypatch):
     assert seen2 and ''.join(seen2) == '有效回答 [E-1]。'
     assert result2['answer'].startswith('> ⚠️') and 'E-9' in result2['answer'] and '有效回答 [E-1]。' in result2['answer']
     assert [c['id'] for c in result2['citations']] == ['E-1']
+
+
+def test_startup_sweep_skips_when_another_instance_is_live(tmp_path):
+    # 2026-12-05 审计 P2：启动清扫曾不区分实例——同目录起第二个实例会把第一个实例
+    # 正在跑的任务误标为失败。锁文件判定：另一存活实例在跑则跳过清扫；死 pid 正常接管。
+    import subprocess
+    import sys as _sys
+    from jobscope.repository import Repository, _pid_alive
+    repo = Repository(tmp_path)
+    repo.save_job(dict(title='清扫回归', company='甲公司', description='x', external_id='sweep'), 'user_import')
+    repo.create_task('boss', '运行中任务')
+    task = repo.tasks()[0]
+    repo.update_task({**task, 'status': 'running'})
+    lock = tmp_path / '.instance-lock'
+    assert lock.exists() and lock.read_text().strip() == str(os.getpid())  # 首个实例写了自己的 pid
+    # 另一个存活实例：锁里写一个真实存活 pid（本进程自己另起的 python 不行——
+    # 直接用当前进程 pid 即「别的实例恰好是本进程」语义不成立，改为临时子进程）。
+    child = subprocess.Popen([_sys.executable, '-c', 'import time; time.sleep(30)'])
+    assert _pid_alive(child.pid)
+    lock.write_text(str(child.pid), encoding='ascii')
+    second = Repository(tmp_path)
+    assert second.other_live_instance is True
+    statuses = {t['id']: t['status'] for t in second.tasks()}
+    assert statuses[task['id']] == 'running'  # 第二实例不清扫
+    child.kill()
+    child.wait()
+    assert not _pid_alive(child.pid)
+    third = Repository(tmp_path)
+    assert third.other_live_instance is False
+    statuses = {t['id']: t['status'] for t in third.tasks()}
+    assert statuses[task['id']] == 'failed'  # 死 pid 正常接管清扫

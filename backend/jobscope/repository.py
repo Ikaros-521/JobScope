@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import unicodedata
@@ -9,6 +10,33 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+
+def _pid_alive(pid):
+    """进程是否存活。Windows 绝不能用 os.kill(pid, 0)——那会 TerminateProcess；
+    OpenProcess + GetExitCodeProcess：拿不到句柄即已退出；退出码 ≠ STILL_ACTIVE(259)
+    即已退出（刚退出的进程在句柄被持有时 OpenProcess 仍成功，只看句柄会误判存活）。
+    系统进程查询受限 → 保守当作存活。非 Windows 用信号 0 探测。"""
+    if not pid or pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == 0x103  # STILL_ACTIVE
+            return True  # 查询失败（权限）：保守当作存活
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 # 版本化迁移（2026-11-28）：(目标 user_version, SQL) 升序追加，启动时按版本号执行一次。
@@ -64,10 +92,33 @@ class Repository:
         self.path = self.data_dir / "jobscope.sqlite3"
         self.ensure_schema()
 
+    INSTANCE_LOCK = '.instance-lock'
+
+    def _claim_instance_lock(self):
+        """把当前 pid 写进数据目录锁文件，返回「锁内是另一个存活实例」。
+        第二实例照常启动（数据只读与既有任务都可见），但启动清扫会跳过——
+        不再把第一个实例正在跑的任务误标为失败（2026-12-05 审计 P2）。
+        旧锁为死进程/无锁时正常接管并清扫。无 atexit 清理：残留锁的下一次
+        init 判 pid 已死即接管。"""
+        lock = self.data_dir / self.INSTANCE_LOCK
+        previous = ''
+        try:
+            previous = lock.read_text(encoding='ascii', errors='ignore').strip()
+        except OSError:
+            pass
+        pid = int(previous) if previous.isdigit() else 0
+        other_live = bool(pid) and pid != os.getpid() and _pid_alive(pid)
+        try:
+            lock.write_text(str(os.getpid()), encoding='ascii')
+        except OSError:
+            pass
+        return other_live
+
     def ensure_schema(self):
         """建库 + 迁移 + 中断清扫整套幂等 DDL。__init__ 首次调用；备份恢复（backup.restore）
         覆盖活库后再调一次——「恢复自旧版本备份」的库会被拉回当前代码的 schema，
         不必重启（2026-12-05 审计遗留）。幂等：重复执行是全套 IF NOT EXISTS / table_info 兜底。"""
+        self.other_live_instance = self._claim_instance_lock()
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("""
@@ -169,11 +220,14 @@ class Repository:
             self._backfill_salary_numbers(conn)
             self._apply_migrations(conn)
             # A previous process can no longer complete its in-flight synchronous tasks.
-            for row in conn.execute("SELECT id,payload FROM tasks").fetchall():
-                task = json.loads(row["payload"])
-                if task["status"] == "running":
-                    task.update(status="failed", message="上次进程中断，请重新采集")
-                    conn.execute("UPDATE tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), row["id"]))
+            # 同数据目录的第二个存活实例不清扫（2026-12-05 审计 P2）：启动清扫曾经
+            # 无差别执行，起第二个实例会把第一个实例正在跑的任务误标为失败。
+            if not getattr(self, 'other_live_instance', False):
+                for row in conn.execute("SELECT id,payload FROM tasks").fetchall():
+                    task = json.loads(row["payload"])
+                    if task["status"] == "running":
+                        task.update(status="failed", message="上次进程中断，请重新采集")
+                        conn.execute("UPDATE tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), row["id"]))
     def _apply_migrations(self, conn):
         """版本化迁移（2026-11-28 审计 P1-7）：schema 变更一律追加到模块级 MIGRATIONS，
         按 PRAGMA user_version 顺序执行一次。建表基线仍是各模块的幂等 CREATE IF NOT EXISTS
