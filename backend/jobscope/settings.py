@@ -9,6 +9,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import secretbox
 from .model_transport import OutputLimitError
 from .repository import now
 
@@ -173,11 +174,18 @@ class ModelSettings:
         with self.repo.connection() as conn:
             for row in conn.execute('SELECT target,payload FROM model_settings'):
                 saved = json.loads(row[1])
+                # 密钥静态加密（2026-12-05 审计）：加载边界解密（历史明文原样放行，惰性迁移）。
+                if saved.get('key'):
+                    saved['key'] = secretbox.reveal(saved['key'])
                 result[row[0]].update(**dict(channel='custom', protocol='openai') | saved, source='saved')
             bindings = {row['purpose']: json.loads(row['payload'])
                         for row in conn.execute('SELECT purpose,payload FROM model_bindings')}
-            channels = {row['id']: json.loads(row['payload'])
-                        for row in conn.execute('SELECT id,payload FROM llm_channels')}
+            channels = {}
+            for row in conn.execute('SELECT id,payload FROM llm_channels'):
+                payload = json.loads(row[1])
+                if payload.get('key'):
+                    payload['key'] = secretbox.reveal(payload['key'])
+                channels[row[0]] = payload
 
         def resolve(purpose):
             binding = bindings.get(purpose)
@@ -266,7 +274,8 @@ class ModelSettings:
             current = self.effective()
             updates = {target: self.prepare(target, value, current) for target, value in [('llm', data.llm), ('embedding', data.embedding)] if value is not None}
             for target, value in updates.items():
-                conn.execute('INSERT OR REPLACE INTO model_settings VALUES (?,?)', (target, json.dumps(value, ensure_ascii=False)))
+                payload = {**value, 'key': secretbox.protect(value.get('key', ''))}
+                conn.execute('INSERT OR REPLACE INTO model_settings VALUES (?,?)', (target, json.dumps(payload, ensure_ascii=False)))
         return self.public(self.effective())
 
     def connection_config(self, target, value, channel_id=None, *, require_model=True):
@@ -471,6 +480,11 @@ class LlmChannelStore:
         with self.repo.connection() as conn:
             rows = conn.execute('SELECT payload FROM llm_channels').fetchall()
         channels = [json.loads(row[0]) for row in rows]
+        for item in channels:
+            # 密钥静态加密（2026-12-05 审计）：加载边界解密，业务层与 UI 逻辑不变
+            # （public() 本就不回 key）。
+            if item.get('key'):
+                item['key'] = secretbox.reveal(item['key'])
         channels.sort(key=lambda item: (item.get('created_at', ''), item.get('id', '')))
         return channels
 
@@ -483,7 +497,10 @@ class LlmChannelStore:
             row = conn.execute('SELECT payload FROM llm_channels WHERE id=?', (channel_id,)).fetchone()
         if row is None:
             raise ValueError('渠道不存在或已删除')
-        return json.loads(row[0])
+        payload = json.loads(row[0])
+        if payload.get('key'):
+            payload['key'] = secretbox.reveal(payload['key'])
+        return payload
 
     def save(self, data):
         from .chat import validate_model_url
@@ -522,11 +539,14 @@ class LlmChannelStore:
         if data.clear_key:
             payload['key'] = ''
         elif data.key.strip():
-            payload['key'] = data.key.strip()
+            payload['key'] = secretbox.protect(data.key.strip())
         else:
-            payload['key'] = old.get('key', '')
+            payload['key'] = secretbox.protect(old.get('key', ''))
         with self.repo.connection() as conn:
             conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)', (channel_id, json.dumps(payload, ensure_ascii=False)))
+        # 返回给调用方（端点→前端）前还原为入参形态：明文 key 从不回传前端，端点侧
+        # 会转 public；这里 protect 后再 reveal 保证幂等语义对调用方透明。
+        payload['key'] = secretbox.reveal(payload['key'])
         return payload
 
     def delete(self, channel_id):
@@ -540,8 +560,10 @@ class LlmChannelStore:
         payload = self.get(channel_id)
         payload['last_test'] = dict(target=record['target'], model=str(record.get('model', ''))[:300],
                                     ok=bool(record['ok']), duration_ms=int(record['duration_ms']), at=record['at'])
+        key = payload.get('key')
         with self.repo.connection() as conn:
-            conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)', (channel_id, json.dumps(payload, ensure_ascii=False)))
+            conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)',
+                         (channel_id, json.dumps({**payload, 'key': secretbox.protect(key)}, ensure_ascii=False)))
         return payload['last_test']
 
     def activate(self, channel_id, bindings):

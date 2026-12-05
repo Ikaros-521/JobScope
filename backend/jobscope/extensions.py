@@ -104,6 +104,26 @@ def tool_alias(server_id, name):
     return 'mcp_' + hashlib.sha256((server_id + ':' + name).encode()).hexdigest()[:24]
 
 
+def _protect_server_secrets(item):
+    """agent_mcp 落库边界：token/env/headers 值转密文（幂等，见 secretbox）。"""
+    from . import secretbox
+    if item.get('token'):
+        item['token'] = secretbox.protect(item['token'])
+    item['env'] = {key: secretbox.protect(value) for key, value in (item.get('env') or {}).items()}
+    item['headers'] = {key: secretbox.protect(value) for key, value in (item.get('headers') or {}).items()}
+    return item
+
+
+def _reveal_server_secrets(item):
+    """agent_mcp 加载边界：密文转明文（历史明文原样放行，惰性迁移）。"""
+    from . import secretbox
+    if item.get('token'):
+        item['token'] = secretbox.reveal(item['token'])
+    item['env'] = {key: secretbox.reveal(value) for key, value in (item.get('env') or {}).items()}
+    item['headers'] = {key: secretbox.reveal(value) for key, value in (item.get('headers') or {}).items()}
+    return item
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -458,9 +478,17 @@ class ExtensionStore:
 
     def _all(self, table):
         with self.repo.connection() as conn:
-            return [json.loads(row[0]) for row in conn.execute(f'SELECT payload FROM {table} ORDER BY id')]
+            items = [json.loads(row[0]) for row in conn.execute(f'SELECT payload FROM {table} ORDER BY id')]
+        if table == 'agent_mcp':
+            # 密钥静态加密（2026-12-05 审计）：加载边界解密，业务层（MCP 鉴权、
+            # _scrub_secrets 脱敏清单）始终见明文；public_server 不返回这些字段。
+            for item in items:
+                _reveal_server_secrets(item)
+        return items
 
     def _put(self, table, item):
+        if table == 'agent_mcp':
+            _protect_server_secrets(item)
         with self.repo.connection() as conn:
             conn.execute(f'INSERT OR REPLACE INTO {table} VALUES (?,?)', (item['id'], json.dumps(item, ensure_ascii=False)))
 
