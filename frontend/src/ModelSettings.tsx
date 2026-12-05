@@ -22,6 +22,8 @@ import type {
 } from "./api";
 import { toast } from "./toast";
 import { navigateTabs } from "./tabNavigation";
+import { ChannelOpticsFields } from "./ChannelOpticsFields";
+import type { QuotaDraft } from "./ChannelOpticsFields";
 
 type Protocol = "openai" | "anthropic";
 // 账户 /models 里带回的每模型能力元数据（OpenAI 兼容网关才有；Anthropic 清单无此字段）。
@@ -39,6 +41,10 @@ type Draft = {
   clear_key: boolean;
   context_tokens: number | "";
   max_output_tokens: number | "";
+  // 推理档位映射的 JSON 原文与默认档；配额是用户自填的套餐上限（空串=不设限）。
+  reasoningText: string;
+  reasoning_default: string;
+  quota: QuotaDraft;
 };
 type BindingDraft =
   | { kind: "channel"; channel_id: string; model: string }
@@ -58,6 +64,9 @@ const emptyDraft: Draft = {
   clear_key: false,
   context_tokens: "",
   max_output_tokens: "",
+  reasoningText: "",
+  reasoning_default: "",
+  quota: { unit: "requests", five_hour: "", weekly: "" },
 };
 
 const PURPOSE_META: Record<
@@ -94,6 +103,7 @@ const STEPS: { id: number; label: string; target: string }[] = [
   { id: 1, label: "选择服务商", target: "provider-heading" },
   { id: 2, label: "连接信息", target: "connection-heading" },
   { id: 3, label: "选择默认模型", target: "models-heading" },
+  { id: 4, label: "推理与配额", target: "optics-heading" },
 ];
 
 function hostOf(url: string) {
@@ -231,6 +241,15 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
       clear_key: false,
       context_tokens: value.context_tokens ?? "",
       max_output_tokens: value.max_output_tokens ?? "",
+      reasoningText: value.reasoning
+        ? JSON.stringify(value.reasoning, null, 2)
+        : "",
+      reasoning_default: value.reasoning_default ?? "",
+      quota: {
+        unit: value.quota?.unit ?? "requests",
+        five_hour: value.quota?.five_hour ?? "",
+        weekly: value.quota?.weekly ?? "",
+      },
     });
     setLists(
       value.models.length ? { models: value.models, source: "saved" } : null,
@@ -276,6 +295,9 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
       model: "",
       context_tokens: "",
       max_output_tokens: "",
+      // 推理映射跟模型家族走，换服务商即失效，随之清空；配额是账户属性，保留。
+      reasoningText: "",
+      reasoning_default: "",
       modelsText: item.models.join("\n"),
       embeddingsText: (item.embeddings ?? []).join("\n"),
     });
@@ -494,6 +516,41 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
       document.getElementById("channel-maxout")?.focus();
       return;
     }
+    // 推理映射：只做 JSON 语法校验（形状由后端 422 给出文案），非法就不发请求。
+    let reasoning: Record<string, Record<string, unknown>> | null = null;
+    const mappingText = draft.reasoningText.trim();
+    if (mappingText) {
+      try {
+        const parsed = JSON.parse(mappingText) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          throw new Error("not-an-object");
+        reasoning = parsed as Record<string, Record<string, unknown>>;
+      } catch {
+        setFormError("推理档位映射不是合法 JSON（且必须是 JSON 对象）。");
+        document.getElementById("channel-reasoning")?.focus();
+        return;
+      }
+    }
+    for (const [field, label, cap] of [
+      ["five_hour", "5 小时限额", 100000],
+      ["weekly", "每周限额", 1000000],
+    ] as const) {
+      const value = draft.quota[field];
+      if (
+        value !== "" &&
+        (!Number.isInteger(value) || value < 1 || value > cap)
+      ) {
+        setFormError(
+          `${label}请输入 1 至 ${cap.toLocaleString("zh-CN")} 之间的整数，留空不设限。`,
+        );
+        document
+          .getElementById(
+            field === "five_hour" ? "channel-quota-five" : "channel-quota-weekly",
+          )
+          ?.focus();
+        return;
+      }
+    }
     inFlight.current = true;
     setBusy("save");
     try {
@@ -514,6 +571,18 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
           draft.context_tokens === "" ? null : draft.context_tokens,
         max_output_tokens:
           draft.max_output_tokens === "" ? null : draft.max_output_tokens,
+        reasoning,
+        reasoning_default: reasoning ? draft.reasoning_default : "",
+        quota:
+          draft.quota.five_hour === "" && draft.quota.weekly === ""
+            ? null
+            : {
+                unit: draft.quota.unit,
+                five_hour:
+                  draft.quota.five_hour === "" ? null : draft.quota.five_hour,
+                weekly:
+                  draft.quota.weekly === "" ? null : draft.quota.weekly,
+              },
       };
       const result = await saveLlmChannel(payload);
       setChannels(result.channels);
@@ -1207,6 +1276,21 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
                           </p>
                         </div>
                       </details>
+                    </section>
+                    <section
+                      className="channel-form-section"
+                      aria-labelledby="optics-heading"
+                    >
+                      <div className="channel-step-heading">
+                        <span aria-hidden="true">4</span>
+                        <h3 id="optics-heading">推理档位与用量配额</h3>
+                      </div>
+                      <ChannelOpticsFields
+                        reasoningText={draft.reasoningText}
+                        reasoningDefault={draft.reasoning_default}
+                        quota={draft.quota}
+                        onChange={update}
+                      />
                     </section>
                     <details className="channel-advanced">
                       <summary>

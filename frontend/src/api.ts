@@ -822,6 +822,8 @@ export type ConversationSummary = {
   model: string;
   llm_channel: string;
   permission_mode: PermissionMode;
+  // ''=跟随渠道默认档；非空=本会话显式选定的推理档位键。
+  reasoning_level: string;
   updated_at: string;
   message_count: number;
   preview: string;
@@ -843,6 +845,7 @@ export type ConversationDetail = {
   model: string;
   llm_channel: string;
   permission_mode: PermissionMode;
+  reasoning_level: string;
   created_at: string;
   updated_at: string;
   messages: StoredMessage[];
@@ -915,6 +918,11 @@ export type LlmChannel = {
   context_tokens: number | null;
   max_output_tokens?: number | null;
   key_set: boolean;
+  // 推理档位：档位键 → 并入请求体的参数片段（见后端 reasoning.py）；缺省=该渠道不提供档位。
+  reasoning?: Record<string, Record<string, unknown>> | null;
+  reasoning_default?: string;
+  // 用户自填的配额上限；缺省=不统计。用量来自本实例的调用台账（usage_ledger.py）。
+  quota?: ChannelQuota | null;
   last_test?: ChannelTestRecord | null;
 };
 export type LlmChannelDraft = {
@@ -930,6 +938,9 @@ export type LlmChannelDraft = {
   clear_key?: boolean;
   context_tokens?: number | null;
   max_output_tokens?: number | null;
+  reasoning?: Record<string, Record<string, unknown>> | null;
+  reasoning_default?: string;
+  quota?: ChannelQuota | null;
 };
 // 已保存渠道的测试/拉列表：带上 channel_id，后端才能用该渠道已保存的密钥而不是全局配置。
 export type ModelConnectionInput = {
@@ -1623,6 +1634,82 @@ export function getContextUsage(
   if (permissionMode) params.set("permission_mode", permissionMode);
   return api<ContextUsage>(`/chat/context-usage?${params}`);
 }
+// ── 光学组件的线格式（上下文试管 / 推理滑块）────────────────────────────────────
+// 配额口径见后端 usage_ledger.py：窗口自各渠道首条调用起算、到期整窗重置，
+// 只统计本实例发出的调用（不接上游配额接口）。
+export type QuotaUnit = "requests" | "tokens";
+// 渠道上用户自填的配额上限；null = 该窗口不设上限。
+export type ChannelQuota = {
+  unit: QuotaUnit;
+  five_hour: number | null;
+  weekly: number | null;
+};
+export type QuotaWindow = {
+  limit: number;
+  unit: QuotaUnit;
+  used: number;
+  remaining: number;
+  // 剩余占比 0~1。
+  fraction: number;
+  requests: number;
+  // 没回传 token 用量的请求数（流式异常中断等），不计入 token 口径。
+  unmeasured: number;
+  status: "idle" | "ok" | "tight" | "exhausted";
+  start: string | null;
+  reset_at: string | null;
+  reset_in: number | null;
+  // 照当前节奏外推的耗尽时刻，仅 tight 给出。
+  exhaust_at: string | null;
+  // 实际速率与匀速用完的比值。
+  pace: number | null;
+};
+export type QuotaChannel = {
+  channel_id: string;
+  name: string;
+  unit: QuotaUnit;
+  five_hour: QuotaWindow | null;
+  weekly: QuotaWindow | null;
+};
+export type QuotaSnapshot = {
+  server_time: string;
+  windows: { five_hour: number; weekly: number };
+  channels: QuotaChannel[];
+};
+export type ReasoningLevel = { key: string; label: string };
+export type ReasoningOptions = {
+  // 本次实际所用渠道（会话覆盖 → 全局绑定），配额浮窗据此标出「当前渠道」。
+  channel_id: string;
+  // 本次实际所用模型：滑块据名字决定画星辰轨道还是 Orchestrator 切工水晶。
+  model: string;
+  levels: ReasoningLevel[];
+  default_level: string;
+  level: string;
+};
+export function getUsageQuota() {
+  return api<QuotaSnapshot>("/usage/quota");
+}
+// 会话推理滑块的选项包：按与发起对话同一套解析（会话渠道覆盖 → 全局绑定）给出档位表。
+// 渠道表单的推理档位预设：单一来源在后端 reasoning.py，前端不硬拷贝。
+export type ReasoningPreset = {
+  name: string;
+  hint: string;
+  levels: Record<string, Record<string, unknown>>;
+};
+export function getReasoningPresets() {
+  return api<Record<string, ReasoningPreset>>("/chat/reasoning-presets");
+}
+export function getReasoningOptions(params: {
+  conversationId?: string | null;
+  model?: string | null;
+  llmChannel?: string | null;
+}) {
+  const query = new URLSearchParams();
+  if (params.conversationId) query.set("conversation_id", params.conversationId);
+  if (params.model) query.set("model", params.model);
+  if (params.llmChannel) query.set("llm_channel", params.llmChannel);
+  const text = query.toString();
+  return api<ReasoningOptions>(`/chat/reasoning-options${text ? `?${text}` : ""}`);
+}
 export function proposeScopeExpansion(
   id: string,
   target: "company" | "global",
@@ -1645,6 +1732,7 @@ export function patchConversation(
     model?: string;
     llm_channel?: string;
     permission_mode?: PermissionMode;
+    reasoning_level?: string;
   },
 ) {
   return api<ConversationSummary>(`/conversations/${encodeURIComponent(id)}`, {
@@ -1673,6 +1761,7 @@ export function startChatRun(body: {
   model?: string;
   llm_channel?: string;
   permission_mode?: PermissionMode;
+  reasoning_level?: string;
   edit_message_id?: string;
   company?: string;
   job_id?: string;

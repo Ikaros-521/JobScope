@@ -27,7 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'output' / 'context-usage-ui'
 OUT.mkdir(parents=True, exist_ok=True)
 BASE = 'http://127.0.0.1:8766'
-VENV_PYTHON = str(ROOT / '.venv' / 'Scripts' / 'python.exe')
+# worktree 不带 .venv：优先环境变量指定，回落主仓库检出（F:/JobScope）的虚拟环境。
+VENV_PYTHON = os.environ.get('JOBSCOPE_VENV_PYTHON') or str(ROOT / '.venv' / 'Scripts' / 'python.exe')
+if not Path(VENV_PYTHON).exists():
+    VENV_PYTHON = str(Path(r'F:/JobScope/.venv/Scripts/python.exe'))
 REQUESTS = []
 # 第二轮（工具结果之后）延迟回包，留出窗口观察生成中的「实际」读数。
 TURN2_DELAY = 4.0
@@ -100,8 +103,8 @@ def wait_health(timeout=60):
 
 
 def assert_meter(page, prefix, expected_tokens, tolerance=60):
-    """用量条文本形如「预估 6.1k / 128k」：标签前缀精确、读数按 0.1k 粒度对账后返回原文。"""
-    text = page.locator('.chat-global .context-meter .context-meter-text')
+    """试管读数形如「预估 6.1k / 128k」：标签前缀精确、读数按 0.1k 粒度对账后返回原文。"""
+    text = page.locator('.chat-global .context-vial .context-vial-text')
     expect(text).to_contain_text(prefix, timeout=15000)
     deadline = time.time() + 15
     shown = ''
@@ -111,7 +114,7 @@ def assert_meter(page, prefix, expected_tokens, tolerance=60):
         if match and shown.startswith(prefix) and abs(float(match.group(1)) * 1000 - expected_tokens) <= tolerance:
             return shown
         page.wait_for_timeout(100)
-    raise AssertionError(f'用量条读数不符：期望 {prefix} ≈{expected_tokens}，实际「{shown}」')
+    raise AssertionError(f'试管读数不符：期望 {prefix} ≈{expected_tokens}，实际「{shown}」')
 
 
 def main():
@@ -161,14 +164,14 @@ def main():
                 page.locator('button[aria-controls="nav-group-research"]').first.click()
             nav_item.click()
             expect(page.locator('.chat-global')).to_be_visible()
-            meter = page.locator('.chat-global .context-meter')
+            meter = page.locator('.chat-global .context-vial')
 
             # 1) 空闲态：预估 = 服务端基数（固定开销已计入）
             fresh = page.request.get(BASE + '/api/chat/context-usage?scope=global&permission_mode=autonomous').json()
             assert fresh['history_messages'] == 0 and fresh['base_tokens'] == fresh['fixed_tokens'] > 3000, fresh
             shown = assert_meter(page, '预估', fresh['base_tokens'])
             assert shown.endswith('/ 128k'), shown
-            assert '首轮输入预估' in meter.get_attribute('title')
+            assert '点击查看上下文切片' in meter.get_attribute('title')
             page.screenshot(path=str(OUT / '01-idle-estimate.png'), full_page=True)
 
             # 2) 输入草稿折算：1600 字 ÷ 1.6 = +1000 tokens
@@ -181,7 +184,6 @@ def main():
             page.locator('.chat-global').get_by_role('button', name='发送消息', exact=True).click()
             shown = assert_meter(page, '实际', USAGE[0]['prompt_tokens'])
             assert shown.endswith('/ 128k'), shown
-            assert '模型本轮实际输入' in meter.get_attribute('title')
             page.screenshot(path=str(OUT / '02-running-measured.png'), full_page=True)
             expect(page.locator('.chat-global .chat-bubble.assistant').last).to_contain_text('用量条冒烟完成', timeout=45000)
 
@@ -190,7 +192,6 @@ def main():
             after = page.request.get(BASE + f"/api/chat/context-usage?conversation_id={conversations[0]['id']}").json()
             assert after['history_messages'] == 2, after
             assert_meter(page, '预估', after['base_tokens'])
-            assert '首轮输入预估' in meter.get_attribute('title')
             page.screenshot(path=str(OUT / '03-after-run-estimate.png'), full_page=True)
 
             # 5) 单一路径：假模型实际收到的 system / 工具定义与端点计量等长

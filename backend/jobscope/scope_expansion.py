@@ -99,10 +99,10 @@ class ScopeExpansionStore:
                 target_id = 'C-' + uuid.uuid4().hex
                 timestamp = now()
                 conn.execute('''INSERT INTO conversations
-                    (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel)
-                    VALUES (?,?,?,?,?,?,?,?,?)''',
+                    (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,reasoning_level)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)''',
                     (target_id, row['target_scope'], source['messages'], source['title'], timestamp, timestamp,
-                     'general', source['model'], source['llm_channel']))
+                     'general', source['model'], source['llm_channel'], source['reasoning_level']))
                 # ExtensionStore owns this optional table; its actual schema is id TEXT PRIMARY KEY.
                 private_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_private_conversations'").fetchone()
                 if private_table:

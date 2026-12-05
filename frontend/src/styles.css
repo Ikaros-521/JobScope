@@ -8244,48 +8244,7 @@ mark.search-hit {
   border-color: var(--green);
   color: var(--green);
 }
-.context-meter-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.context-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: #525252;
-}
-.context-meter-bar {
-  width: 72px;
-  height: 6px;
-  border-radius: 999px;
-  background: #ececec;
-  overflow: hidden;
-  display: inline-block;
-}
-.context-meter-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--green);
-  transition: width 0.2s ease;
-}
-.context-meter.warning .context-meter-fill {
-  background: #d4a545;
-}
-.context-meter.danger .context-meter-fill {
-  background: #b3492f;
-}
-.context-meter.danger .context-meter-text {
-  color: #b3492f;
-  font-weight: 600;
-}
-.context-meter-text {
-  font-size: 12px;
-  color: #737373;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
+/* 旧 .context-meter 进度条已被输入框旁的上下文试管取代（见 chat/optics.css），规则随之移除。 */
 .composer-compress {
   font-size: 12px;
   min-height: 28px;

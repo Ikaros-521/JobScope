@@ -8,7 +8,7 @@
 from pathlib import Path
 import re
 
-CSS_FILES = ['styles.css', 'prepPlan.css', 'jobOps.css', 'chat/chatRecovery.css']
+CSS_FILES = ['styles.css', 'prepPlan.css', 'jobOps.css', 'chat/chatRecovery.css', 'chat/optics.css']
 ROOT = Path(__file__).resolve().parents[2] / 'frontend' / 'src'
 
 

@@ -9,6 +9,7 @@ import {
   getChannels,
   getContextUsage,
   getModelSettings,
+  getReasoningOptions,
   isAgentJobAction,
   listLlmChannels,
   proposeScopeExpansion,
@@ -20,6 +21,7 @@ import type {
   ConversationNavigation,
   LlmChannel,
   PermissionMode,
+  ReasoningOptions,
   ScopeExpansion,
   StoredMessage,
 } from "../api";
@@ -39,6 +41,7 @@ import { SessionList } from "./SessionList";
 import { ToolTimeline } from "./ToolTimeline";
 import { Markdown } from "./Markdown";
 import { useChatRun } from "./useChatRun";
+import { contextSlices as buildContextSlices } from "./optics";
 import { ScopeExpansionCard } from "./ScopeExpansionCard";
 import { JobActionCard } from "./JobActionCard";
 import "./chatRecovery.css";
@@ -129,6 +132,7 @@ export function ChatWorkspace({
     removeSession,
     changeModel,
     changePermissionMode,
+    changeReasoningLevel,
     compress,
     clearError,
     enqueue,
@@ -191,6 +195,9 @@ export function ChatWorkspace({
   const [contextWindow, setContextWindow] = useState(128000);
   // 服务端量出的首轮输入基数（系统提示＋工具声明＋最新摘要＋最近6条），会话/范围/权限档变化或历史更新后重取。
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  // 推理滑块选项包（档位表 / 渠道默认 / 本次实际所用的渠道与模型），随会话与渠道选择刷新。
+  const [reasoningOptions, setReasoningOptions] =
+    useState<ReasoningOptions | null>(null);
   // 思维链显隐与显示模式来自系统设置（服务端持久化），输入框开关只是快捷入口。
   const system = useSystemSettings();
   const showReasoning = system.show_reasoning;
@@ -436,9 +443,9 @@ export function ChatWorkspace({
     }
     return null;
   }, [runSteps]);
-  const contextTokens = useMemo(() => {
-    if (measuredUsage) return measuredUsage.prompt_tokens ?? null;
-    if (!contextUsage) return null;
+  // 本轮问题的 token 数：运行/启动中取最近一条用户消息（已落历史），空闲时取输入框草稿。
+  const questionTokens = useMemo(() => {
+    if (!contextUsage) return 0;
     let question = input;
     if (run || starting) {
       // 本轮问题已落进历史，输入框里是下一条的草稿：取最近一条用户消息。
@@ -447,11 +454,18 @@ export function ChatWorkspace({
         latestUser -= 1;
       if (latestUser >= 0) question = messages[latestUser].content;
     }
-    return (
-      contextUsage.base_tokens +
-      Math.ceil(question.length / contextUsage.chars_per_token)
-    );
-  }, [contextUsage, measuredUsage, messages, input, run, starting]);
+    return Math.ceil(question.length / contextUsage.chars_per_token);
+  }, [contextUsage, messages, input, run, starting]);
+  const contextTokens = useMemo(() => {
+    if (measuredUsage) return measuredUsage.prompt_tokens ?? null;
+    if (!contextUsage) return null;
+    return contextUsage.base_tokens + questionTokens;
+  }, [contextUsage, measuredUsage, questionTokens]);
+  // 用量浮窗的上下文切片：服务端各段字符数按同一比率折算，当前输入单独一片。
+  const contextSlices = useMemo(
+    () => (contextUsage ? buildContextSlices(contextUsage, questionTokens) : []),
+    [contextUsage, questionTokens],
+  );
 
   const usageScopeKey =
     scope.kind === "global"
@@ -485,6 +499,27 @@ export function ChatWorkspace({
     run,
     starting,
   ]);
+
+  // 推理滑块的选项包：按与发起对话同一套解析（会话渠道覆盖 → 全局绑定）给出档位表与当前档，
+  // 同时带回本次实际所用的渠道（配额浮窗标「当前渠道」）与模型（星辰 / 切工水晶二选一）。
+  useEffect(() => {
+    let cancelled = false;
+    getReasoningOptions({
+      conversationId: conversation.id,
+      model: conversation.model,
+      llmChannel: conversation.llm_channel,
+    })
+      .then((options) => {
+        if (!cancelled) setReasoningOptions(options);
+      })
+      .catch(() => {
+        // 解析失败（渠道被删等）时置空，滑块整体不渲染，不拦对话。
+        if (!cancelled) setReasoningOptions(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation.id, conversation.model, conversation.llm_channel]);
 
   // 窗口分母：优先服务端按发起对话同一口径解析的结果（会话级渠道覆盖 → 渠道登记值 → 全局配置），
   // 未取到时沿用前端自身的推导（会话所选渠道的登记值 → 全局设置）。
@@ -1098,6 +1133,13 @@ export function ChatWorkspace({
           hasConversation={conversation.id !== null}
           canCompress={canCompress}
           onCompress={() => void compressContext()}
+          contextSlices={contextSlices}
+          usageChannelId={reasoningOptions?.channel_id ?? ""}
+          reasoningLevel={conversation.reasoning_level}
+          reasoningOptions={reasoningOptions}
+          onReasoningLevelChange={(level) =>
+            void changeReasoningLevel(level)
+          }
         />
       </section>
 

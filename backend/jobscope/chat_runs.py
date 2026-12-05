@@ -17,6 +17,7 @@ from .analysis import parse_resume
 from .chat import answer_question
 from .extensions import ExtensionStore
 from .general_agent import GeneralAgent, RunHooks
+from .model_transport import usage_trace
 from .research.agent import RunCancelled
 from .run_registry import event_stream, sse_frame  # noqa: F401  (sse_frame 再导出：analyze/interview/transcript/prep_plan 由此取)
 from .settings import LlmChannelStore, ModelSettings, SystemSettingsStore, use_config
@@ -120,20 +121,25 @@ class RunManager:
                         self._runs.pop(run_id, None)
             self._runs[handle.id] = handle
 
-    def resolve_llm_config(self, conversation=None, model=None, llm_channel=None):
+    def resolve_llm_config(self, conversation=None, model=None, llm_channel=None, reasoning_level=None):
         """Resolve the effective LLM config for a run.
 
         None means "inherit the persisted conversation"; '' means "reset" (channel default /
         global default). Explicit values win, so a deleted channel surfaces as a clear error.
+        reasoning_level 同模型语义：''=渠道默认。会话里存的档位键若已被渠道映射删掉（存量会话），
+        这里不拦——传输层会把未知档位落回渠道默认，改过映射不该让老对话发不出去。
         """
         config = ModelSettings(self.repo).effective()
         channel_id = llm_channel
         model_name = model
+        level = reasoning_level
         if conversation is not None:
             if channel_id is None:
                 channel_id = conversation.get('llm_channel', '')
             if model_name is None:
                 model_name = conversation.get('model', '')
+            if level is None:
+                level = conversation.get('reasoning_level', '')
         channel_id = channel_id or ''
         model_name = model_name or ''
         if channel_id:
@@ -144,10 +150,24 @@ class RunManager:
                         'key': payload.get('key', ''), 'local_model': '', 'model': model_name or payload.get('model', '')}
             if payload.get('context_tokens'):
                 override['context_tokens'] = payload['context_tokens']
+            # 渠道身份与推理映射跟着会话所选渠道走：此前 saved_channel_id 沿用全局绑定的渠道，
+            # 用量台账会把会话级渠道的调用记到别的渠道头上（配额余量随之算错）。
+            override.update(saved_channel_id=channel_id, reasoning=payload.get('reasoning') or {},
+                            reasoning_default=payload.get('reasoning_default') or '', reasoning_level=level or '')
             return {**config, 'llm': override}
-        if model_name:
-            return {**config, 'llm': {**config['llm'], 'model': model_name}}
+        if model_name or level is not None:
+            return {**config, 'llm': {**config['llm'], 'model': model_name or config['llm'].get('model', ''), 'reasoning_level': level or ''}}
         return config
+
+    def check_reasoning_level(self, conversation, level, model=None, llm_channel=None):
+        """显式改档时校验：空串=跟随渠道默认；其余必须是本次实际所用渠道推理映射里的档位键。
+
+        必须带上请求里的模型/渠道覆盖再解析——新会话首次发话就选渠道和档位时，会话本身还没有渠道。
+        """
+        if not level:
+            return
+        if level not in (self.resolve_llm_config(conversation, model, llm_channel)['llm'].get('reasoning') or {}):
+            raise ValueError('所选渠道不支持该推理档位，请先在渠道设置里配置推理档位')
 
     def begin_compression(self, conversation_id):
         with self._lock:
@@ -164,7 +184,7 @@ class RunManager:
         with self._lock:
             return conversation_id in self._compressing
 
-    def start(self, *, message, conversation_id=None, mode='general', model=None, edit_message_id=None, scope=None, llm_channel=None, permission_mode=None, background=True):
+    def start(self, *, message, conversation_id=None, mode='general', model=None, edit_message_id=None, scope=None, llm_channel=None, permission_mode=None, reasoning_level=None, background=True):
         scope = scope or GLOBAL_SCOPE
         title = None
         # Reserve history edits, appends and registration against compression and cloning.
@@ -178,7 +198,7 @@ class RunManager:
                 conversation = self.repo.get_conversation(conversation_id, scope)
             elif edit_message_id:
                 raise ValueError('新对话不能编辑历史消息')
-            config = self.resolve_llm_config(conversation, model, llm_channel)
+            config = self.resolve_llm_config(conversation, model, llm_channel, reasoning_level)
             configured = config['llm'].get('mode') == 'remote' and bool(config['llm'].get('model'))
             if mode == 'general' and not configured:
                 raise ValueError('通用 Agent 需要先配置支持工具调用的对话模型')
@@ -201,8 +221,10 @@ class RunManager:
                     logger.info('对话备用渠道解析失败，本轮不启用降级 conv=%s', conversation_id)
             # 权限档位同模型语义：None=沿用会话已存值；显式值随本轮写回会话。
             effective_permission = permission_mode if permission_mode is not None else (conversation or {}).get('permission_mode', 'autonomous')
+            # 推理档位同权限档语义：None=沿用会话已存值；显式值随本轮写回会话。
+            effective_reasoning = reasoning_level if reasoning_level is not None else (conversation or {}).get('reasoning_level', '')
             if conversation is None:
-                conversation_id = self.repo.create_conversation(scope, mode=mode, model=effective_model, llm_channel=effective_channel, permission_mode=effective_permission)
+                conversation_id = self.repo.create_conversation(scope, mode=mode, model=effective_model, llm_channel=effective_channel, permission_mode=effective_permission, reasoning_level=effective_reasoning)
                 history = []
                 title = message[:30]
             else:
@@ -210,7 +232,7 @@ class RunManager:
                     conversation_id, history = self.repo.branch_for_edit(conversation_id, scope, edit_message_id)
                 else:
                     history = conversation['messages']
-                self.repo.update_conversation(conversation_id, scope, mode=mode, permission_mode=effective_permission)
+                self.repo.update_conversation(conversation_id, scope, mode=mode, permission_mode=effective_permission, reasoning_level=effective_reasoning)
             # Keep original turns for deterministic conversation preferences.
             # Model adapters independently select their compacted/recent context.
             history = list(history)
@@ -312,7 +334,8 @@ class RunManager:
 
     def _execute(self, handle, message, history, mode, permission_mode='autonomous'):
         try:
-            with use_config(handle.config):
+            # usage_trace 与 use_config 同处挂上：台账按会话归属（含收尾的记忆提取）。
+            with use_config(handle.config), usage_trace(conversation_id=handle.conversation_id):
                 if mode == 'general':
                     result = GeneralAgent(self.repo).start(message, history, handle.conversation_id, self._hooks(handle), run_id=handle.id, scope=handle.scope, permission_mode=permission_mode, fallback_config=getattr(handle, 'fallback_llm', None))
                 else:
@@ -374,7 +397,7 @@ class RunManager:
 
     def _resume(self, handle, approved, approval_id, grant=False):
         try:
-            with use_config(handle.config):
+            with use_config(handle.config), usage_trace(conversation_id=handle.conversation_id):
                 result = GeneralAgent(self.repo).resume(handle.id, approved, approval_id, self._hooks(handle), grant=grant)
             self._settle(handle, result, 'general')
         except ValueError as exc:

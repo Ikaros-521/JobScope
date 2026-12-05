@@ -62,6 +62,8 @@ export type ChatConversation = {
   model: string;
   llm_channel: string;
   permission_mode: PermissionMode;
+  // ''=跟随渠道默认；非空=本会话选定的推理档位键。
+  reasoning_level: string;
 };
 
 // 排队消息：生成中发送的待发内容，本轮完成后自动逐条发送（IDE 队列行为）。
@@ -93,6 +95,7 @@ export function useChatRun(
     model: "",
     llm_channel: "",
     permission_mode: "autonomous",
+    reasoning_level: "",
   });
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [scopeActions, setScopeActions] = useState<ScopeExpansion[]>([]);
@@ -372,6 +375,7 @@ export function useChatRun(
         model: detail.model,
         llm_channel: detail.llm_channel || "",
         permission_mode: detail.permission_mode || "autonomous",
+        reasoning_level: detail.reasoning_level || "",
       });
       if (
         detail.active_run &&
@@ -438,6 +442,7 @@ export function useChatRun(
         model: "",
         llm_channel: "",
         permission_mode: "autonomous",
+        reasoning_level: "",
       });
       if (!id) {
         sessionStorage.removeItem(storedKey);
@@ -542,6 +547,7 @@ export function useChatRun(
           model: conversation.model,
           llm_channel: conversation.llm_channel,
           permission_mode: conversation.permission_mode,
+          reasoning_level: conversation.reasoning_level,
           edit_message_id: options?.editMessageId,
           ...(company ? { company } : {}),
           ...(jobId ? { job_id: jobId } : {}),
@@ -772,6 +778,28 @@ export function useChatRun(
     [conversation.id],
   );
 
+  const changeReasoningLevel = useCallback(
+    async (level: string) => {
+      const previous = conversation.reasoning_level;
+      setConversation((current) => ({ ...current, reasoning_level: level }));
+      // 新会话还没有 id：先留在本地状态，发话时随请求一并带上并由后端落库。
+      if (conversation.id) {
+        try {
+          await patchConversation(conversation.id, { reasoning_level: level });
+        } catch (err) {
+          // 改档被拒（渠道映射已变）：回滚本地选择，不留给用户一个没生效的档位。
+          setConversation((current) => ({
+            ...current,
+            reasoning_level: previous,
+          }));
+          setError((err as Error).message);
+        }
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [conversation.id],
+  );
+
   // 压缩走后台 run + SSE（2026-11-28 审计 P1-4）：分段摘要可能跑一两分钟，不再挂在
   // 请求线程上；Promise 包装保持既有调用方的返回契约（done→结果 / error·断流→message）。
   const compress = useCallback(async (): Promise<
@@ -848,6 +876,7 @@ export function useChatRun(
     changeMode,
     changeModel,
     changePermissionMode,
+    changeReasoningLevel,
     compress,
     refreshSessions,
     clearError,

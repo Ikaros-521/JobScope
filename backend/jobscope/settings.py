@@ -76,6 +76,14 @@ class SystemSettingsInput(BaseModel):
     tts_rate: str = Field(default='+0%', max_length=16)
 
 
+class QuotaInput(BaseModel):
+    """订阅制渠道的配额限额：按套餐自填，配额浮窗据此与用量台账结算余量。"""
+    model_config = ConfigDict(extra='forbid')
+    unit: Literal['requests', 'tokens'] = 'requests'
+    five_hour: int | None = Field(default=None, ge=1, le=10_000_000)
+    weekly: int | None = Field(default=None, ge=1, le=100_000_000)
+
+
 class LlmChannelInput(BaseModel):
     """一条可保存的对话渠道：密钥与连接信息的唯一事实源，功能绑定指向它。"""
     model_config = ConfigDict(extra='forbid')
@@ -91,6 +99,11 @@ class LlmChannelInput(BaseModel):
     clear_key: bool = False
     context_tokens: int | None = Field(default=None, ge=4000, le=2_000_000)
     max_output_tokens: int | None = Field(default=None, ge=1000, le=262144)
+    # 配额（2026-12-05）：5 小时 / 周度限额，留空的窗口不结算；单位是请求数或 token 数。
+    quota: QuotaInput | None = None
+    # 推理档位（2026-12-05）：档位键 → 并入请求体的参数片段（见 reasoning.py），深度校验在保存处。
+    reasoning: dict[str, dict] | None = None
+    reasoning_default: str = Field(default='', max_length=32)
 
 
 def environment():
@@ -197,7 +210,10 @@ class ModelSettings:
                         model=binding.get('model') or payload.get('model', ''), key=payload.get('key', ''),
                         local_model='', context_tokens=payload.get('context_tokens'),
                         max_output_tokens=payload.get('max_output_tokens'),
-                        saved_channel_id=payload['id'], source='binding')
+                        saved_channel_id=payload['id'], source='binding',
+                        # 推理档位随渠道走；会话级选择由 RunManager.resolve_llm_config 叠在 reasoning_level 上。
+                        reasoning=payload.get('reasoning') or {}, reasoning_default=payload.get('reasoning_default') or '',
+                        reasoning_level='')
 
         agent = resolve('agent')
         if agent:
@@ -519,6 +535,13 @@ class LlmChannelStore:
             payload['key'] = data.key.strip()
         else:
             payload['key'] = old.get('key', '')
+        from .reasoning import default_level, validate_mapping
+        # 推理档位：请求里带了该字段就按请求走（None=清掉），没带（老客户端）保留原值。
+        reasoning = validate_mapping(data.reasoning if 'reasoning' in data.model_fields_set else old.get('reasoning'))
+        preferred = (data.reasoning_default if 'reasoning_default' in data.model_fields_set else old.get('reasoning_default')) or ''
+        quota = data.quota.model_dump() if data.quota is not None else (old.get('quota') if 'quota' not in data.model_fields_set else None)
+        payload.update(reasoning=reasoning, reasoning_default=default_level(reasoning, preferred.strip()),
+                       quota=quota or None)
         with self.repo.connection() as conn:
             conn.execute('INSERT OR REPLACE INTO llm_channels VALUES (?,?)', (channel_id, json.dumps(payload, ensure_ascii=False)))
         return payload

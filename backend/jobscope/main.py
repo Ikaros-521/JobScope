@@ -33,6 +33,7 @@ from .backup import BackupError, BackupStore
 from .chat import answer_question, model_configured
 from .chat_runs import GLOBAL_SCOPE, RunManager
 from . import asr
+from . import model_transport
 from . import tts
 from . import collect_service
 from . import company_merge
@@ -51,9 +52,11 @@ from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
 from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
+from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_options
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
 from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_model_config, get_purpose_config, purpose_configured, use_config
+from .usage_ledger import UsageLedger, quota_snapshot
 
 
 setup_logs()
@@ -84,8 +87,13 @@ def create_app(data_dir=None):
     data_dir = Path(data_dir or os.getenv("JOBSCOPE_DATA_DIR", str(root / ".data")))
     logger.info('JobScope 服务启动：数据目录=%s', data_dir)
     repo = Repository(data_dir)
+    # 用量台账（配额窗口的唯一数据源）：挂到传输层出口，启动时顺手清掉保留期外的旧行。
+    usage_ledger = UsageLedger(repo)
+    model_transport.usage_sink = usage_ledger
+    usage_ledger.prune()
     app = FastAPI(title="知根 JobScope", docs_url="/api/docs", redoc_url=None)
     app.state.repo = repo
+    app.state.usage_ledger = usage_ledger  # exposed for tests
     settings = ModelSettings(repo)
     llm_channels = LlmChannelStore(repo)
     bindings = ModelBindings(repo)
@@ -331,6 +339,11 @@ def create_app(data_dir=None):
     @app.get('/api/settings/llm-channels')
     def list_llm_channels():
         return dict(channels=llm_channels.public(llm_channels.list()))
+
+    @app.get('/api/usage/quota')
+    def usage_quota():
+        """5 小时 / 周度配额余量：按渠道自填限额与用量台账结算（仅统计本实例发出的调用）。"""
+        return quota_snapshot(repo, llm_channels.list())
 
     def read_bindings_payload():
         """Bindings plus the actually-effective runtime summary per purpose; keys are never echoed."""
@@ -2462,6 +2475,13 @@ def create_app(data_dir=None):
 
     @app.post('/api/chat/runs')
     def start_chat_run(data: ChatRunInput):
+        if data.reasoning_level is not None:
+            # 只校验显式带来的档位：存量会话里的失效档位键不拦对话（见 resolve_llm_config）。
+            try:
+                runs.check_reasoning_level(repo.get_conversation(data.conversation_id) if data.conversation_id else None,
+                                           data.reasoning_level, data.model, data.llm_channel)
+            except ValueError as exc:
+                raise HTTPException(400 if '推理档位' in str(exc) else 404, str(exc)) from None
         if data.agent_mode == 'general':
             # 以“这次实际会用的模型”判断：会话已保存的渠道/模型也算配置完成。
             try:
@@ -2476,10 +2496,25 @@ def create_app(data_dir=None):
         try:
             return runs.start(message=data.message, conversation_id=data.conversation_id or None,
                               mode=data.agent_mode, model=data.model, llm_channel=data.llm_channel,
-                              permission_mode=data.permission_mode,
+                              permission_mode=data.permission_mode, reasoning_level=data.reasoning_level,
                               edit_message_id=data.edit_message_id, scope=scope)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
+
+    @app.get('/api/chat/reasoning-options')
+    def chat_reasoning_options(conversation_id: str | None = Query(default=None, max_length=100), model: str | None = Query(default=None, max_length=200), llm_channel: str | None = Query(default=None, max_length=100)):
+        """会话推理滑块的选项包：按与发起对话同一套解析（会话渠道覆盖 → 全局绑定）给出档位表与当前档。"""
+        try:
+            conversation = repo.get_conversation(conversation_id) if conversation_id else None
+            config = runs.resolve_llm_config(conversation, model, llm_channel)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+        return reasoning_options(config['llm'])
+
+    @app.get('/api/chat/reasoning-presets')
+    def chat_reasoning_presets():
+        """渠道表单的推理档位预设：单一来源在 reasoning.py，前端不硬拷贝。"""
+        return REASONING_PRESETS
 
     @app.get('/api/chat/runs/{run_id}')
     def chat_run_status(run_id: str):
@@ -2578,10 +2613,12 @@ def create_app(data_dir=None):
     @app.patch('/api/conversations/{conversation_id}')
     def patch_conversation(conversation_id: str, data: ConversationPatch):
         try:
-            repo.update_conversation(conversation_id, title=data.title, mode=data.mode, model=data.model, llm_channel=data.llm_channel, permission_mode=data.permission_mode)
+            if data.reasoning_level is not None:
+                runs.check_reasoning_level(repo.get_conversation(conversation_id), data.reasoning_level, data.model, data.llm_channel)
+            repo.update_conversation(conversation_id, title=data.title, mode=data.mode, model=data.model, llm_channel=data.llm_channel, permission_mode=data.permission_mode, reasoning_level=data.reasoning_level)
             conversation = repo.get_conversation(conversation_id)
         except ValueError as exc:
-            raise HTTPException(404, str(exc)) from None
+            raise HTTPException(400 if '推理档位' in str(exc) else 404, str(exc)) from None
         conversation.pop('messages', None)
         return conversation
 
@@ -2744,6 +2781,12 @@ def create_app(data_dir=None):
         # 常驻 MCP 会话（stdio 子进程/浏览器）随应用退出优雅回收。
         from .extensions import SESSION_POOL
         SESSION_POOL.shutdown_all()
+
+    @app.on_event('shutdown')
+    def detach_usage_sink():
+        # 台账挂点随应用解绑：只摘自己挂的那个（同进程里后建的应用可能已换上它的台账）。
+        if model_transport.usage_sink is usage_ledger:
+            model_transport.usage_sink = None
 
     return app
 

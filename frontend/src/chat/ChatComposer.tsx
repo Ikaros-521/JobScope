@@ -1,5 +1,8 @@
 import { useEffect, useRef } from "react";
-import type { PermissionMode } from "../api";
+import type { PermissionMode, ReasoningOptions } from "../api";
+import { ContextVial } from "./ContextVial";
+import type { ContextSlice } from "./optics";
+import { ReasoningControl } from "./ReasoningSlider";
 
 export type EditingTarget = { id: string; original: string } | null;
 export type ComposerChannel = {
@@ -42,14 +45,6 @@ const MODE_HINTS: Record<PermissionMode, string> = {
   full: "外部工具自动执行",
 };
 
-function tokensLabel(value: number) {
-  return value >= 10000
-    ? `${Math.round(value / 1000)}k`
-    : value >= 1000
-      ? `${(value / 1000).toFixed(1)}k`
-      : String(value);
-}
-
 // 下拉选项值编码：''=跟随全局；'|model'=覆盖全局配置上的模型；'channelId|model'=指定渠道的模型；'channelId|'=渠道默认模型
 function selectValue(model: string, channelId: string) {
   return channelId ? `${channelId}|${model}` : model ? `|${model}` : "";
@@ -90,6 +85,11 @@ export function ChatComposer({
   hasConversation = false,
   canCompress = true,
   onCompress,
+  contextSlices = [],
+  usageChannelId = "",
+  reasoningLevel = "",
+  reasoningOptions = null,
+  onReasoningLevelChange,
 }: {
   input: string;
   onInputChange: (value: string) => void;
@@ -129,6 +129,14 @@ export function ChatComposer({
   hasConversation?: boolean;
   canCompress?: boolean;
   onCompress?: () => void;
+  // 用量浮窗里的上下文切片（服务端各段字符数按同一比率折算）；缺省只显示总量。
+  contextSlices?: ContextSlice[];
+  // 本次实际所用渠道：配额浮窗据此标出「当前渠道」。
+  usageChannelId?: string;
+  // 推理档位：''=跟随渠道默认；选项包按本次实际所用渠道解析，渠道没配档位时不渲染滑块。
+  reasoningLevel?: string;
+  reasoningOptions?: ReasoningOptions | null;
+  onReasoningLevelChange?: (level: string) => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -170,18 +178,6 @@ export function ChatComposer({
     }
     onModelChange(value.slice(sep + 1), value.slice(0, sep));
   }
-
-  const percent =
-    contextWindow > 0 && contextTokens !== null
-      ? Math.min(100, Math.round((contextTokens / contextWindow) * 100))
-      : 0;
-  const level = percent >= 85 ? "danger" : percent >= 60 ? "warning" : "";
-  const usageTitle =
-    contextTokens === null
-      ? "上下文用量暂不可用：未取到服务端用量预估（服务离线，或后端尚未重启到提供该预估的版本）"
-      : contextMeasured
-        ? `模型本轮实际输入（模型回传的用量，含工具调用结果） ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)} tokens（${percent}%）`
-        : `首轮输入预估（系统提示＋工具声明＋最新摘要＋最近6条＋当前输入） ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)} tokens（${percent}%）；服务端按实际组装计量，字符折算为估算值，不含工具调用结果`;
 
   return (
     <div className="chat-composer">
@@ -328,6 +324,18 @@ export function ChatComposer({
               )}
           </select>
         </label>
+        {onReasoningLevelChange &&
+          reasoningOptions &&
+          reasoningOptions.levels.length > 0 && (
+            <ReasoningControl
+              levels={reasoningOptions.levels}
+              value={reasoningLevel}
+              defaultLevel={reasoningOptions.default_level}
+              model={reasoningOptions.model}
+              onChange={onReasoningLevelChange}
+              disabled={running || awaiting}
+            />
+          )}
         <div
           className="composer-mode"
           role="group"
@@ -370,49 +378,34 @@ export function ChatComposer({
             MCP 与 Skills
           </button>
         )}
+        <ContextVial
+          tokens={contextTokens}
+          windowTokens={contextWindow}
+          measured={contextMeasured}
+          slices={contextSlices}
+          channelId={usageChannelId}
+          running={running}
+        />
         {onCompress && (
-          <div className="context-meter-group">
-            <div
-              className={`context-meter ${level}`}
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={percent}
-              aria-label="当前会话上下文用量"
-              title={usageTitle}
-            >
-              <span className="context-meter-bar" aria-hidden="true">
-                <span
-                  className="context-meter-fill"
-                  style={{ width: `${percent}%` }}
-                />
-              </span>
-              <span className="context-meter-text">
-                {contextTokens === null
-                  ? "—"
-                  : `${contextMeasured ? "实际" : "预估"} ${tokensLabel(contextTokens)} / ${tokensLabel(contextWindow)}`}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="composer-compress"
-              onClick={onCompress}
-              disabled={
-                running ||
-                awaiting ||
-                compressing ||
-                !hasConversation ||
-                !canCompress
-              }
-              title={
-                canCompress
-                  ? "把较早的历史折叠成一条摘要检查点，模型上下文随之精简；原文仍保留可查看"
-                  : "历史消息较少，暂无需压缩"
-              }
-            >
-              {compressing ? "压缩中…" : "压缩上下文"}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="composer-compress"
+            onClick={onCompress}
+            disabled={
+              running ||
+              awaiting ||
+              compressing ||
+              !hasConversation ||
+              !canCompress
+            }
+            title={
+              canCompress
+                ? "把较早的历史折叠成一条摘要检查点，模型上下文随之精简；原文仍保留可查看"
+                : "历史消息较少，暂无需压缩"
+            }
+          >
+            {compressing ? "压缩中…" : "压缩上下文"}
+          </button>
         )}
         {queueCount > 0 && (
           <span

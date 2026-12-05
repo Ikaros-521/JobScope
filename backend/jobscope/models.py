@@ -330,6 +330,8 @@ class ChatRunInput(RequestModel):
     llm_channel: str | None = Field(default=None, max_length=100)
     # 工具权限档位：省略=沿用会话已保存值（新会话默认 autonomous）。
     permission_mode: Literal['confirm', 'autonomous', 'full'] | None = None
+    # 推理档位：省略=沿用会话已保存值；空串=跟随渠道默认；非空须是渠道推理映射里的档位键。
+    reasoning_level: str | None = Field(default=None, max_length=32)
     edit_message_id: str | None = Field(default=None, max_length=50)
     company: str = Field(default='', max_length=300)
     job_id: str | None = Field(default=None, max_length=100)
@@ -348,6 +350,8 @@ class ConversationPatch(RequestModel):
     llm_channel: str | None = Field(default=None, max_length=100)
     # 工具权限档位：confirm=逐次确认 autonomous=只读/白名单自动 full=全部自动
     permission_mode: Literal['confirm', 'autonomous', 'full'] | None = None
+    # 推理档位：空串=跟随渠道默认；非空须是会话所用渠道推理映射里的档位键
+    reasoning_level: str | None = Field(default=None, max_length=32)
 
 
 class ReliabilityInput(RequestModel):

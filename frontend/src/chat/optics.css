@@ -1,0 +1,633 @@
+/* 光学组件：上下文试管 · 推理滑块 · 切工水晶（2026-12-05）。
+   视觉语言借鉴 Obsidian Prism 的「512K 试管 / 星辰滑块 / Orchestrator 水晶」，
+   配色并入本站浅色令牌：控件边框用 --line-strong，次要文字用 --muted。
+   动效纪律：工具条上的触发按钮纯静态；气泡 / 星尘 / 折光只在生成期间或浮窗打开时动，
+   空闲零重绘；系统开启「减弱动态效果」时全部关掉。 */
+
+/* ---------- 上下文试管（工具条触发按钮） ---------- */
+.context-vial-group {
+  position: relative;
+  display: inline-flex;
+}
+.context-vial {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px 2px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: #525252;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.context-vial:hover:not(:disabled) {
+  border-color: var(--green);
+  color: var(--green);
+}
+.context-vial:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.context-vial-text {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.context-vial.warning .context-vial-text {
+  color: #755622;
+}
+.context-vial.danger .context-vial-text {
+  color: #b3492f;
+  font-weight: 600;
+}
+
+.vial-glyph {
+  --vial-a: #5cc6d8;
+  --vial-b: #1f8fb0;
+  flex: none;
+  overflow: visible;
+}
+.vial-glyph.warning {
+  --vial-a: #ecc25a;
+  --vial-b: #c9891b;
+}
+.vial-glyph.danger {
+  --vial-a: #ef7c60;
+  --vial-b: #b33b22;
+}
+.vial-stop-edge {
+  stop-color: var(--vial-a);
+}
+.vial-stop-core {
+  stop-color: var(--vial-b);
+}
+/* 液位变化走过渡：用量更新时液面缓缓升降，而不是跳变。 */
+.vial-liquid-group {
+  transition: transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vial-meniscus {
+  fill: #fff;
+  opacity: 0.6;
+}
+.vial-glass {
+  fill: rgba(255, 255, 255, 0.32);
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+.vial-shine {
+  fill: #fff;
+  opacity: 0.75;
+}
+.vial-bubble {
+  fill: #fff;
+  opacity: 0;
+}
+.vial-glyph.streaming .vial-bubble {
+  animation: vial-rise 2.6s ease-in infinite;
+}
+@keyframes vial-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(0);
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+
+/* ---------- 浮窗外壳（传送门 + 固定定位，位置由 useAnchoredPopover 内联给出） ---------- */
+.optics-popover {
+  position: fixed;
+  z-index: 90;
+  width: min(380px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: var(--paper);
+  color: #1e302b;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(23, 62, 53, 0.18);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* ---------- 用量浮窗 ---------- */
+.usage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.usage-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.usage-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usage-percent {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
+}
+.usage-percent.is-warning {
+  color: #a8741a;
+}
+.usage-percent.is-danger {
+  color: #b3492f;
+}
+.usage-context {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+.usage-vial {
+  display: flex;
+  gap: 4px;
+}
+.usage-vial-ticks {
+  position: relative;
+  width: 38px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.usage-vial-ticks span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.usage-slices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.usage-slice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+}
+.usage-slice-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-slice-tokens {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.usage-slice-bar {
+  grid-column: 1 / -1;
+  height: 5px;
+  border-radius: 999px;
+  background: #ececec;
+  overflow: hidden;
+}
+.usage-slice-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 300ms ease;
+}
+.usage-empty {
+  margin: 0;
+  color: var(--muted);
+}
+.usage-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+}
+.usage-quota {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.usage-section-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+.usage-section-title span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.usage-quota-channel {
+  margin-bottom: 8px;
+  padding: 8px 10px 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.usage-quota-channel.is-current {
+  border-color: var(--green);
+  background: var(--selected);
+}
+.usage-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.usage-quota-name {
+  font-weight: 600;
+}
+.usage-quota-current {
+  font-size: 12px;
+  color: var(--green);
+  border: 1px solid var(--green);
+  border-radius: 999px;
+  padding: 0 8px;
+}
+.quota-row {
+  display: grid;
+  gap: 4px;
+  padding: 4px 0 6px;
+}
+.quota-row.is-unset {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+}
+.quota-row-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.quota-remaining {
+  font-variant-numeric: tabular-nums;
+}
+.quota-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: #ececec;
+  overflow: hidden;
+}
+.quota-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green);
+  transition: width 300ms ease;
+}
+.quota-row.is-tight .quota-bar-fill {
+  background: #d4a545;
+}
+.quota-row.is-exhausted .quota-bar-fill {
+  background: #b3492f;
+}
+.quota-row-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.quota-status.is-ok {
+  color: #2f7d4f;
+}
+.quota-status.is-tight {
+  color: #8a6414;
+}
+.quota-status.is-exhausted {
+  color: #b3492f;
+  font-weight: 600;
+}
+.quota-status.is-idle,
+.quota-meta {
+  color: var(--muted);
+}
+
+/* ---------- 推理滑块（工具条触发按钮） ---------- */
+.reasoning-group {
+  position: relative;
+  display: inline-flex;
+}
+.reasoning-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fff;
+  color: #525252;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.reasoning-trigger:hover:not(:disabled) {
+  border-color: #6d28d9;
+  color: #5b21b6;
+}
+.reasoning-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.reasoning-trigger.is-default .reasoning-trigger-label {
+  color: var(--muted);
+}
+.reasoning-trigger-stars {
+  display: inline-flex;
+  gap: 1px;
+}
+.reasoning-spark {
+  color: #c4c9cd;
+}
+.reasoning-spark.is-lit {
+  color: #7c3aed;
+}
+.reasoning-trigger-crystal {
+  width: 34px;
+  height: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fff 0%, #dbe6f2 45%, #8fa6c4 50%, #c5d3e4 100%);
+}
+
+/* ---------- 推理浮窗：星辰滑块 ---------- */
+.reasoning-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.reasoning-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.reasoning-title em {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reasoning-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #5b21b6;
+}
+.reasoning-value i {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+/* 换档时数值闪一下：只播一次（key 随档位变化重建元素）。 */
+.reasoning-value.is-glowing {
+  animation: reasoning-bloom 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes reasoning-bloom {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+/* 轨道两侧留出滑钮的半径：首末档贴两端时滑钮不出浮窗。 */
+.reasoning-track-wrap {
+  padding: 0 11px;
+}
+.reason-track {
+  position: relative;
+  width: 100%;
+  height: 32px;
+  border-radius: 999px;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+  outline: none;
+}
+.reason-track:focus-visible {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #7c3aed;
+}
+.reason-track-base {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #eceef1;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+}
+.reason-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 999px 0 0 999px;
+  background: linear-gradient(90deg, #3b1178, #6d28d9 45%, #9333ea);
+  transition: width 160ms ease-out;
+}
+/* 能量层：星尘只在已到达的轨道里发亮，透明度随档位（能量）升起。 */
+.reason-energy {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: 999px 0 0 999px;
+  transition:
+    width 160ms ease-out,
+    opacity 200ms ease;
+}
+.reason-star {
+  position: absolute;
+  border-radius: 50%;
+  background: #f5f3ff;
+  box-shadow: 0 0 5px rgba(216, 180, 254, 0.95);
+  opacity: 0;
+}
+.reason-track.stars.energized .reason-star {
+  animation: reason-twinkle 3s ease-in-out infinite;
+}
+@keyframes reason-twinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.reason-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.reason-tick {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.5);
+}
+.reason-tick.is-on {
+  background: #fff;
+}
+.reason-knob {
+  position: absolute;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.34);
+  transition: left 160ms ease-out;
+}
+.reasoning-scale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.reasoning-step {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reasoning-step:hover:not(:disabled) {
+  color: #5b21b6;
+}
+.reasoning-step.is-active {
+  color: #5b21b6;
+  font-weight: 600;
+  background: #f3ecfe;
+}
+.reasoning-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+}
+.reasoning-reset {
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+  color: #5b21b6;
+  text-decoration: underline;
+}
+
+/* ---------- 推理浮窗：Orchestrator 切工水晶 ---------- */
+.reason-track.crystal {
+  height: 36px;
+}
+.crystal-svg {
+  display: block;
+  width: 100%;
+  height: 36px;
+}
+.crystal-edge {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.65);
+  stroke-width: 1;
+}
+/* 一束高光沿水晶缓慢掠过：只在浮窗打开（轨道存在）时跑。 */
+.crystal-sheen {
+  animation: crystal-sweep 3.2s linear infinite;
+}
+@keyframes crystal-sweep {
+  from {
+    transform: translateX(-140px);
+  }
+  to {
+    transform: translateX(380px);
+  }
+}
+.crystal-rim {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+.crystal-marker {
+  transition: transform 160ms ease-out;
+}
+.crystal-marker-body {
+  fill: #fff;
+  stroke: #173e35;
+  stroke-width: 1;
+}
+.crystal-marker-core {
+  fill: #6d28d9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vial-glyph.streaming .vial-bubble,
+  .reason-track.stars.energized .reason-star,
+  .crystal-sheen,
+  .reasoning-value.is-glowing {
+    animation: none;
+  }
+  .vial-liquid-group,
+  .reason-fill,
+  .reason-energy,
+  .reason-knob,
+  .crystal-marker,
+  .quota-bar-fill,
+  .usage-slice-bar > span {
+    transition: none;
+  }
+}
+
+/* ── 渠道表单的光学区（推理档位 + 用量配额）────────────────────────── */
+.optics-fields {
+  display: grid;
+  gap: 16px;
+}
+.optics-fields .optics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.optics-fields .optics-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.optics-fields select,
+.optics-fields input {
+  min-height: 28px;
+}
+.optics-fields .optics-json {
+  width: 100%;
+  min-height: 108px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
+}

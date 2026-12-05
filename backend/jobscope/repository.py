@@ -14,7 +14,11 @@ from pathlib import Path
 # 版本化迁移（2026-11-28）：(目标 user_version, SQL) 升序追加，启动时按版本号执行一次。
 # 示例：MIGRATIONS.append((2, "ALTER TABLE jobs ADD COLUMN x TEXT NOT NULL DEFAULT ''"))
 BASELINE_SCHEMA_VERSION = 1
-MIGRATIONS: list[tuple[int, str]] = []
+# v2（2026-12-05）：会话级推理档位。''=跟随渠道默认；非空必须是渠道推理映射里的档位键（保存处校验）。
+# 加列后 conversations 的位置式 INSERT 一律改显式列名，否则新会话会因列数不齐插入失败。
+MIGRATIONS: list[tuple[int, str]] = [
+    (2, "ALTER TABLE conversations ADD COLUMN reasoning_level TEXT NOT NULL DEFAULT ''"),
+]
 
 
 def now():
@@ -167,6 +171,10 @@ class Repository:
                 if task["status"] == "running":
                     task.update(status="failed", message="上次进程中断，请重新采集")
                     conn.execute("UPDATE tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), row["id"]))
+            # 版本化迁移收尾（2026-12-05 接线）：执行器此前从未被调用——MIGRATIONS 一直是空的，
+            # 没人发现；首次真正要加列时补上。放在全部建表之后，迁移 SQL 可以依赖任何一张表已存在。
+            self._apply_migrations(conn)
+
     def _apply_migrations(self, conn):
         """版本化迁移（2026-11-28 审计 P1-7）：schema 变更一律追加到模块级 MIGRATIONS，
         按 PRAGMA user_version 顺序执行一次。建表基线仍是各模块的幂等 CREATE IF NOT EXISTS
@@ -176,7 +184,13 @@ class Repository:
         for target, sql in MIGRATIONS:
             if version >= target:
                 continue
-            conn.execute(sql)
+            try:
+                conn.execute(sql)
+            except sqlite3.OperationalError as exc:
+                # 存量库的 user_version 从未写过（执行器此前没接线）：列可能已被别的途径补上，
+                # 重复加列不算失败，记下版本继续；其余错误照常抛出，不让坏迁移静默通过。
+                if 'duplicate column name' not in str(exc).lower():
+                    raise
             version = target
         if version < BASELINE_SCHEMA_VERSION:
             version = BASELINE_SCHEMA_VERSION
@@ -1765,14 +1779,16 @@ class Repository:
                     raise ValueError('会话范围不匹配，请为当前范围新建对话')
                 return conversation_id, json.loads(row['messages'])
             conversation_id = 'C-' + uuid.uuid4().hex
-            conn.execute('INSERT INTO conversations VALUES (?,?,?,?,?,?,?,?,?,?)', (conversation_id, encoded, '[]', '', now(), now(), 'research', '', '', 'autonomous'))
+            conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                         (conversation_id, encoded, '[]', '', now(), now(), 'research', '', '', 'autonomous'))
         return conversation_id, []
 
-    def create_conversation(self, scope, mode='research', model='', llm_channel='', permission_mode='autonomous'):
+    def create_conversation(self, scope, mode='research', model='', llm_channel='', permission_mode='autonomous', reasoning_level=''):
         conversation_id = 'C-' + uuid.uuid4().hex
         encoded = json.dumps(scope, sort_keys=True, ensure_ascii=False)
         with self.connection() as conn:
-            conn.execute('INSERT INTO conversations VALUES (?,?,?,?,?,?,?,?,?,?)', (conversation_id, encoded, '[]', '', now(), now(), mode, model, llm_channel, permission_mode))
+            conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode,reasoning_level) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                         (conversation_id, encoded, '[]', '', now(), now(), mode, model, llm_channel, permission_mode, reasoning_level))
         return conversation_id
 
     @staticmethod
@@ -1812,7 +1828,7 @@ class Repository:
         # 会话 messages 含完整 trace，逐会话 json.loads 只为了数个数在这里是纯开销。
         with self.connection() as conn:
             rows = conn.execute('''
-                SELECT id,title,mode,model,llm_channel,permission_mode,updated_at,
+                SELECT id,title,mode,model,llm_channel,permission_mode,reasoning_level,updated_at,
                        json_array_length(messages) AS message_count,
                        (SELECT substr(CAST(json_extract(value,'$.content') AS TEXT),1,80)
                         FROM json_each(conversations.messages)
@@ -1820,8 +1836,8 @@ class Repository:
                 FROM conversations WHERE scope=? ORDER BY updated_at DESC LIMIT ?''', (encoded, limit)).fetchall()
         return [dict(id=row['id'], title=row['title'] or row['preview'] or '新对话', mode=row['mode'] or 'research',
                      model=row['model'], llm_channel=row['llm_channel'] or '',
-                     permission_mode=row['permission_mode'] or 'autonomous', updated_at=row['updated_at'],
-                     message_count=row['message_count'] or 0, preview=row['preview'] or '') for row in rows]
+                     permission_mode=row['permission_mode'] or 'autonomous', reasoning_level=row['reasoning_level'] or '',
+                     updated_at=row['updated_at'], message_count=row['message_count'] or 0, preview=row['preview'] or '') for row in rows]
 
     def get_conversation(self, conversation_id, scope=None):
         with self.connection() as conn:
@@ -1832,7 +1848,7 @@ class Repository:
         if self._fill_message_ids(messages):
             with self.connection() as conn:
                 conn.execute('UPDATE conversations SET messages=? WHERE id=?', (json.dumps(messages, ensure_ascii=False), conversation_id))
-        return dict(id=row['id'], scope=json.loads(row['scope']), title=row['title'] or '新对话', mode=row['mode'] or 'research', model=row['model'], llm_channel=row['llm_channel'] or '', permission_mode=row['permission_mode'] or 'autonomous', created_at=row['created_at'], updated_at=row['updated_at'], messages=messages)
+        return dict(id=row['id'], scope=json.loads(row['scope']), title=row['title'] or '新对话', mode=row['mode'] or 'research', model=row['model'], llm_channel=row['llm_channel'] or '', permission_mode=row['permission_mode'] or 'autonomous', reasoning_level=row['reasoning_level'] or '', created_at=row['created_at'], updated_at=row['updated_at'], messages=messages)
 
     def _conversation_row(self, conn, conversation_id, scope=None):
         row = conn.execute('SELECT scope,title,messages FROM conversations WHERE id=?', (conversation_id,)).fetchone()
@@ -1840,7 +1856,7 @@ class Repository:
             raise ValueError('会话不存在或范围不匹配')
         return row
 
-    def update_conversation(self, conversation_id, scope=None, *, title=None, mode=None, model=None, llm_channel=None, permission_mode=None):
+    def update_conversation(self, conversation_id, scope=None, *, title=None, mode=None, model=None, llm_channel=None, permission_mode=None, reasoning_level=None):
         fields, values = [], []
         if title is not None:
             fields.append('title=?')
@@ -1857,6 +1873,9 @@ class Repository:
         if permission_mode is not None:
             fields.append('permission_mode=?')
             values.append(permission_mode)
+        if reasoning_level is not None:
+            fields.append('reasoning_level=?')
+            values.append(reasoning_level)
         if not fields:
             return
         clause = ' AND scope=?' if scope is not None else ''
@@ -1905,7 +1924,7 @@ class Repository:
             raise ValueError('消息不存在')
         if messages[index].get('role') != 'user':
             raise ValueError('只能对用户消息执行重新生成')
-        branch = self.create_conversation(scope, mode=original['mode'], model=original.get('model', ''), llm_channel=original.get('llm_channel', ''), permission_mode=original.get('permission_mode', 'autonomous'))
+        branch = self.create_conversation(scope, mode=original['mode'], model=original.get('model', ''), llm_channel=original.get('llm_channel', ''), permission_mode=original.get('permission_mode', 'autonomous'), reasoning_level=original.get('reasoning_level', ''))
         history = messages[:index]
         with self.connection() as conn:
             private_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_private_conversations'").fetchone()

@@ -2,9 +2,13 @@
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+
+from .reasoning import body_for
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,59 @@ _CAP_PATTERNS = (
 )
 # complete() 钳制重试时记下的实测输出上限：(端点, 模型) -> 上限；渠道测试据此回写渠道配置。
 learned_caps = {}
+
+# 用量台账挂点：create_app 挂上 UsageLedger（见 usage_ledger.py）；未挂（纯函数用例、脚本）时
+# 下面四个辅助全部是空操作，调用点不必关心有没有台账。
+usage_sink = None
+# 本线程内模型调用的归属（会话 id）：worker 挂 use_config 的同一处挂上，台账才能按会话回看。
+_usage_trace = ContextVar('jobscope_usage_trace', default=None)
+
+
+@contextmanager
+def usage_trace(**fields):
+    """把本线程内的模型调用归属到某个会话（台账 conversation_id 列）。"""
+    token = _usage_trace.set(fields)
+    try:
+        yield
+    finally:
+        _usage_trace.reset(token)
+
+
+def _usage_fields(config, purpose):
+    trace = _usage_trace.get() or {}
+    return dict(channel_id=config.get('saved_channel_id') or '', model=config.get('model') or '',
+                purpose=purpose, conversation_id=trace.get('conversation_id') or '')
+
+
+def _usage_open(config, purpose):
+    """流式调用被上游受理：先记一笔请求。返回回填句柄；没挂台账或写失败返回 None。"""
+    if usage_sink is None:
+        return None
+    try:
+        return usage_sink.open(**_usage_fields(config, purpose))
+    except Exception:
+        # 台账是旁路：写不进去只记日志，绝不让一次成功的模型调用因记账失败而报废。
+        logger.warning('用量台账写入失败（不影响本次调用）purpose=%s', purpose, exc_info=True)
+        return None
+
+
+def _usage_close(handle, usage):
+    if handle is None:
+        return
+    try:
+        usage_sink.close(handle, usage)
+    except Exception:
+        logger.warning('用量台账回填失败（不影响本次调用）', exc_info=True)
+
+
+def _usage_record(config, purpose, usage):
+    """非流式调用：响应已正常返回，请求与 token 一次记全。"""
+    if usage_sink is None:
+        return
+    try:
+        usage_sink.record(**_usage_fields(config, purpose), usage=usage if isinstance(usage, dict) else None)
+    except Exception:
+        logger.warning('用量台账写入失败（不影响本次调用）purpose=%s', purpose, exc_info=True)
 
 
 def parse_max_tokens_cap(message, requested=None):
@@ -119,6 +176,22 @@ def _log_usage(purpose, usage, *, output_chars=None):
                 prompt if prompt is not None else '?',
                 completion if completion is not None else '?',
                 total if total is not None else '?')
+
+
+def _apply_reasoning(body, config):
+    """把当前推理档位的参数片段并入请求体（见 reasoning.py）；渠道没配映射时请求体一字不变。"""
+    body.update(body_for(config.get('reasoning'), config.get('reasoning_level'), config.get('reasoning_default')))
+    thinking = body.get('thinking')
+    budget = thinking.get('budget_tokens') if isinstance(thinking, dict) else None
+    if config.get('protocol') != 'anthropic' or not isinstance(budget, int) or thinking.get('type') != 'enabled':
+        return
+    # Anthropic 硬性约束：max_tokens 必须大于思考预算。小输出的调用（摘要、抽取）按需抬高
+    # 输出上限给推理留位，封顶仍服从渠道的输出上限；实在放不下就提前说清楚，不丢给上游报 400。
+    if body.get('max_tokens', 0) <= budget:
+        lifted = min(budget + 1024, output_budget(config, 32768))
+        if lifted <= budget:
+            raise ValueError(f'推理档位的思考预算（{budget} tokens）不小于该渠道的单次输出上限（{lifted}）：请调高渠道的最大输出或降低推理档位')
+        body['max_tokens'] = lifted
 
 
 class OutputLimitError(ValueError):
@@ -232,9 +305,16 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
         body['stream_options'] = {'include_usage': True}
     if temperature is not None:
         body['temperature'] = temperature
+    _apply_reasoning(body, config)
     text, usage = '', {}
     finish_reason = ''
     emitted = False
+    usage_handle = None
+
+    def _settle_open_usage():
+        # 开过的账就地闭合（此刻还没有 usage 就按未实测记账），失败 / 重试都不留悬空行。
+        if usage_handle is not None:
+            _usage_close(usage_handle, usage)
 
     def _forward(piece):
         # 已发过增量就绝不再重试整轮：重发会拼出重复文本，宁可直接失败。
@@ -262,7 +342,13 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                             time.sleep(_transient_delay(round_index, exc))
                             text, usage, finish_reason = '', {}, ''
                             continue
+                        _settle_open_usage()
                         raise ValueError('模型请求失败，请检查服务配置后重试') from None
+                    # 台账从上游 2xx 接受时开账：重试被拒的轮次没进消费循环，不计；
+                    # 断流重试再次开账前，先把上一笔就地闭合。
+                    if usage_handle is not None:
+                        _usage_close(usage_handle, usage)
+                    usage_handle = _usage_open(config, 'complete')
                     for payload in _sse_payloads(response):
                         data = json.loads(payload)
                         if protocol == 'anthropic':
@@ -293,12 +379,16 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                                type(exc).__name__, delay, config.get('model'))
                 time.sleep(delay)
                 text, usage, finish_reason = '', {}, ''
+                _settle_open_usage()
                 continue
-            logger.exception('模型调用失败[complete] model=%s', config.get('model'))
+            _settle_open_usage()
+            logger.exception('模型调用失败[stream_complete] model=%s', config.get('model'))
             raise ValueError('模型请求失败，请检查服务配置后重试') from None
         except (json.JSONDecodeError, KeyError, TypeError, IndexError):
-            logger.exception('模型调用失败[complete] model=%s', config.get('model'))
+            _settle_open_usage()
+            logger.exception('模型调用失败[stream_complete] model=%s', config.get('model'))
             raise ValueError('模型请求失败，请检查服务配置后重试') from None
+    _settle_open_usage()
     if not isinstance(text, str) or not text.strip():
         truncated = finish_reason in ('max_tokens', 'length')
         if truncated:
@@ -321,6 +411,7 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
         body['messages'].insert(0, dict(role='system', content=system))
     if temperature is not None:
         body['temperature'] = temperature
+    _apply_reasoning(body, config)
     budget = max_tokens
     data = None
     try:
@@ -396,6 +487,7 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
         if truncated:
             raise OutputLimitError('模型输出触达单次上限（max_tokens），未生成完整回答；与账户余额无关，可重试一次。')
         raise ValueError('模型返回格式无效')
+    _usage_record(config, 'complete', data.get('usage'))
     _log_usage('complete', data.get('usage') or {}, output_chars=len(content))
     return content, data.get('usage', {})
 
@@ -432,6 +524,7 @@ def tool_turn(config, messages, tools, *, timeout=60, max_tokens=None):
         truncated = ((data.get('stop_reason') == 'max_tokens') if protocol == 'anthropic'
                      else (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens'))
         assistant, usage = _validate_turn(calls, text, data.get('usage', {}), truncated=truncated)
+        _usage_record(config, 'agent_turn', usage)
         _log_usage('agent_turn', usage, output_chars=len(text))
         return assistant, usage
     except httpx.HTTPStatusError as exc:
@@ -450,6 +543,7 @@ def _turn_body(config, messages, tools, *, stream, max_tokens=None):
     protocol = config.get('protocol', 'openai')
     budget = output_budget(config, 8000) if max_tokens is None else max_tokens
     body = dict(model=config['model'], max_tokens=budget, stream=bool(stream))
+    _apply_reasoning(body, config)
     if protocol == 'anthropic':
         body['system'] = '\n'.join(m['content'] for m in messages if m['role'] == 'system')
         converted = []
@@ -534,6 +628,7 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     text, reasoning, usage = '', '', {}
     finish_reason = ''
     calls, openai_calls = [], {}
+    usage_handle = None
     anthropic_tools = {}
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
@@ -551,6 +646,7 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
                                  config.get('model'), exc.response.status_code, _status_detail(exc))
                     message = 'Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。'
                     raise (classify_transport_error(exc, message) or ValueError(message)) from None
+                usage_handle = _usage_open(config, 'agent_stream')
                 unregister = register_abort(response.close) if register_abort else None
                 try:
                     for payload in _sse_payloads(response):
@@ -614,6 +710,9 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     except (httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError, IndexError):
         # 不含裸 ValueError：with 内已把 HTTP 状态错误分类成 TransportStatusError 子类再抛出，
         # 这里再包一层会把类型信息抹掉（429/529/超长的分策就失效了）。分类异常按原样穿透。
+        # 已开的账就地闭合（断流通常拿不到 usage，按未实测记账），不留悬空行。
+        if usage_handle is not None:
+            _usage_close(usage_handle, usage)
         logger.exception('模型调用失败[agent_stream] model=%s', config.get('model'))
         raise ValueError('Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。') from None
     if protocol == 'anthropic':
@@ -622,5 +721,6 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     else:
         calls = [openai_calls[index] for index in sorted(openai_calls)]
     assistant, usage = _validate_turn(calls, text, usage, truncated=finish_reason in ('length', 'max_tokens'))
+    _usage_close(usage_handle, usage)
     _log_usage('agent_stream', usage, output_chars=len(text))
     return assistant, usage, reasoning
