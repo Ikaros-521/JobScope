@@ -68,6 +68,10 @@ _PREF_SALARY_FLOOR = re.compile(r'(\d+(?:\.\d+)?)\s*[kK千]\s*(?:以上|起步|�
 
 # 顺序显示模式下单段思维链/正文的落库封顶：与 reasoning 字段同一截断口径，防超长流撑爆会话 JSON。
 TIMELINE_TEXT_CAP = 8000
+# 单条工具结果进上下文的封顶（2026-12-05 从 12000 提到 24000）：与 retrieve 的字符预算
+# （research.retrieval 默认 18000 + 证据元数据开销）对齐，满预算的检索结果能整体到达模型，
+# 不再被腰斩；超限截断在 _append_result 里带可见标记。
+TOOL_RESULT_CAP = 24000
 
 # 上下文用量估算的校准常数（2026-12-04，样本=生产库 21 次 run 的模型回传 prompt_tokens）：
 # - 会话文本（中文为主，夹杂 Markdown/数字/ID）：同会话相邻 run 首轮 prompt_tokens 的一阶差分实测
@@ -481,8 +485,10 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 result = retrieve(self.index, plan, scope, provider=EmbeddingProvider())
                 evidence = [item for item in result['evidence'] if policy.allows_evidence(self.repo, item)]
                 self._remember(state, evidence)
-                return dict(evidence=evidence, strategy=result['strategy'], limitation='检索结果非穷尽审阅',
-                            **({'note': policy.boundary_message()} if len(evidence) != len(result['evidence']) else {}))
+                # 说明字段排在证据列表之前：结果超长被截断时，口径说明仍能到达模型。
+                return dict(strategy=result['strategy'], limitation='检索结果非穷尽审阅',
+                            **({'note': policy.boundary_message()} if len(evidence) != len(result['evidence']) else {}),
+                            evidence=evidence)
             result = salary_query(self.index, plan, scope)
             with self._state_lock:
                 state['metrics'] = result
@@ -535,8 +541,9 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 notes.append('知识条目是用户本人录入/上传的材料（自述口径，需结合语境判断时效），引用格式 [K-…]（按文档引用）；'
                              '工具返回的是命中分块摘录，完整内容用knowledge_read按offset翻页。'
                              '未经用户明确要求不得把条目内容发送给外部MCP工具。')
-            return dict(mode=outcome['mode'], entries=items, matched=len(items), degraded=outcome['degraded'],
-                        note=' '.join(notes))
+            # 使用说明与降级口径排在前：结果超长被截断时，模型仍看得到引用纪律与翻页指引。
+            return dict(note=' '.join(notes), mode=outcome['mode'], matched=len(items),
+                        degraded=outcome['degraded'], entries=items)
         if name == 'knowledge_read':
             entry = self.knowledge.get(args['knowledge_id'])
             if not entry:
@@ -1041,7 +1048,15 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
     def _append_result(self, state, call, result):
         text = json.dumps(result, ensure_ascii=False)
         remaining = state['limits']['context_characters'] - state['context_chars']
-        text = text[:min(12000, max(0, remaining))]
+        cap = min(TOOL_RESULT_CAP, max(0, remaining))
+        if not cap:
+            state['context_chars'] += 0
+            text = ''
+        elif len(text) > cap:
+            # 截断必须可见（2026-12-05）：旧实现静默硬切，JSON 断在中途、尾部说明字段
+            # （note/limitation/使用说明）丢失，模型不知道自己只看到了一部分。
+            text = text[:cap] + (f'\n…[结果超长已截断：原 {len(text)} 字符，只保留了前 {cap} 字符；'
+                                 '末尾字段缺失不代表工具没有返回，需要细节时换更窄的查询或分页读取。]')
         state['context_chars'] += len(text)
         state['messages'].append(dict(role='tool', tool_call_id=call['id'], content=text or '工具上下文额度已用完，请总结已得到的结果。'))
 
@@ -1168,8 +1183,12 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                            state['run']['id'], call['function']['name'], type(exc).__name__)
         state['run']['degraded'].append('一次工具调用失败，模型可根据错误继续调整')
         self._append_result(state, call, dict(error=str(exc) if isinstance(exc, ValueError) else '工具执行失败，未自动重试'))
+        # 事件带失败原因（2026-12-05）：trace 是事后排障的唯一现场，生产库里 15 次
+        # tool_error 无一能查到原因。ValueError 消息是刻意面向用户的口径可安全落库；
+        # 其他异常只记类型名（原文可能含凭证）。
         self._event(state, 'tool_error', started if started is not None else time.perf_counter(), hooks=hooks,
-                    label=call['function']['name'], status='error')
+                    label=call['function']['name'], status='error',
+                    note=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
         self._bump_loop_streak(state, call, hooks)
 
     @staticmethod
@@ -1197,7 +1216,7 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 continue
             call_id = str(message.get('tool_call_id') or '')
             if len(content) > COMPACT_ARCHIVE_THRESHOLD and call_id:
-                # 存的是模型曾看到的截断后正文（_append_result 已按 12000 封顶）；写档失败不阻断压缩，
+                # 存的是模型曾看到的截断后正文（_append_result 已按 TOOL_RESULT_CAP 封顶）；写档失败不阻断压缩，
                 # 退回普通短桩口径——压缩的价值在释放空间，存档是增强而非前置条件。
                 try:
                     self.repo.archive_tool_result(state['conversation_id'], call_id, content)

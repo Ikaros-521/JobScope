@@ -1959,7 +1959,7 @@ class Repository:
         """响应式压缩的存档侧：把被改写为短桩的工具结果正文按 (会话, tool_call_id) 幂等落档。
 
         同一键重复压缩写同内容是 no-op；会话删除后残留行因 read 侧归属校验而不可达，
-        由压缩动作的写入频率决定其体量（只存模型曾看到的截断后正文，≤12000 字符/条）。
+        由压缩动作的写入频率决定其体量（只存模型曾看到的截断后正文，≤TOOL_RESULT_CAP 字符/条）。
         """
         with self.connection() as conn:
             conn.execute('INSERT INTO agent_tool_archives VALUES (?,?,?,?,?) '

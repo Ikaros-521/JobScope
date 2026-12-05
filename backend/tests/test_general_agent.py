@@ -480,3 +480,44 @@ def test_context_usage_resolves_window_like_a_run_and_validates_input(client):
     # 会话级渠道覆盖：窗口取渠道登记值，与发起对话时的解析一致。
     scoped = client.get('/api/chat/context-usage', params=dict(conversation_id=conversation_id)).json()
     assert scoped['context_tokens'] == 200000
+
+
+def test_tool_result_truncation_is_visible_and_budget_aligned(client):
+    # 2026-12-05 回归：工具结果封顶从静默硬切改为带可见标记；封顶提到 24000 并与
+    # retrieve 的正文预算（18000 + 元数据开销）对齐，满预算检索不再被腰斩在 12000。
+    from jobscope.general_agent import GeneralAgent, TOOL_RESULT_CAP
+    from jobscope.research.retrieval import retrieve
+    import inspect
+    agent = GeneralAgent(client.app.state.repo)
+    state = dict(messages=[], limits=dict(context_characters=160000), context_chars=0)
+    big = dict(note='口径说明', evidence=[dict(text='x' * 5000, id=f'E-{i}') for i in range(8)])
+    agent._append_result(state, {'id': 'call1'}, big)
+    content = state['messages'][-1]['content']
+    assert '结果超长已截断' in content and '末尾字段缺失不代表工具没有返回' in content
+    assert len(content) <= TOOL_RESULT_CAP + 200
+    assert state['context_chars'] == len(content)
+    # 预算耗尽的桩语义保持不变
+    exhausted = dict(messages=[], limits=dict(context_characters=1000), context_chars=1000)
+    agent._append_result(exhausted, {'id': 'call2'}, dict(ok=True))
+    assert exhausted['messages'][-1]['content'] == '工具上下文额度已用完，请总结已得到的结果。'
+    # 检索正文预算 + 元数据开销（实测 ~22%）要整体装进工具结果封顶
+    budget = inspect.signature(retrieve).parameters['budget'].default
+    assert budget < TOOL_RESULT_CAP and budget * 1.3 <= TOOL_RESULT_CAP
+
+
+def test_tool_error_event_carries_reason(client, monkeypatch):
+    # 2026-12-05 回归：tool_error 事件必须带失败原因——trace 是事后排障的唯一现场，
+    # 生产库 15 次 tool_error 无一能查到原因。
+    from jobscope.general_agent import GeneralAgent
+
+    def boom(self, state, name, args):
+        raise ValueError('证据不存在，请先检索获取真实ID')
+
+    monkeypatch.setattr(GeneralAgent, '_builtin', boom)
+    configure(client)
+    scripted(monkeypatch, [tool('project_read', {'evidence_id': 'E-missing'}, 'c1'), final('失败后继续')])
+    result = client.post('/api/chat', json={'scope': 'global', 'agent_mode': 'general', 'message': '读一下这份证据'})
+    assert result.status_code == 200
+    events = result.json()['trace']['events']
+    error_event = next(item for item in events if item['tool'] == 'tool_error')
+    assert '证据不存在' in error_event.get('note', '')

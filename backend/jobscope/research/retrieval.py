@@ -9,7 +9,10 @@ from .index import scope_clause, validate_vectors
 from .query import tokenize
 
 
-def retrieve(index, plan, scope, provider=None, limit=8, budget=24000):
+def retrieve(index, plan, scope, provider=None, limit=8, budget=18000):
+    # budget 默认 18000（2026-12-05 从 24000 下调）：预算只管证据正文，加上每条证据的
+    # 元数据开销后，序列化结果要能整体装进工具结果的 24000 字符封顶（TOOL_RESULT_CAP），
+    # 否则尾部证据与说明字段会被截断在模型视野之外。
     if plan.clarification:
         return dict(evidence=[], strategy='clarification', candidates=0, lexical_candidates=0,
                     dense_candidates=0, terms=[], degraded=[plan.clarification])
