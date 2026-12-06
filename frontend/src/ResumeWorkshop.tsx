@@ -28,6 +28,7 @@ import type {
 } from "./api";
 import { ResumeDiff } from "./ResumeDiff";
 import { toast } from "./toast";
+import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { useRunStream } from "./useRunStream";
 
 // 岗位详情页「优化简历」跳转预填：带上岗位定位，进入后自动选中该岗位。
@@ -126,6 +127,11 @@ export function ResumeWorkshop({
   const [markdown, setMarkdown] = useState("");
   const [templateId, setTemplateId] = useState("classic");
   const [dirty, setDirty] = useState(false);
+  // 未保存守卫（批次 3 D10）：版本编辑脏态时切视图先确认；导出/保存后 dirty 归零自动解除。
+  useEffect(() => {
+    registerDirtyGuard("workshop", () => dirty);
+    return () => unregisterDirtyGuard("workshop");
+  }, [dirty]);
   const [notes, setNotes] = useState<string[]>([]);
   const [previewHtml, setPreviewHtml] = useState("");
   const [busy, setBusy] = useState<string | null>(null);

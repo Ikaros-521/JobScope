@@ -21,6 +21,7 @@ import type {
   ModelPurpose,
 } from "./api";
 import { toast } from "./toast";
+import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { navigateTabs } from "./tabNavigation";
 import { ChannelOpticsFields } from "./ChannelOpticsFields";
 import type { QuotaDraft } from "./ChannelOpticsFields";
@@ -1785,6 +1786,11 @@ function PurposeCard({
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const firstRender = useRef(true);
+  // 未保存守卫（批次 3 D10）：渠道草稿脏态时切视图先确认；卸载即注销。
+  useEffect(() => {
+    registerDirtyGuard("model-channel", () => dirty);
+    return () => unregisterDirtyGuard("model-channel");
+  }, [dirty]);
   useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false;

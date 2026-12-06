@@ -4,6 +4,7 @@ import { Icon } from "../Icon";
 import { Markdown } from "../chat/Markdown";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { toast } from "../toast";
+import { registerDirtyGuard, unregisterDirtyGuard } from "../dirtyGuard";
 import AttributionPanel from "../AttributionPanel";
 import {
   cancelTranscriptRun,
@@ -64,6 +65,11 @@ export function RealWorkspace({
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  // 未保存守卫（批次 3 D10）：说话人标注等修改脏态时切视图先确认。
+  useEffect(() => {
+    registerDirtyGuard("interview-real", () => dirty);
+    return () => unregisterDirtyGuard("interview-real");
+  }, [dirty]);
   const [importing, setImporting] = useState(false);
   const [confirmRelabel, setConfirmRelabel] = useState(false);
   const [jobId, setJobId] = useState("");

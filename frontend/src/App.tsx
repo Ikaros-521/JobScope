@@ -21,6 +21,13 @@ import { JobResearch } from "./JobResearch";
 import type { JobOpenRequest } from "./JobResearch";
 import { navigateTabs } from "./tabNavigation";
 import Tutorial, { tutorialSeenVersion, TUTORIAL_VERSION } from "./Tutorial";
+import {
+  dirtyKeys,
+  dirtyLabels,
+  installBeforeUnloadGuard,
+  registerDirtyGuard,
+} from "./dirtyGuard";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useCompareSelection } from "./compareSelectionStore";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { Icon } from "./Icon";
@@ -107,7 +114,19 @@ function LazyPane({ children }: { children: ReactNode }) {
 export default function App() {
   // 今日概览（2026-11-18）是每天的第一屏：待办、新增与备份提醒都在这里。
   // 带 #/<view> 深链打开时落深链视图（刷新/书签保位）。
-  const [view, setView] = useState<ViewId>(() => viewFromHash() ?? "today");
+  const [view, setViewState] = useState<ViewId>(() => viewFromHash() ?? "today");
+  // 未保存守卫（批次 3 D10）：任何编辑器处于脏态时切视图先弹确认；
+  // 确认「放弃并离开」才真正切换，取消则留下（hash 被改过时回写当前视图）。
+  const [navBlocked, setNavBlocked] = useState<ViewId | null>(null);
+  function setView(next: ViewId) {
+    if (next === view) return;
+    if (dirtyKeys().length > 0) {
+      setNavBlocked(next);
+      return;
+    }
+    setViewState(next);
+  }
+  useEffect(() => installBeforeUnloadGuard(), []);
   // 导航组展开状态：默认仅「系统」组折叠（批次 3 侧栏重排），其余全展开——首次访问
   // 能看到全部功能，低频系统区不占首屏；切换视图自动展开所在组，从不自动收起。
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
@@ -395,6 +414,14 @@ export default function App() {
   const [resumeFormat, setResumeFormat] = useState("text");
   const [resumeRevision, setResumeRevision] = useState<number | null>(null);
   const [resumeSaved, setResumeSaved] = useState(false);
+  // 简历编辑器是壳层状态（切走即卸载编辑器，未保存即丢），由 App 自行注册守卫；
+  // loading 期间不判脏（初值尚未就绪，避免首次进入被误拦）。
+  useEffect(() => {
+    registerDirtyGuard(
+      "resume",
+      () => !loading && !resumeSaved && Boolean(resumeText.trim()),
+    );
+  }, [loading, resumeSaved, resumeText]);
 
   const refreshFavCount = useCallback(async () => {
     // 收藏角标的唯一数据源；失败静默——角标缺一个数字不值得打断主流程。
@@ -1087,6 +1114,29 @@ export default function App() {
           </>
         )}
       </main>
+      {/* 未保存守卫弹窗（批次 3 D10）：列出脏态编辑器，放弃才放行；取消时若 hash
+          已被地址栏改动则回写当前视图，保持地址栏与视图一致。 */}
+      {navBlocked && (
+        <ConfirmDialog
+          title="有未保存的修改"
+          message={`「${dirtyLabels().join("、")}」还没保存，现在离开会丢失这些修改。`}
+          confirmLabel="放弃并离开"
+          danger
+          onCancel={() => {
+            setNavBlocked(null);
+            const current = `#/${view}`;
+            if (
+              window.location.hash !== current &&
+              !window.location.hash.startsWith(`${current}?`)
+            )
+              window.location.hash = `/${view}`;
+          }}
+          onConfirm={() => {
+            setNavBlocked(null);
+            setViewState(navBlocked);
+          }}
+        />
+      )}
       <Tutorial open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
     <GlobalSearch
       onOpenJob={openJobFrom}

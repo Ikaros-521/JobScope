@@ -34,6 +34,7 @@ import type {
 } from "./api";
 import { toast } from "./toast";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { Icon } from "./Icon";
 
 const LIMIT_FIELDS: {
@@ -594,6 +595,11 @@ export function SystemSettings() {
   }, []);
   const limitsDirty =
     JSON.stringify(limits) !== JSON.stringify(settings.agent_limits);
+  // 未保存守卫（批次 3 D10）：执行限额草稿脏态时切视图先确认。
+  useEffect(() => {
+    registerDirtyGuard("system-limits", () => limitsDirty);
+    return () => unregisterDirtyGuard("system-limits");
+  }, [limitsDirty]);
 
   function pickFallbackChannel(value: string) {
     setFallbackChannel(value);
