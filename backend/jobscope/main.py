@@ -990,8 +990,10 @@ def create_app(data_dir=None):
         return {"deleted": repo.delete_jobs(data.ids)}
 
     @app.get('/api/companies')
-    def companies(q: str = Query('', max_length=300), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-        return repo.companies_page(q, page, page_size)
+    def companies(q: str = Query('', max_length=300), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                  order: str = Query('', max_length=20)):
+        # order='count'（资料库公司索引 rail）：按资料数降序；默认按名称（选择器不是榜单）。
+        return repo.companies_page(q, page, page_size, order=order if order == 'count' else '')
 
     # 求职参考与采集编排簇（一键完备/报告/信号/横评/工资基线/来源健康）已拆至 api_reliability，
     # 行为快照由既有测试钉住；要改管线语义去 collect_service / reliability 层，不在端点层。
@@ -1254,11 +1256,19 @@ def create_app(data_dir=None):
         return load_module("boss_import").open_search(data_dir=data_dir, company=data.company)
 
     @app.get("/api/evidence")
-    def evidence(company: str | None = Query(default=None, max_length=300), q: str = Query(default="", max_length=300), page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100)):
+    def evidence(company: str | None = Query(default=None, max_length=300), q: str = Query(default="", max_length=300),
+                 kind_group: str = Query(default="", max_length=20),
+                 page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100)):
         # 50 条/页的公司资料库：正文裁剪 + 命中窗口，展开全文时前端按 id 走下面的详情端点。
-        # groups 是「全部资料」的三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示。
-        payload = repo.page('evidence', page, page_size, q=q, company=company, trim_text=600)
+        # groups 是「全部资料」的三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示；
+        # kind_counts 是来源类型 chips 的计数（公告/网页企业信息/平台自述/本机计算/其他），
+        # 随 company/q 过滤但不随 kind_group 本身——点 chip 看得到其他组的余量。
+        if kind_group not in ('', 'disclosure', 'web', 'statement', 'derived', 'other'):
+            kind_group = ''
+        payload = repo.page('evidence', page, page_size, q=q, company=company, trim_text=600,
+                            kind_group=kind_group)
         payload['groups'] = repo.evidence_group_counts()
+        payload['kind_counts'] = repo.evidence_kind_counts(company or '', q)
         return payload
 
     @app.get('/api/evidence/{evidence_id}')

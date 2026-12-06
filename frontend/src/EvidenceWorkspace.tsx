@@ -66,6 +66,21 @@ export function EvidenceWorkspace({
     company: number;
     derived: number;
   } | null>(null);
+  // 公司优先（批次 3 D9 主体）：左侧公司索引 rail + 来源类型 chips。
+  const [railQuery, setRailQuery] = useState("");
+  const [railCompanies, setRailCompanies] = useState<
+    { company: string; evidence_count: number }[] | null
+  >(null);
+  const [kindGroup, setKindGroup] = useState("");
+  const [kindCounts, setKindCounts] = useState<{
+    disclosure: number;
+    web: number;
+    statement: number;
+    derived: number;
+    other: number;
+  } | null>(null);
+  const kindRef = useRef("");
+  kindRef.current = kindGroup;
   const [company, setCompany] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState({ company: "", q: "" });
@@ -112,6 +127,7 @@ export function EvidenceWorkspace({
         q: values.q,
       });
       if (values.company) params.set("company", values.company);
+      if (kindRef.current) params.set("kind_group", kindRef.current);
       const data = await api<
         PageInfo & {
           evidence: Evidence[];
@@ -121,12 +137,20 @@ export function EvidenceWorkspace({
             company: number;
             derived: number;
           };
+          kind_counts?: {
+            disclosure: number;
+            web: number;
+            statement: number;
+            derived: number;
+            other: number;
+          };
         }
       >(`/evidence?${params}`);
       if (token === request.current) {
         setItems(data.evidence);
         setInfo(data);
         if (data.groups) setGroups(data.groups);
+        if (data.kind_counts) setKindCounts(data.kind_counts);
       }
     } finally {
       if (token === request.current) setItemsLoading(false);
@@ -139,6 +163,35 @@ export function EvidenceWorkspace({
       request.current++;
     };
   }, [active]);
+  // 公司索引 rail（D9 主体）：按资料数降序，检索词 debounce 即查；页签激活才拉。
+  useEffect(() => {
+    if (!active || tab !== "records") return;
+    const q = railQuery.trim();
+    const timer = window.setTimeout(() => {
+      void api<{ companies: { company: string; evidence_count: number }[] }>(
+        `/companies?q=${encodeURIComponent(q)}&page_size=100&order=count`,
+      )
+        .then((data) => setRailCompanies(data.companies))
+        .catch(() => setRailCompanies([]));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [railQuery, active, tab]);
+
+  // 来源类型 chips 切换（D9 主体）：与公司/关键词筛选叠加，重查第一页。
+  function applyKindGroup(group: string) {
+    setKindGroup(group);
+    void run("kind", () => load(1, filtersRef.current));
+  }
+
+  // rail 点选公司：复用既有 filter.company 作用域（与顶部表单同一状态）。
+  function pickRailCompany(name: string) {
+    setCompany(name);
+    setSearch("");
+    const values = { company: name, q: "" };
+    setFilter(values);
+    void run("search", () => load(1, values));
+  }
+
   useEffect(() => {
     if (!active) return;
     const q = search.trim();
@@ -356,13 +409,61 @@ export function EvidenceWorkspace({
           主体归并{mergePending > 0 && <span>{mergePending}</span>}
         </button>
       </div>
-      <section
+      {/* 公司优先（批次 3 留提案项 D9 主体）：左侧公司索引 rail + 右侧资料列表。
+          rail 点选复用 filter.company 作用域；「全部公司」回到平铺。 */}
+      <div
         hidden={tab !== "records"}
         id="library-records-panel"
-        className={`paper-panel evidence-library-list${itemsLoading && items.length ? " refreshing" : ""}`}
+        className="library-workspace"
         role="tabpanel"
         aria-labelledby="library-records-tab"
       >
+        <aside className="library-rail" aria-label="公司索引">
+          <input
+            className="library-rail-search"
+            value={railQuery}
+            onChange={(event) => setRailQuery(event.target.value)}
+            placeholder="检索公司…"
+            maxLength={120}
+            aria-label="检索公司索引"
+          />
+          <ul className="library-rail-list">
+            <li>
+              <button
+                type="button"
+                className={`library-rail-item${filter.company === "" ? " active" : ""}`}
+                onClick={() => {
+                  if (!filter.company) return;
+                  setCompany("");
+                  setSearch("");
+                  const values = { company: "", q: "" };
+                  setFilter(values);
+                  void run("search", () => load(1, values));
+                }}
+              >
+                全部公司
+              </button>
+            </li>
+            {(railCompanies ?? [])
+              .filter((item) => item.company !== filter.company)
+              .map((item) => (
+                <li key={item.company}>
+                  <button
+                    type="button"
+                    className="library-rail-item"
+                    title={`${item.evidence_count} 条资料`}
+                    onClick={() => pickRailCompany(item.company)}
+                  >
+                    <span className="library-rail-name">{item.company}</span>
+                    <span className="tiny-label">{item.evidence_count}</span>
+                  </button>
+                </li>
+              ))}
+          </ul>
+        </aside>
+        <section
+          className={`paper-panel evidence-library-list${itemsLoading && items.length ? " refreshing" : ""}`}
+        >
         <div className="section-heading">
           <div>
             <h2>全部资料</h2>
@@ -405,6 +506,28 @@ export function EvidenceWorkspace({
                   : `共 ${info.total} 条资料 · 搜索覆盖标题与正文`}
             </p>
           </div>
+        </div>
+        <div className="library-kind-chips" role="group" aria-label="来源类型筛选">
+          {(
+            [
+              ["disclosure", "公告"],
+              ["web", "网页企业信息"],
+              ["statement", "平台自述"],
+              ["derived", "本机计算"],
+              ["other", "其他"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`library-kind-chip${kindGroup === value ? " active" : ""}`}
+              disabled={busy === "kind"}
+              title={`只看${label}；计数随当前公司/关键词过滤`}
+              onClick={() => applyKindGroup(kindGroup === value ? "" : value)}
+            >
+              {label} <b>{kindCounts ? kindCounts[value].toLocaleString() : "—"}</b>
+            </button>
+          ))}
         </div>
         <Pagination
           info={info}
@@ -510,7 +633,8 @@ export function EvidenceWorkspace({
             </p>
           </div>
         )}
-      </section>
+        </section>
+      </div>
       <div
         hidden={tab !== "chat"}
         id="library-chat-panel"

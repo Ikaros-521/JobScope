@@ -1,0 +1,74 @@
+"""批次 3 留提案项 D9 主体（公司优先）后端半边：来源类型分组筛选/计数、公司索引排序。
+
+全部 create_app(tmp_path) / Repository(tmp_path) 隔离。
+"""
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from jobscope.main import create_app
+from jobscope.repository import Repository
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.delenv("JOBSCOPE_LLM_URL", raising=False)
+    with TestClient(create_app(tmp_path)) as test_client:
+        yield test_client
+
+
+def seed(repo):
+    repo.save_evidence(dict(title='甲 公告正文', company='甲公司', kind='disclosure',
+                            text='营收说明'), 'cninfo')
+    repo.save_evidence(dict(title='甲 公告索引', company='甲公司', kind='disclosure_metadata',
+                            text='元数据'), 'cninfo')
+    repo.save_evidence(dict(title='甲 网页企业信息', company='甲公司', kind='web_company_profile',
+                            text='工商快照'), 'qcc_web')
+    repo.save_evidence(dict(title='甲 平台自述', company='甲公司', kind='company_statement',
+                            text='规模自述'), 'boss_detail')
+    repo.save_evidence(dict(title='甲 薪资与城中位对比', company='甲公司', kind='local_computation',
+                            text='本机计算口径'), 'jobscope_jobs')
+    repo.save_evidence(dict(title='甲 模型判断', company='甲公司', kind='llm_judgment',
+                            text='行业研判'), 'llm_industry')
+    repo.save_evidence(dict(title='乙 公告正文', company='乙公司', kind='disclosure',
+                            text='营收说明'), 'cninfo')
+
+
+def test_evidence_kind_group_filter(client, tmp_path):
+    seed(Repository(tmp_path))
+    data = client.get('/api/evidence?kind_group=disclosure&page_size=50').json()
+    assert {item['kind'] for item in data['evidence']} <= {'disclosure', 'disclosure_metadata'}
+    assert all(item['company'] == '乙公司' or item['company'] == '甲公司' for item in data['evidence'])
+    data = client.get('/api/evidence?kind_group=derived&page_size=50').json()
+    assert {item['kind'] for item in data['evidence']} == {'local_computation'}
+    # 组合：公司作用域 + kind 分组
+    data = client.get('/api/evidence?company=甲公司&kind_group=web&page_size=50').json()
+    assert {item['kind'] for item in data['evidence']} == {'web_company_profile'}
+    # 非法分组值回退全量
+    data = client.get('/api/evidence?kind_group=bogus&page_size=50').json()
+    assert data['total'] == 7
+
+
+def test_evidence_kind_counts_scoped_by_company(client, tmp_path):
+    seed(Repository(tmp_path))
+    counts = client.get('/api/evidence?company=甲公司&page_size=50').json()['kind_counts']
+    assert counts == {'disclosure': 2, 'web': 1, 'statement': 1, 'derived': 1, 'other': 1}
+    counts_all = client.get('/api/evidence?page_size=50').json()['kind_counts']
+    assert counts_all['disclosure'] == 3  # 甲 2 + 乙 1
+    assert counts_all['derived'] == 1
+
+
+def test_companies_order_by_count_for_rail(client, tmp_path):
+    seed(Repository(tmp_path))
+    data = client.get('/api/companies?order=count&page_size=20').json()
+    rows = data['companies']
+    assert rows[0]['company'] == '甲公司'  # 6 条资料排最前
+    assert rows[0]['evidence_count'] == 6
+    assert rows[1]['company'] == '乙公司'
+    # 默认仍按名称排序
+    data = client.get('/api/companies?page_size=20').json()
+    assert [row['company'] for row in data['companies']] == sorted(
+        row['company'] for row in data['companies'])

@@ -1451,7 +1451,7 @@ class Repository:
     def page(self, resource, page=1, page_size=20, q='', location='', source='', salary_min=None, salary_max=None,
              company=None, job_id=None, linked_job_id=None, include_job_postings=True,
              trim_description=None, trim_text=None, starred=False, pipeline_status='',
-             order='', jd_complete=False, has_report=None):
+             order='', jd_complete=False, has_report=None, kind_group=''):
         """Bounded SQL queries; filters run before count and pagination.
 
         trim_description / trim_text 仅供列表 HTTP 端点裁剪大字段（前端列表只渲染摘要，
@@ -1482,6 +1482,20 @@ class Repository:
             table, order = 'evidence', 'rowid DESC'
             if not include_job_postings:
                 where.append("kind!='job_posting'")
+            # 来源类型分组筛选（2026-12-06 D9 公司优先）：chips 四组 + 其他。
+            if kind_group:
+                groups = {
+                    'disclosure': ('disclosure', 'disclosure_metadata'),
+                    'web': ('web_company_profile',),
+                    'statement': ('company_statement',),
+                    'derived': ('local_computation',),
+                    'other': ('llm_judgment', 'media_report', 'announcement',
+                              'paid_api_record', 'user_material'),
+                }
+                kinds = groups.get(kind_group, ())
+                if kinds:
+                    where.append(f'kind IN ({",".join("?" * len(kinds))})')
+                    params.extend(kinds)
             if company is not None:
                 where.append('company=?')
                 params.append(company)
@@ -1522,13 +1536,17 @@ class Repository:
                 items = self._trim_evidence_text(items, q, trim_text)
         return {resource: items, 'page': page, 'page_size': page_size, 'total': total, 'pages': pages}
 
-    def companies_page(self, q='', page=1, page_size=20):
+    def companies_page(self, q='', page=1, page_size=20, order=''):
+        """公司主体列表。order='count'（资料库公司索引 rail 用）：按资料数降序、
+        同数按名称——浏览时资料最多的公司排前；默认仍按名称（选择器不是榜单）。"""
         with self.connection() as conn:
             sql = "SELECT company, count(*) AS evidence_count FROM evidence WHERE company!='' AND instr(lower(company),lower(?))>0 GROUP BY company"
             total = conn.execute('SELECT count(*) FROM (' + sql + ')', (q,)).fetchone()[0]
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)
-            rows = conn.execute(sql + ' ORDER BY company LIMIT ? OFFSET ?', (q, page_size, (page - 1) * page_size)).fetchall()
+            suffix = ('ORDER BY evidence_count DESC, company LIMIT ? OFFSET ?' if order == 'count'
+                      else 'ORDER BY company LIMIT ? OFFSET ?')
+            rows = conn.execute(sql + ' ' + suffix, (q, page_size, (page - 1) * page_size)).fetchall()
         return dict(companies=[dict(r) for r in rows], total=total, pages=pages, page=page, page_size=page_size)
 
     def locations(self, limit=40):
@@ -1558,6 +1576,34 @@ class Repository:
                 (SELECT count(*) FROM jobs WHERE json_extract(payload,'$.starred')=1) AS favorites,
                 (SELECT count(*) FROM jobs WHERE json_extract(payload,'$.pipeline_status') IS NOT NULL) AS tracked""").fetchone()
         return dict(row)
+
+    def evidence_kind_counts(self, company='', q=''):
+        """资料库来源类型 chips 的计数：与列表同一过滤（公司/关键词），不随 kind 筛选本身。
+        分组口径与 /api/evidence 的 kind_group 白名单一致。"""
+        where, params = [], []
+        if company:
+            where.append('company=?')
+            params.append(company)
+        for term in q.split():
+            where.append("instr(lower(json_extract(payload,'$.title') || ' ' || json_extract(payload,'$.text')),lower(?)) > 0")
+            params.append(term)
+        clause = ' WHERE ' + ' AND '.join(where) if where else ''
+        counts = {'disclosure': 0, 'web': 0, 'statement': 0, 'derived': 0, 'other': 0}
+        with self.connection() as conn:
+            rows = conn.execute(f'SELECT kind, count(*) AS n FROM evidence{clause} GROUP BY kind', params).fetchall()
+        for row in rows:
+            kind = row['kind']
+            if kind in ('disclosure', 'disclosure_metadata'):
+                counts['disclosure'] += row['n']
+            elif kind == 'web_company_profile':
+                counts['web'] += row['n']
+            elif kind == 'company_statement':
+                counts['statement'] += row['n']
+            elif kind == 'local_computation':
+                counts['derived'] += row['n']
+            else:
+                counts['other'] += row['n']
+        return counts
 
     def evidence_group_counts(self):
         """公司资料库「全部资料」的三组计数：岗位快照 / 公司证据 / 本机派生记录。
