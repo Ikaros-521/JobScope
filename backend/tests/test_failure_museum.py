@@ -190,4 +190,8 @@ def test_api_cascade_delete_removes_attribution(client, repo):
             tags=[dict(scope='controlled', tag='intro')]))
     client.delete(f'/api/interview/sessions/{mock_id}')
     client.delete(f'/api/interview/transcripts/{real_id}')
+    # 软删（批次 3 回收站）：归档还在，博物馆照常点名；彻底删除才级联。
+    assert client.get('/api/interview/failure-museum').json()['report']['total_sessions'] == 2
+    for kind, item_id in (('interview_session', mock_id), ('interview_transcript', real_id)):
+        assert client.post(f'/api/recycle-bin/{kind}/{item_id}/purge').json() == {'ok': True}
     assert client.get('/api/interview/failure-museum').json()['report']['total_sessions'] == 0

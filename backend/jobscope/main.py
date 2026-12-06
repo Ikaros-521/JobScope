@@ -1741,13 +1741,9 @@ def create_app(data_dir=None):
         handle = interview_runs.active_for_session(session_id)
         if handle:
             raise HTTPException(409, '场次正在生成中，请先停止再删除')
-        if session.get('conversation_id'):
-            try:
-                repo.delete_conversation(session['conversation_id'], interview_scope(session_id))
-            except ValueError:
-                pass  # 对话行已不在：删除会话仍要继续
+        # 软删（批次 3 回收站）：进回收站留 30 天后悔期；对话与归因原样保留，
+        # 恢复即零丢失，彻底删除时才级联清理。
         repo.delete_interview_session(session_id)
-        repo.delete_interview_attribution(session_id)  # 失败博物馆归档随场次级联删除
         return dict(ok=True)
 
     @app.get('/api/interview/runs/{run_id}')
@@ -1868,8 +1864,8 @@ def create_app(data_dir=None):
         handle = transcript_runs.active_for_transcript(transcript_id)
         if handle:
             raise HTTPException(409, '逐字稿正在生成中，请先停止再删除')
+        # 软删（批次 3 回收站）：归档在彻底删除时才级联。
         repo.delete_interview_transcript(transcript_id)
-        repo.delete_interview_attribution(transcript_id)  # 失败博物馆归档随记录级联删除
         return dict(ok=True)
 
     @app.get('/api/interview/transcript-runs/{run_id}')
@@ -2059,13 +2055,8 @@ def create_app(data_dir=None):
         record = get_experience_or_404(experience_id)
         if experience_runs.active_for_experience(experience_id):
             raise HTTPException(409, '面经正在分析中，请先停止再删除')
+        # 软删（批次 3 回收站）：媒体文件在彻底删除时才清理。
         repo.delete_interview_experience(experience_id)
-        if record.get('media_path'):
-            # 媒体缓存随记录清理；路径来自我们自己的相对拼接，先归一化再删，防异常 payload 越界。
-            try:
-                (Path(data_dir) / record['media_path']).resolve().unlink(missing_ok=True)
-            except OSError:
-                pass
         return dict(ok=True)
 
     @app.post('/api/experiences/{experience_id}/analyze')
@@ -2378,9 +2369,41 @@ def create_app(data_dir=None):
 
     @app.delete('/api/profile-entries/{entry_id}')
     def delete_profile_entry(entry_id: str = PathParam(min_length=1, max_length=40)):
-        if not repo.delete_profile_entry(entry_id):
+        # 软删（批次 3 回收站）：置 deleted_at 留 30 天后悔期。
+        if not repo.soft_delete_profile_entry(entry_id):
             raise HTTPException(404, '资料条目不存在')
         return {'deleted': entry_id}
+
+    # ---- 回收站（批次 3 G3）：四类内容资产软删后的清单 / 恢复 / 彻底删除 ----
+    RECYCLE_KINDS = ('interview_session', 'interview_transcript', 'interview_experience', 'profile_entry')
+
+    def _recycle_kind_or_404(kind: str):
+        if kind not in RECYCLE_KINDS:
+            raise HTTPException(404, '未知的回收站条目类型')
+        return kind
+
+    @app.get('/api/recycle-bin')
+    def recycle_bin_list():
+        return dict(items=repo.recycle_bin(), kinds=list(RECYCLE_KINDS), retention_days=30)
+
+    @app.post('/api/recycle-bin/{kind}/{item_id}/restore')
+    def recycle_bin_restore(kind: str = PathParam(max_length=40), item_id: str = PathParam(max_length=100)):
+        _recycle_kind_or_404(kind)
+        if not repo.restore_recycle_item(kind, item_id):
+            raise HTTPException(404, '条目不存在或已恢复')
+        return dict(ok=True)
+
+    @app.post('/api/recycle-bin/{kind}/{item_id}/purge')
+    def recycle_bin_purge(kind: str = PathParam(max_length=40), item_id: str = PathParam(max_length=100)):
+        _recycle_kind_or_404(kind)
+        if not repo.purge_recycle_item(kind, item_id):
+            raise HTTPException(404, '条目不存在')
+        return dict(ok=True)
+
+    @app.post('/api/recycle-bin/purge-expired')
+    def recycle_bin_purge_expired():
+        # 超过 30 天后悔期的条目立即彻底删除（启动清扫也会自动做，这里给手动入口）。
+        return dict(purged=repo.purge_expired_recycle())
 
     # ── 空窗期叙事（2026-11-22）：gap 条目 → 简历段落/面试应答/电梯陈述。模型不可用退规则骨架。 ──
 

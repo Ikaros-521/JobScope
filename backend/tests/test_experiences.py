@@ -457,8 +457,13 @@ def test_patch_and_delete_experience(client, monkeypatch):
     updated['media_path'] = str(media.relative_to(client.app.state.repo.data_dir))
     client.app.state.repo.save_interview_experience(updated)
     assert client.delete(f"/api/experiences/{record['id']}").status_code == 200
-    assert not media.exists()
+    # 软删（批次 3 回收站）：媒体文件在彻底删除时才清理。
+    assert media.exists()
     assert client.get(f"/api/experiences/{record['id']}").status_code == 404
+    assert client.post(
+        f"/api/recycle-bin/interview_experience/{record['id']}/purge"
+    ).json() == {'ok': True}
+    assert not media.exists()
 
 
 def test_delete_blocked_while_running(client, monkeypatch):

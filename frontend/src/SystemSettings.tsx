@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { updateSystemSettings, useSystemSettings } from "./systemSettingsStore";
 import {
   clearExperienceMediaCache,
@@ -35,6 +35,13 @@ import type {
 import { toast } from "./toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
+import {
+  listRecycleBin,
+  purgeExpiredRecycle,
+  purgeRecycleItem,
+  restoreRecycleItem,
+} from "./api";
+import type { RecycleItem } from "./api";
 import { Icon } from "./Icon";
 
 const LIMIT_FIELDS: {
@@ -391,6 +398,157 @@ function BackupPanel() {
             </div>
           </section>
         </div>
+      )}
+    </div>
+  );
+}
+
+// 回收站（2026-12-06 批次 3 G3）：四类内容资产删除后有 30 天后悔期；
+// 这里给清单、恢复与彻底删除（内容资产级联大，走 ConfirmDialog 写明后果）。
+const RECYCLE_KIND_LABELS: Record<RecycleItem["kind"], string> = {
+  interview_session: "模拟面试场次",
+  interview_transcript: "面试逐字稿",
+  interview_experience: "面经",
+  profile_entry: "资料条目",
+};
+
+function RecycleBinPanel() {
+  const [items, setItems] = useState<RecycleItem[] | null>(null);
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [busy, setBusy] = useState("");
+  const [confirmPurge, setConfirmPurge] = useState<RecycleItem | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await listRecycleBin();
+      setItems(data.items);
+      setRetentionDays(data.retention_days);
+    } catch {
+      setItems([]);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function run(key: string, action: () => Promise<void>) {
+    setBusy(key);
+    void action()
+      .catch((err: Error) => toast(err.message, "error"))
+      .finally(() => setBusy(""));
+  }
+
+  const expiredCount =
+    items?.filter((item) => {
+      const at = new Date(item.deleted_at).getTime();
+      return Number.isFinite(at) && Date.now() - at > retentionDays * 86400_000;
+    }).length ?? 0;
+
+  return (
+    <div className="paper-panel settings-section">
+      <div className="section-heading">
+        <div>
+          <h2>回收站</h2>
+          <p className="body-small muted">
+            删除的场次 / 逐字稿 / 面经 / 资料条目在这里保留 {retentionDays}{" "}
+            天，可恢复；超期自动彻底删除。
+          </p>
+        </div>
+        {items && items.length > 0 && (
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={Boolean(busy)}
+            title={expiredCount ? `其中 ${expiredCount} 条已超期，立即彻底删除` : "没有已超期的条目"}
+            onClick={() => setConfirmClear(true)}
+          >
+            清空已过期{expiredCount ? `（${expiredCount}）` : ""}
+          </button>
+        )}
+      </div>
+      {items === null ? (
+        <div className="loading-state">
+          <span className="spinner" />
+          正在读取回收站…
+        </div>
+      ) : items.length === 0 ? (
+        <p className="tiny-label">回收站是空的。</p>
+      ) : (
+        <ul className="backup-list">
+          {items.map((item) => (
+            <li key={`${item.kind}-${item.id}`}>
+              <div className="backup-item-name">
+                <span>{item.title || "未命名"}</span>
+                <span className="tiny-label">
+                  {RECYCLE_KIND_LABELS[item.kind]}
+                </span>
+              </div>
+              <span className="tiny-label">{date(item.deleted_at)} 删除</span>
+              <span className="backup-item-actions">
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={Boolean(busy)}
+                  onClick={() =>
+                    run(`restore-${item.id}`, async () => {
+                      await restoreRecycleItem(item.kind, item.id);
+                      toast("已恢复");
+                      await load();
+                    })
+                  }
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  className="text-button danger-text"
+                  disabled={Boolean(busy)}
+                  onClick={() => setConfirmPurge(item)}
+                >
+                  彻底删除
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {confirmPurge && (
+        <ConfirmDialog
+          title="彻底删除这条内容？"
+          message={`「${confirmPurge.title || "未命名"}」（${RECYCLE_KIND_LABELS[confirmPurge.kind]}）将连同其对话 / 报告 / 归因等连带记录一并永久删除，此操作不可撤销。`}
+          confirmLabel="彻底删除"
+          danger
+          busy={Boolean(busy)}
+          onCancel={() => setConfirmPurge(null)}
+          onConfirm={() => {
+            const target = confirmPurge;
+            setConfirmPurge(null);
+            run(`purge-${target.id}`, async () => {
+              await purgeRecycleItem(target.kind, target.id);
+              toast("已彻底删除");
+              await load();
+            });
+          }}
+        />
+      )}
+      {confirmClear && (
+        <ConfirmDialog
+          title="清空已超期的回收站条目？"
+          message={`超过 ${retentionDays} 天的软删条目将连同连带记录一并永久删除，此操作不可撤销。`}
+          confirmLabel="清空已过期"
+          danger
+          busy={Boolean(busy)}
+          onCancel={() => setConfirmClear(false)}
+          onConfirm={() => {
+            setConfirmClear(false);
+            run("purge-expired", async () => {
+              const result = await purgeExpiredRecycle();
+              toast(result.purged ? `已彻底删除 ${result.purged} 条` : "没有已超期的条目");
+              await load();
+            });
+          }}
+        />
       )}
     </div>
   );
@@ -785,6 +943,8 @@ export function SystemSettings() {
       <AsrPanel />
 
       <BackupPanel />
+
+      <RecycleBinPanel />
     </section>
   );
 }

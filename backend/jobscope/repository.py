@@ -55,6 +55,10 @@ BASELINE_SCHEMA_VERSION = 1
 # 加列后 conversations 的位置式 INSERT 一律改显式列名，否则新会话会因列数不齐插入失败。
 MIGRATIONS: list[tuple[int, str]] = [
     (2, "ALTER TABLE conversations ADD COLUMN reasoning_level TEXT NOT NULL DEFAULT ''"),
+    # v3（2026-12-06 批次 3 回收站）：个人资料条目软删标记。其余三张回收站表
+    # （interview_sessions/transcripts/experiences）是 payload JSON 快照表，
+    # deleted_at 直接写进 payload，不需要加列。
+    (3, "ALTER TABLE profile_entries ADD COLUMN deleted_at TEXT"),
 ]
 
 
@@ -148,7 +152,7 @@ class Repository:
                 CREATE TABLE IF NOT EXISTS company_merge_proposals (id TEXT PRIMARY KEY, company_a TEXT NOT NULL, company_b TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS resume_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, job_id TEXT NOT NULL DEFAULT '', company TEXT NOT NULL DEFAULT '', job_title TEXT NOT NULL DEFAULT '', jd_digest TEXT NOT NULL DEFAULT '', base_text TEXT NOT NULL DEFAULT '', markdown TEXT NOT NULL, template_id TEXT NOT NULL DEFAULT 'classic', notes TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS wage_baselines (id TEXT PRIMARY KEY, city TEXT NOT NULL, role TEXT NOT NULL, education TEXT NOT NULL, year TEXT NOT NULL, monthly_median REAL NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS profile_entries (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, org TEXT NOT NULL DEFAULT '', period TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS profile_entries (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, org TEXT NOT NULL DEFAULT '', period TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1, deleted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS requirement_overrides (job_id TEXT NOT NULL REFERENCES jobs(id), quote_digest TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY(job_id, quote_digest));
                 CREATE TABLE IF NOT EXISTS interview_sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS interview_transcripts (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -238,6 +242,10 @@ class Repository:
             # 无差别执行，起第二个实例会把第一个实例正在跑的任务误标为失败。
             # 数据裁剪同守卫：另一实例的 research_runs 行还在活跃写入，不动。
             if not getattr(self, 'other_live_instance', False):
+                try:
+                    self.purge_expired_recycle()
+                except (sqlite3.OperationalError, ValueError):
+                    pass  # 回收站清扫失败不阻断启动（表/列尚在迁移中也无妨）
                 cutoff = (datetime.now(timezone.utc) - timedelta(days=RECORD_RETENTION_DAYS))
                 prune_ids = []
                 for row in conn.execute("SELECT id,payload FROM tasks").fetchall():
@@ -593,12 +601,15 @@ class Repository:
 
     def profile_entry(self, entry_id):
         with self.connection() as conn:
-            row = conn.execute('SELECT * FROM profile_entries WHERE id=?', (entry_id,)).fetchone()
+            row = conn.execute(
+                'SELECT * FROM profile_entries WHERE id=? AND deleted_at IS NULL',
+                (entry_id,)).fetchone()
         return None if row is None else self._profile_row(row)
 
     def profile_entries(self, enabled_only=False):
         """全量条目：按类别名内分组顺序（category, created_at）排列，前端按类别分组展示。"""
-        clause = ' WHERE enabled=1' if enabled_only else ''
+        # 软删过滤（批次 3 回收站）：deleted_at 非空即已进回收站，所有业务读路径不可见。
+        clause = ' WHERE deleted_at IS NULL' + (' AND enabled=1' if enabled_only else '')
         with self.connection() as conn:
             rows = conn.execute(f'SELECT * FROM profile_entries{clause} ORDER BY category, created_at').fetchall()
         return [self._profile_row(row) for row in rows]
@@ -606,7 +617,7 @@ class Repository:
     def profile_entry_by_source(self, source):
         """按来源锚点取条目（笔记库 Agent 导入的幂等锚点）：没有就是 None。"""
         with self.connection() as conn:
-            row = conn.execute('SELECT * FROM profile_entries WHERE source=?', (source,)).fetchone()
+            row = conn.execute('SELECT * FROM profile_entries WHERE source=? AND deleted_at IS NULL', (source,)).fetchone()
         return None if row is None else self._profile_row(row)
 
     def save_profile_entry(self, data):
@@ -646,6 +657,13 @@ class Repository:
         with self.connection() as conn:
             return conn.execute('DELETE FROM profile_entries WHERE id=?', (entry_id,)).rowcount > 0
 
+    def soft_delete_profile_entry(self, entry_id):
+        """软删（批次 3 回收站）：置 deleted_at，读路径统一过滤；恢复清标记。"""
+        with self.connection() as conn:
+            return conn.execute(
+                'UPDATE profile_entries SET deleted_at=? WHERE id=? AND deleted_at IS NULL',
+                (now(), entry_id)).rowcount > 0
+
     # ---- 模拟面试：场次 = 画像/材料/题单/进度的整体快照（payload JSON，jobs 同款模式） ----
 
     def save_interview_session(self, session):
@@ -659,7 +677,7 @@ class Repository:
     def interview_sessions(self, limit=100):
         """场次摘要（新→旧）：列表页只要标题与状态，不解析完整 payload 的材料与题单。"""
         with self.connection() as conn:
-            rows = conn.execute('SELECT id, payload FROM interview_sessions ORDER BY updated_at DESC LIMIT ?', (limit,)).fetchall()
+            rows = conn.execute("SELECT id, payload FROM interview_sessions WHERE json_extract(payload,'$.deleted_at') IS NULL ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
         result = []
         for row in rows:
             payload = json.loads(row['payload'])
@@ -673,12 +691,13 @@ class Repository:
 
     def get_interview_session(self, session_id):
         with self.connection() as conn:
-            row = conn.execute('SELECT payload FROM interview_sessions WHERE id=?', (session_id,)).fetchone()
-        return json.loads(row['payload']) if row else None
+            row = conn.execute("SELECT payload FROM interview_sessions WHERE id=? AND json_extract(payload,'$.deleted_at') IS NULL", (session_id,)).fetchone()
+        return json.loads(row["payload"]) if row else None
 
     def delete_interview_session(self, session_id):
-        with self.connection() as conn:
-            return conn.execute('DELETE FROM interview_sessions WHERE id=?', (session_id,)).rowcount > 0
+        """软删（批次 3 回收站）：只标记 deleted_at，不做任何级联——对话与归因在
+        彻底删除（purge）时才连带；恢复即回到列表，零丢失。"""
+        return self._soft_delete_payload_row("interview_sessions", session_id)
 
     # ---- 面试备战计划（2026-11-24）：计划头 + 每日任务；归档不删除，历史打卡可回看 ----
 
@@ -828,7 +847,7 @@ class Repository:
     def interview_transcripts(self, limit=100):
         """逐字稿摘要（新→旧）：列表页只要岗位锚点与状态，不解析完整 payload 的段落与报告。"""
         with self.connection() as conn:
-            rows = conn.execute('SELECT id, payload FROM interview_transcripts ORDER BY updated_at DESC LIMIT ?', (limit,)).fetchall()
+            rows = conn.execute("SELECT id, payload FROM interview_transcripts WHERE json_extract(payload,'$.deleted_at') IS NULL ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
         result = []
         for row in rows:
             payload = json.loads(row['payload'])
@@ -840,12 +859,12 @@ class Repository:
 
     def get_interview_transcript(self, transcript_id):
         with self.connection() as conn:
-            row = conn.execute('SELECT payload FROM interview_transcripts WHERE id=?', (transcript_id,)).fetchone()
+            row = conn.execute("SELECT payload FROM interview_transcripts WHERE id=? AND json_extract(payload,'$.deleted_at') IS NULL", (transcript_id,)).fetchone()
         return json.loads(row['payload']) if row else None
 
     def delete_interview_transcript(self, transcript_id):
-        with self.connection() as conn:
-            return conn.execute('DELETE FROM interview_transcripts WHERE id=?', (transcript_id,)).rowcount > 0
+        """软删（批次 3 回收站）：归档级联在彻底删除时才发生。"""
+        return self._soft_delete_payload_row("interview_transcripts", transcript_id)
 
     # ---- 面经：抖音面试经验视频（payload JSON 快照，interview_transcripts 同款模式） ----
 
@@ -860,7 +879,7 @@ class Repository:
     def interview_experiences(self, limit=200):
         """面经摘要（新→旧）：列表页只要来源锚点与状态，不解析完整 payload 的逐字稿与分析。"""
         with self.connection() as conn:
-            rows = conn.execute('SELECT id, payload FROM interview_experiences ORDER BY updated_at DESC LIMIT ?', (limit,)).fetchall()
+            rows = conn.execute("SELECT id, payload FROM interview_experiences WHERE json_extract(payload,'$.deleted_at') IS NULL ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
         result = []
         for row in rows:
             payload = json.loads(row['payload'])
@@ -878,13 +897,13 @@ class Repository:
 
     def get_interview_experience(self, experience_id):
         with self.connection() as conn:
-            row = conn.execute('SELECT payload FROM interview_experiences WHERE id=?', (experience_id,)).fetchone()
+            row = conn.execute("SELECT payload FROM interview_experiences WHERE id=? AND json_extract(payload,'$.deleted_at') IS NULL", (experience_id,)).fetchone()
         return json.loads(row['payload']) if row else None
 
     def experience_by_aweme(self, aweme_id):
         """幂等闸：同一抖音视频在库里只留一条面经记录。"""
         with self.connection() as conn:
-            row = conn.execute('SELECT payload FROM interview_experiences WHERE json_extract(payload, \'$.aweme_id\')=?', (str(aweme_id),)).fetchone()
+            row = conn.execute("SELECT payload FROM interview_experiences WHERE json_extract(payload, \'$.aweme_id\')=? AND json_extract(payload,\'$.deleted_at\') IS NULL", (str(aweme_id),)).fetchone()
         return json.loads(row['payload']) if row else None
 
     def experiences_matching(self, company, job_title):
@@ -896,7 +915,7 @@ class Repository:
         title_key = (job_title or '').strip().casefold()
         title_tokens = {token for token in re.split(r'[\s/·、，,（）()\-]+', title_key) if len(token) >= 2}
         with self.connection() as conn:
-            rows = conn.execute('SELECT payload FROM interview_experiences ORDER BY updated_at DESC').fetchall()
+            rows = conn.execute("SELECT payload FROM interview_experiences WHERE json_extract(payload,'$.deleted_at') IS NULL ORDER BY updated_at DESC").fetchall()
         matched = []
         for row in rows:
             payload = json.loads(row['payload'])
@@ -913,8 +932,128 @@ class Repository:
         return matched
 
     def delete_interview_experience(self, experience_id):
+        """软删（批次 3 回收站）：媒体文件级联在彻底删除时才发生。"""
+        return self._soft_delete_payload_row("interview_experiences", experience_id)
+
+    # ---- 回收站（2026-12-06 批次 3 D6 尾项）：内容资产删除=标记 30 天后悔期 ----
+    # 四张表里三张是 payload JSON 快照（deleted_at 写进 payload），profile_entries
+    # 走 deleted_at 列。软删不做任何级联；级联（对话/归因/媒体文件）在 purge 时才发生。
+
+    _RECYCLE_PAYLOAD_TABLES = ('interview_sessions', 'interview_transcripts', 'interview_experiences')
+    _RECYCLE_KINDS = {
+        'interview_session': ('interview_sessions', 'title', '面试场次'),
+        'interview_transcript': ('interview_transcripts', 'job_title', '面试逐字稿'),
+        'interview_experience': ('interview_experiences', 'company', '面经'),
+        'profile_entry': ('profile_entries', 'title', '资料条目'),
+    }
+
+    def _soft_delete_payload_row(self, table, row_id):
         with self.connection() as conn:
-            return conn.execute('DELETE FROM interview_experiences WHERE id=?', (experience_id,)).rowcount > 0
+            row = conn.execute(f'SELECT payload FROM {table} WHERE id=?', (row_id,)).fetchone()
+            if row is None:
+                return False
+            payload = json.loads(row['payload'])
+            if payload.get('deleted_at'):
+                return True  # 已在回收站：幂等成功
+            payload['deleted_at'] = now()
+            conn.execute(f'UPDATE {table} SET payload=?, updated_at=? WHERE id=?',
+                         (json.dumps(payload, ensure_ascii=False), now(), row_id))
+            return True
+
+    def soft_delete_interview_transcript(self, transcript_id):
+        return self._soft_delete_payload_row('interview_transcripts', transcript_id)
+
+    def soft_delete_interview_experience(self, experience_id):
+        return self._soft_delete_payload_row('interview_experiences', experience_id)
+
+    def recycle_bin(self):
+        """回收站清单（新→旧）：四类内容资产里带软删标记的条目。"""
+        items = []
+        with self.connection() as conn:
+            for table in self._RECYCLE_PAYLOAD_TABLES:
+                kind = next(key for key, (t, _, _) in self._RECYCLE_KINDS.items() if t == table)
+                for row in conn.execute(
+                        f"SELECT id, payload FROM {table} WHERE json_extract(payload,'$.deleted_at') IS NOT NULL "
+                        f"ORDER BY json_extract(payload,'$.deleted_at') DESC"):
+                    payload = json.loads(row['payload'])
+                    items.append(dict(kind=kind, id=row['id'], title=payload.get('title', '')
+                                      or payload.get('job_title', '') or payload.get('company', '') or '未命名',
+                                      deleted_at=payload.get('deleted_at', '')))
+            rows = conn.execute(
+                'SELECT id, title, deleted_at FROM profile_entries WHERE deleted_at IS NOT NULL '
+                'ORDER BY deleted_at DESC').fetchall()
+        for row in rows:
+            items.append(dict(kind='profile_entry', id=row['id'], title=row['title'],
+                              deleted_at=row['deleted_at']))
+        items.sort(key=lambda item: item['deleted_at'], reverse=True)
+        return items
+
+    def restore_recycle_item(self, kind, item_id):
+        """从回收站恢复：清掉软删标记，条目原样回到业务列表。"""
+        if kind == 'profile_entry':
+            with self.connection() as conn:
+                return conn.execute(
+                    'UPDATE profile_entries SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL',
+                    (item_id,)).rowcount > 0
+        table = self._RECYCLE_KINDS.get(kind, (None,))[0]
+        if table is None:
+            raise ValueError('未知的回收站条目类型')
+        with self.connection() as conn:
+            row = conn.execute(f'SELECT payload FROM {table} WHERE id=?', (item_id,)).fetchone()
+            if row is None:
+                return False
+            payload = json.loads(row['payload'])
+            if not payload.get('deleted_at'):
+                return True  # 本就活着：幂等成功
+            payload.pop('deleted_at', None)
+            conn.execute(f'UPDATE {table} SET payload=? WHERE id=?',
+                         (json.dumps(payload, ensure_ascii=False), item_id))
+            return True
+
+    def purge_recycle_item(self, kind, item_id):
+        """彻底删除：硬删 + 该类条目的全部级联（软删时没动的东西在这里清零）。"""
+        if kind == 'profile_entry':
+            with self.connection() as conn:
+                return conn.execute('DELETE FROM profile_entries WHERE id=?', (item_id,)).rowcount > 0
+        table = self._RECYCLE_KINDS.get(kind, (None,))[0]
+        if table is None:
+            raise ValueError('未知的回收站条目类型')
+        media_path = None
+        with self.connection() as conn:
+            if kind == 'interview_session':
+                # 连带：场次对话 + 失败博物馆归档（与旧 DELETE 端点级联一致）
+                conn.execute("DELETE FROM conversations WHERE json_extract(scope,'$.kind')='interview' "
+                             "AND json_extract(scope,'$.session_id')=?", (item_id,))
+                conn.execute('DELETE FROM interview_attributions WHERE session_id=?', (item_id,))
+            elif kind == 'interview_transcript':
+                conn.execute('DELETE FROM interview_attributions WHERE session_id=?', (item_id,))
+            elif kind == 'interview_experience':
+                row = conn.execute('SELECT payload FROM interview_experiences WHERE id=?', (item_id,)).fetchone()
+                if row is not None:
+                    media_path = (json.loads(row['payload']).get('media_path') or '').strip()
+            deleted = conn.execute(f'DELETE FROM {table} WHERE id=?', (item_id,)).rowcount > 0
+        if deleted and kind == 'interview_experience' and media_path:
+            # 媒体缓存随记录清理；相对路径限定在数据目录内，防异常 payload 越界。
+            try:
+                target = (self.data_dir / media_path).resolve()
+                target.relative_to(self.data_dir.resolve())
+                target.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+        return deleted
+
+    def purge_expired_recycle(self, days=30):
+        """启动清扫（实例感知守卫内调用）：超过后悔期的软删条目彻底删除。"""
+        from datetime import datetime, timedelta, timezone
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        purged = 0
+        for item in self.recycle_bin():
+            if item['deleted_at'] and item['deleted_at'] < cutoff:
+                try:
+                    purged += 1 if self.purge_recycle_item(item['kind'], item['id']) else 0
+                except (ValueError, OSError):
+                    continue  # 单条失败不阻断清扫
+        return purged
 
     def save_report(self, report):
         with self.connection() as conn:

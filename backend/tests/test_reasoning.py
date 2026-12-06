@@ -159,7 +159,7 @@ def test_migration_adds_the_column_once_and_positional_inserts_stay_aligned(tmp_
     repo = Repository(data_dir)
     with repo.connection() as conn:
         columns = [row['name'] for row in conn.execute('PRAGMA table_info(conversations)')]
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert conn.execute('PRAGMA user_version').fetchone()[0] >= 2  # v3 起随回收站迁移递增
     assert columns[-1] == 'reasoning_level' and repo.get_conversation('C-old')['reasoning_level'] == ''
     # 加列后三条建会话路径都还能写入，且新列不会串进别的列（位置式 INSERT 的历史事故）。
     legacy, _ = repo.conversation('', dict(kind='global'))

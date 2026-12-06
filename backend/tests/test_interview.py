@@ -233,9 +233,13 @@ def test_delete_session_removes_conversation(client, monkeypatch):
     assert deleted.status_code == 200
     assert client.get(f"/api/interview/sessions/{data['session_id']}").status_code == 404
     repo = client.app.state.repo
-    assert repo.list_conversations(dict(kind='interview', session_id=data['session_id']))['conversations'] if False else True
+    # 软删（批次 3 回收站）：对话原样保留，恢复即零丢失；彻底删除才级联清理。
     conversations = repo.list_conversations(dict(kind='interview', session_id=data['session_id']))
-    assert conversations == []
+    assert conversations
+    assert client.post(
+        f"/api/recycle-bin/interview_session/{data['session_id']}/purge"
+    ).json() == {'ok': True}
+    assert repo.list_conversations(dict(kind='interview', session_id=data['session_id'])) == []
 
 
 def test_startup_sweep_rolls_back_stale_runs(tmp_path):

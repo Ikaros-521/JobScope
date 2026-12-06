@@ -1211,6 +1211,38 @@ export function markDuplicates(primaryId: string, duplicateIds: string[]) {
 export function releaseDuplicates(ids: string[]) {
   return post<{ released: number }>("/jobs/duplicates/release", { ids });
 }
+// ---- 回收站（2026-12-06 批次 3 G3）：四类内容资产软删 30 天后悔期 ----
+export type RecycleItem = {
+  kind:
+    | "interview_session"
+    | "interview_transcript"
+    | "interview_experience"
+    | "profile_entry";
+  id: string;
+  title: string;
+  deleted_at: string;
+};
+export function listRecycleBin() {
+  return api<{
+    items: RecycleItem[];
+    kinds: RecycleItem["kind"][];
+    retention_days: number;
+  }>("/recycle-bin");
+}
+export function restoreRecycleItem(kind: RecycleItem["kind"], id: string) {
+  return post<{ ok: boolean }>(
+    `/recycle-bin/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/restore`,
+  );
+}
+export function purgeRecycleItem(kind: RecycleItem["kind"], id: string) {
+  return post<{ ok: boolean }>(
+    `/recycle-bin/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/purge`,
+  );
+}
+export function purgeExpiredRecycle() {
+  return post<{ purged: number }>("/recycle-bin/purge-expired");
+}
+
 // ---- 数据备份（2026-11-18）：SQLite 在线快照 zip 存 .data/backups；恢复先自动落「恢复前」安全备份 ----
 export type BackupInfo = {
   id: string;
