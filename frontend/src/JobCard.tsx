@@ -1,6 +1,7 @@
 import { date, isStale, relativeDays } from "./api";
 import type { Job } from "./api";
 import { Icon } from "./Icon";
+import { needsFullJd } from "./jobs/shared";
 
 // 来源中文名：档案页用动态注册表，卡片这里用静态子集即可（新来源进来先显示原名，不出错）。
 export const sourceNames: Record<string, string> = {
@@ -21,14 +22,17 @@ const PIPELINE_NAMES: Record<string, string> = {
   archived: "归档",
 };
 
-// 决策信息行（2026-12-06 批次 2）：适配分/可靠度来自最新报告（有才显示，「没出分」不伪装）；
-// 完整 JD 与管线状态来自岗位自身字段。分数是主观参考——title 里写明，不是录用概率。
+// 决策信息行（2026-12-06 批次 2 + 尾项）：适配分/可靠度来自最新报告（有才显示，「没出分」
+// 不伪装）；完整 JD 无报告时给规则版「词项 命中/总数」预览；仅列表摘要显示「待补JD」；
+// 管线状态来自岗位自身字段。分数是主观参考——title 里写明，不是录用概率。
 function DecisionSignals({ item }: { item: Job }) {
   const dueOverdue =
     item.pipeline_due && item.pipeline_due < new Date().toISOString().slice(0, 10);
   const any =
     item.analysis_score != null ||
     item.reliability_score != null ||
+    (item.rule_terms_total ?? 0) > 0 ||
+    needsFullJd(item) ||
     item.description_status === "complete" ||
     item.pipeline_status;
   if (!any) return null;
@@ -42,6 +46,14 @@ function DecisionSignals({ item }: { item: Job }) {
           适配 {Math.round(item.analysis_score)}
         </span>
       )}
+      {item.analysis_score == null && (item.rule_terms_total ?? 0) > 0 && (
+        <span
+          className="job-signal"
+          title={`规则版词项核对：JD 命中 ${item.rule_terms_total} 个技能词，简历可确认 ${item.rule_terms_hit} 个。仅词项核对不含语义判断，点「评估适配」出完整报告`}
+        >
+          词项 {item.rule_terms_hit}/{item.rule_terms_total}
+        </span>
+      )}
       {item.reliability_score != null && (
         <span className="job-signal" title="公司可靠度参考分（主观参考）">
           可靠 {Math.round(item.reliability_score)}
@@ -50,6 +62,14 @@ function DecisionSignals({ item }: { item: Job }) {
       {item.description_status === "complete" && (
         <span className="job-signal muted" title="已取得完整岗位职责，可评估适配">
           完整JD
+        </span>
+      )}
+      {needsFullJd(item) && item.analysis_score == null && (
+        <span
+          className="job-signal muted"
+          title="仅列表摘要：先取得完整岗位职责（详情页「读取完整职责」）才能评估适配"
+        >
+          待补JD
         </span>
       )}
       {item.pipeline_status && (
@@ -79,6 +99,7 @@ export function JobCard({
   onToggleStar,
   actions,
   footer,
+  keyboardFocus = false,
 }: {
   item: Job;
   selected: boolean;
@@ -90,10 +111,12 @@ export function JobCard({
   onToggleStar: (item: Job) => void;
   actions?: React.ReactNode;
   footer?: React.ReactNode;
+  // 键盘流（批次 2 D1 尾项）：↑↓ 在列表容器上移动时高亮的卡（仅视觉，不改选中）。
+  keyboardFocus?: boolean;
 }) {
   return (
     <div
-      className={`job-card ${selected ? "selected" : ""}${checked ? " checked" : ""}`}
+      className={`job-card ${selected ? "selected" : ""}${checked ? " checked" : ""}${keyboardFocus ? " kb-focus" : ""}`}
     >
       <label className="job-card-check">
         <input

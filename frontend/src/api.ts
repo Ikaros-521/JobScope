@@ -24,6 +24,9 @@ export type Job = {
   // 适配分=最新一份报告 score（规则报告 None 照实 null）；可靠度=公司实体最新参考分。
   analysis_score?: number | null;
   reliability_score?: number | null;
+  // 规则版词项预览（批次 2 D1 尾项）：无模型分且完整 JD 时附带，与 analyze() 同口径。
+  rule_terms_hit?: number;
+  rule_terms_total?: number;
   pipeline_status?:
     "interested" | "applied" | "interviewing" | "offer" | "archived"; // 机会管线：与收藏同篮，重采集幸存
   pipeline_status_changed_at?: string;

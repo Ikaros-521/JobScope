@@ -31,6 +31,30 @@ def contains(text, token):
     return bool(re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", text, re.I))
 
 
+def rule_term_counts(description, facts):
+    """规则版词项核对（批次 2 D1 尾项）：JD 命中的技能词里，简历已确认多少个。
+
+    与 analyze() 的词项口径完全一致（同一份 SKILLS、同一条否定排除），供岗位列表
+    卡片「词项 5/7」预览——纯函数、零模型成本；不给规则版总分（既有约定：
+    只覆盖关键词的分数会掩盖未核查的硬性要求）。"""
+    terms = [skill for skill in SKILLS if contains(description, skill)]
+    hit = 0
+    for term in terms:
+        matched = [
+            fact
+            for fact in facts
+            if contains(fact["statement"], term)
+            and not re.search(
+                r"(?:不会|未掌握|不熟悉|没有.{0,3}经验)\s*" + re.escape(term),
+                fact["statement"],
+                re.I,
+            )
+        ]
+        if matched:
+            hit += 1
+    return hit, len(terms)
+
+
 def parse_salary(text):
     result = dict(raw=text or "", currency=None, monthly_min=None, monthly_max=None, guaranteed_months=None, guaranteed_annual_min=None, guaranteed_annual_max=None, actual_salary=None, sample_count=0, note="招聘报价不等于实际到手薪资；缺少员工独立样本。")
     match = re.search(r"(\d+(?:\.\d+)?)\s*[-–~至]\s*(\d+(?:\.\d+)?)\s*([kK万千])", text or "")

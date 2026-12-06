@@ -1269,6 +1269,26 @@ class Repository:
             item['analysis_score'] = analysis.get(item['id'])
             cid = company_ids.get(item['id'])
             item['reliability_score'] = reliability.get(cid) if cid is not None else None
+        # 规则版词项预览（批次 2 D1 尾项）：无模型分且完整 JD 的岗位附「词项 命中/总数」。
+        # 与 analyze() 同口径；简历全局单例整页解析一次；正文取全量——列表 HTTP 载荷已把
+        # description 裁到 600 字，词项核对按裁剪稿会漏掉尾部任职要求。
+        pending_rule = [item for item in items
+                        if item.get('analysis_score') is None
+                        and item.get('description_status') == 'complete']
+        if pending_rule:
+            from .analysis import parse_resume, rule_term_counts
+            resume = self.resume()
+            if resume['text'].strip():
+                facts = parse_resume(resume['text'], resume['format'])
+                rule_ids = [item['id'] for item in pending_rule]
+                rmarks = ','.join('?' * len(rule_ids))
+                full_desc = {row['id']: row['d'] for row in conn.execute(
+                    f"SELECT id, json_extract(payload,'$.description') AS d FROM jobs WHERE id IN ({rmarks})",
+                    rule_ids)}
+                for item in pending_rule:
+                    hit, total = rule_term_counts(full_desc.get(item['id'], '') or '', facts)
+                    item['rule_terms_hit'] = hit
+                    item['rule_terms_total'] = total
 
     @staticmethod
     def _trim_evidence_text(items, q, trim_text):

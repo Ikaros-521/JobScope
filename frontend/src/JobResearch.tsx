@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   api,
   post,
@@ -598,6 +598,44 @@ export function JobResearch({
   const hasArchiveFilters = Object.values(jobFilters.current).some(Boolean);
   const emptyLibrary =
     !booting && jobsTotal === 0 && !hasArchiveFilters && !job;
+  // 键盘流（批次 2 D1 尾项）：列表容器获得焦点后 ↑↓ 移动高亮、Enter 打开、S 收藏。
+  // 只在事件目标为容器自身时生效（卡内按钮/输入框的按键不劫持）；列表变化即复位。
+  const jobListRef = useRef<HTMLDivElement | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState(-1);
+  useEffect(() => {
+    setKeyboardIndex(-1);
+  }, [jobs]);
+  useEffect(() => {
+    if (keyboardIndex < 0) return;
+    jobListRef.current?.children[keyboardIndex]?.scrollIntoView({
+      block: "nearest",
+    });
+  }, [keyboardIndex]);
+  function handleListKeyDown(
+    event: ReactKeyboardEvent,
+    onStar: () => void,
+  ) {
+    if (event.target !== event.currentTarget || jobs.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setKeyboardIndex((current) => {
+        if (event.key === "ArrowDown")
+          return Math.min(current + 1, jobs.length - 1);
+        return current <= 0 ? 0 : current - 1;
+      });
+      return;
+    }
+    if (keyboardIndex < 0 || keyboardIndex >= jobs.length) return;
+    const item = jobs[keyboardIndex];
+    if (event.key === "Enter") {
+      event.preventDefault();
+      selectJob(item.id);
+    } else if ((event.key === "s" || event.key === "S") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      onStar();
+    }
+  }
+
   const extraFilterCount = [
     archiveDraft.source,
     archiveDraft.location,
@@ -1295,14 +1333,24 @@ export function JobResearch({
                 </Empty>
               ) : (
                 <div
+                  ref={jobListRef}
                   className={`job-list${busy === "filter" || busy === "page-jobs" ? " refreshing" : ""}`}
+                  tabIndex={0}
+                  aria-label="岗位列表（↑↓ 选择，Enter 打开，S 收藏；方向键在列表获得焦点后生效）"
+                  onKeyDown={(event) =>
+                    handleListKeyDown(event, () => {
+                      const item = jobs[keyboardIndex];
+                      if (item) toggleStar(item);
+                    })
+                  }
                 >
-                  {jobs.map((item) => (
+                  {jobs.map((item, index) => (
                     <JobCard
                       key={item.id}
                       item={item}
                       selected={selectedId === item.id}
                       checked={selectedIds.has(item.id)}
+                      keyboardFocus={index === keyboardIndex}
                       onToggleSelection={toggleJobSelection}
                       onOpen={selectJob}
                       onToggleStar={(item) => void toggleStar(item)}

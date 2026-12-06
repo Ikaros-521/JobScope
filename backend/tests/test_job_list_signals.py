@@ -87,3 +87,25 @@ def test_list_filters_has_report_and_jd_complete(client, tmp_path):
     # 筛选与排序叠加：未出分岗位按薪资排
     data = client.get('/api/jobs?has_report=false&order=salary&page_size=20').json()
     assert [job['title'] for job in data['jobs']] == ['丙岗']
+
+
+def test_rule_terms_preview_attached_for_complete_jd_without_report(client, tmp_path):
+    """批次 2 D1 尾项：无模型分 + 完整 JD → 附「词项 命中/总数」；有报告或仅列表摘要不附。"""
+    repo = Repository(tmp_path)
+    repo.save_resume('# 简历\n六年 Python 后端，熟悉 MySQL 与 Redis', 'text')
+    # 丙岗：完整 JD、无报告 → 词项预览（Python/MySQL/Redis 命中，Kubernetes 不在简历）
+    c = repo.save_job(dict(title='丙岗', company='乙公司', description='负责 Python 后端开发，维护 MySQL 与 Redis 集群，了解 Kubernetes',
+                           salary='25-35K', location='杭州', description_status='complete'), 'test')
+    listing = repo.save_job(dict(title='丁岗', company='乙公司', description='Python 开发',
+                                 salary='10-20K', location='杭州', description_status='listing'), 'test')
+    a = repo.save_job(dict(title='甲岗', company='乙公司', description='Python 后端',
+                           salary='30-40K', location='杭州', description_status='complete'), 'test')
+    repo.save_report(dict(job_id=a['id'], score=81, method='semantic_assisted'))
+    data = client.get('/api/jobs?page=1&page_size=20').json()
+    by = {job['title']: job for job in data['jobs']}
+    assert by['丙岗']['rule_terms_total'] >= 3
+    assert by['丙岗']['rule_terms_hit'] >= 2  # Python/MySQL/Redis 命中；K8s 未确认
+    assert by['丙岗']['analysis_score'] is None
+    # 有模型分的岗位不附词项（适配分优先）；仅列表摘要不附
+    assert 'rule_terms_total' not in by['甲岗']
+    assert 'rule_terms_total' not in by['丁岗']
