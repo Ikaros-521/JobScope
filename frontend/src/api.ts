@@ -20,6 +20,10 @@ export type Job = {
   description_truncated?: boolean; // 列表端点裁剪过正文；全文走 /jobs/{id}
   starred?: boolean;
   starred_at?: string; // 收藏标记：重采集幸存，见 repository.save_job
+  // 列表决策信息（2026-12-06 批次 2，repository._attach_decision_info 批量附带）：
+  // 适配分=最新一份报告 score（规则报告 None 照实 null）；可靠度=公司实体最新参考分。
+  analysis_score?: number | null;
+  reliability_score?: number | null;
   pipeline_status?:
     "interested" | "applied" | "interviewing" | "offer" | "archived"; // 机会管线：与收藏同篮，重采集幸存
   pipeline_status_changed_at?: string;

@@ -13,6 +13,58 @@ export const sourceNames: Record<string, string> = {
   cninfo: "巨潮资讯",
 };
 
+const PIPELINE_NAMES: Record<string, string> = {
+  interested: "意向",
+  applied: "已投递",
+  interviewing: "面试中",
+  offer: "Offer",
+  archived: "归档",
+};
+
+// 决策信息行（2026-12-06 批次 2）：适配分/可靠度来自最新报告（有才显示，「没出分」不伪装）；
+// 完整 JD 与管线状态来自岗位自身字段。分数是主观参考——title 里写明，不是录用概率。
+function DecisionSignals({ item }: { item: Job }) {
+  const dueOverdue =
+    item.pipeline_due && item.pipeline_due < new Date().toISOString().slice(0, 10);
+  const any =
+    item.analysis_score != null ||
+    item.reliability_score != null ||
+    item.description_status === "complete" ||
+    item.pipeline_status;
+  if (!any) return null;
+  return (
+    <div className="job-card-signals">
+      {item.analysis_score != null && (
+        <span
+          className="job-signal score"
+          title="最新适配评估分；主观参考，不是录用概率"
+        >
+          适配 {Math.round(item.analysis_score)}
+        </span>
+      )}
+      {item.reliability_score != null && (
+        <span className="job-signal" title="公司可靠度参考分（主观参考）">
+          可靠 {Math.round(item.reliability_score)}
+        </span>
+      )}
+      {item.description_status === "complete" && (
+        <span className="job-signal muted" title="已取得完整岗位职责，可评估适配">
+          完整JD
+        </span>
+      )}
+      {item.pipeline_status && (
+        <span
+          className={`job-signal${dueOverdue ? " overdue" : ""}`}
+          title={`机会管线：${PIPELINE_NAMES[item.pipeline_status] || item.pipeline_status}${item.pipeline_due ? ` · 截止 ${item.pipeline_due}${dueOverdue ? "（逾期）" : ""}` : ""}`}
+        >
+          {PIPELINE_NAMES[item.pipeline_status] || item.pipeline_status}
+          {dueOverdue ? " · 逾期" : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
 // 岗位卡：岗位档案与收藏夹两个列表共用同一份卡片。
 // 卡片本体（勾选框 + 摘要 + 星标）在这里；两个视图各自附加的操作行经 actions/footer 插槽传入。
 // compact（2026-11-22 收藏夹启用）：正文压成两行——标题+薪资一行，公司/地点/标签/来源/时间一行；档案列表保持纵排。
@@ -124,6 +176,7 @@ export function JobCard({
                 {relativeDays(item.updated_at, date(item.updated_at))}
               </time>
             </div>
+            <DecisionSignals item={item} />
           </>
         )}
       </button>

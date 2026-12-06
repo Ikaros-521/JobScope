@@ -1784,6 +1784,31 @@ b {
 .job-card-bottom time {
   flex-shrink: 0;
 }
+/* 决策信息行（2026-12-06 批次 2）：适配/可靠/完整JD/管线 chip——「没出分」不显示，不伪装成 0。 */
+.job-card-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.job-signal {
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.job-signal.muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+.job-signal.overdue {
+  color: var(--danger);
+  border-color: var(--danger);
+}
 /* 收藏夹紧凑卡（JobCard compact）：标题+薪资一行、公司/地点/标签/来源/时间一行——右侧留白用起来，不再每类一行。 */
 .job-card-body.compact {
   gap: 4px;

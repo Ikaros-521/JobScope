@@ -13,6 +13,11 @@ export type JobFilters = {
   salaryMin: string;
   salaryMax: string;
   starred: boolean;
+  // 决策信息筛选与排序（2026-12-06 批次 2）：管线状态/JD 完整/已评估 + 排序键。
+  pipeline: string;
+  jdComplete: boolean;
+  hasReport: boolean;
+  order: string;
 };
 
 export function useJobList(options: {
@@ -30,6 +35,10 @@ export function useJobList(options: {
     salaryMin: "",
     salaryMax: "",
     starred: false,
+    pipeline: "",
+    jdComplete: false,
+    hasReport: false,
+    order: "",
   });
   const jobsRequest = useRef(0);
 
@@ -52,7 +61,11 @@ export function useJobList(options: {
           !active.source &&
           !active.salaryMin &&
           !active.salaryMax &&
-          !active.starred
+          !active.starred &&
+          !active.pipeline &&
+          !active.jdComplete &&
+          !active.hasReport &&
+          !active.order
         ) {
           setJobsTotal(data.total);
           options.onTotalChange(data.total);

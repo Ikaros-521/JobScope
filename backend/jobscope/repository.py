@@ -1215,6 +1215,52 @@ class Repository:
             item['evidence_ids'] = linked.get(item['id'], [])
         return items
 
+    def _attach_decision_info(self, conn, items):
+        """列表卡片决策信息（2026-12-06 批次 2）：适配分取该岗位最新一份报告的 score
+        （规则报告 score 为 None，照实带 null——「没出分」不伪装成低分）；可靠度取该公司
+        实体最新一份参考分。岗位存的是原始公司名，实体匹配走「名称+别名」的规范化集合，
+        与 compare_page / 求职参考同一条归并口径——主体归并后别名名下的岗位立即对上。
+        两条按页 IN 查询 + 实体表一次全量（当前体量 <1000 行），不逐条回读。"""
+        if not items:
+            return
+        ids = [item['id'] for item in items]
+        marks = ','.join('?' * len(ids))
+        analysis = {}
+        for row in conn.execute(
+                f"SELECT job_id, payload, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY created_at DESC, rowid DESC) AS rn "
+                f"FROM reports WHERE job_id IN ({marks})", ids):
+            if row['rn'] == 1:
+                analysis[row['job_id']] = json.loads(row['payload']).get('score')
+        id_by_key = {}
+        for row in conn.execute('SELECT id, name, aliases FROM companies').fetchall():
+            try:
+                aliases = json.loads(row['aliases'] or '[]')
+            except ValueError:
+                aliases = []
+            for value in [row['name'], *aliases]:
+                key = self.normalise_name(value)
+                if key and key not in id_by_key:
+                    id_by_key[key] = row['id']
+        company_ids = {}
+        for item in items:
+            key = self.normalise_name(item.get('company') or '')
+            cid = id_by_key.get(key)
+            if cid is not None:
+                company_ids[item['id']] = cid
+        reliability = {}
+        unique_cids = sorted(set(company_ids.values()))
+        if unique_cids:
+            cmarks = ','.join('?' * len(unique_cids))
+            for row in conn.execute(
+                    f"SELECT company_id, payload, ROW_NUMBER() OVER (PARTITION BY company_id ORDER BY created_at DESC, rowid DESC) AS rn "
+                    f"FROM company_reliability WHERE company_id IN ({cmarks})", unique_cids):
+                if row['rn'] == 1:
+                    reliability[row['company_id']] = json.loads(row['payload']).get('score')
+        for item in items:
+            item['analysis_score'] = analysis.get(item['id'])
+            cid = company_ids.get(item['id'])
+            item['reliability_score'] = reliability.get(cid) if cid is not None else None
+
     @staticmethod
     def _trim_evidence_text(items, q, trim_text):
         """列表端点不回传全文正文：text 截断并打标，摘要命中窗口（text_hit）在截断前基于全文算出，
@@ -1236,16 +1282,34 @@ class Repository:
 
     def page(self, resource, page=1, page_size=20, q='', location='', source='', salary_min=None, salary_max=None,
              company=None, job_id=None, linked_job_id=None, include_job_postings=True,
-             trim_description=None, trim_text=None, starred=False, pipeline_status=''):
+             trim_description=None, trim_text=None, starred=False, pipeline_status='',
+             order='', jd_complete=False, has_report=None):
         """Bounded SQL queries; filters run before count and pagination.
 
         trim_description / trim_text 仅供列表 HTTP 端点裁剪大字段（前端列表只渲染摘要，
         全文走详情端点按需读取）；仓储内部调用方默认不裁剪，保持完整负载。
+        jobs 的 order（2026-12-06 批次 2）：''=最近更新（默认）、'salary'=月薪上限降、
+        'score'=最新一份非空适配分降（子查询取该岗位最新出分报告）。jd_complete /
+        has_report 是决策信息筛选；排序与筛选都在计数之前，total 随之变化。
         """
         where, params = [], []
         if resource == 'jobs':
-            table, order = 'jobs', 'updated_at DESC, id DESC'
+            table = 'jobs'
+            if order == 'salary':
+                order = "json_extract(payload,'$.salary_monthly_max') DESC, updated_at DESC, id DESC"
+            elif order == 'score':
+                order = ("(SELECT json_extract(r.payload,'$.score') FROM reports r "
+                         "WHERE r.job_id=jobs.id AND json_extract(r.payload,'$.score') IS NOT NULL "
+                         "ORDER BY created_at DESC, rowid DESC LIMIT 1) DESC, updated_at DESC, id DESC")
+            else:
+                order = 'updated_at DESC, id DESC'
             where, params = self._job_filters(q, location, source, salary_min, salary_max, starred, pipeline_status)
+            if jd_complete:
+                where.append("json_extract(payload,'$.description_status')='complete'")
+            if has_report is True:
+                where.append('id IN (SELECT DISTINCT job_id FROM reports)')
+            elif has_report is False:
+                where.append('id NOT IN (SELECT DISTINCT job_id FROM reports)')
         elif resource == 'evidence':
             table, order = 'evidence', 'rowid DESC'
             if not include_job_postings:
@@ -1279,6 +1343,7 @@ class Repository:
             items = [json.loads(row[0]) for row in rows]
             if resource == 'jobs':
                 items = self._attach_evidence_ids(conn, items)
+                self._attach_decision_info(conn, items)
                 if trim_description:
                     for item in items:
                         description = str(item.get('description') or '')

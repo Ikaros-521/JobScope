@@ -142,6 +142,10 @@ export function JobResearch({
     salaryMin: "",
     salaryMax: "",
     starred: false,
+    pipeline: "",
+    jdComplete: false,
+    hasReport: false,
+    order: "",
   });
   const [batchEdit, setBatchEdit] = useState<{ ids: string[] } | null>(null);
   const [tagsChanged, setTagsChanged] = useState(false);
@@ -541,6 +545,9 @@ export function JobResearch({
     archiveDraft.source,
     archiveDraft.location,
     archiveDraft.salaryMin || archiveDraft.salaryMax,
+    archiveDraft.pipeline,
+    archiveDraft.jdComplete ? "jd" : "",
+    archiveDraft.hasReport ? "report" : "",
   ].filter(Boolean).length;
   function clearArchiveFilters() {
     const cleared = {
@@ -550,6 +557,10 @@ export function JobResearch({
       salaryMin: "",
       salaryMax: "",
       starred: false,
+      pipeline: "",
+      jdComplete: false,
+      hasReport: false,
+      order: "",
     };
     setArchiveDraft(cleared);
     document
@@ -957,6 +968,69 @@ export function JobResearch({
                     <Icon name="chevron" size={14} />
                   </summary>
                   <div className="archive-filter-fields">
+                    <label className="archive-field">
+                      <span>排序</span>
+                      <select
+                        value={archiveDraft.order}
+                        onChange={(event) =>
+                          setArchiveDraft({
+                            ...archiveDraft,
+                            order: event.target.value,
+                          })
+                        }
+                        title="默认按最近更新；可按月薪上限或最新适配分排序"
+                      >
+                        <option value="">最近更新</option>
+                        <option value="score">适配分最高</option>
+                        <option value="salary">月薪最高</option>
+                      </select>
+                    </label>
+                    <label className="archive-field">
+                      <span>管线状态</span>
+                      <select
+                        value={archiveDraft.pipeline}
+                        onChange={(event) =>
+                          setArchiveDraft({
+                            ...archiveDraft,
+                            pipeline: event.target.value,
+                          })
+                        }
+                      >
+                        <option value="">全部</option>
+                        <option value="tracked">管线中（全部）</option>
+                        <option value="interested">意向</option>
+                        <option value="applied">已投递</option>
+                        <option value="interviewing">面试中</option>
+                        <option value="offer">Offer</option>
+                        <option value="archived">归档</option>
+                      </select>
+                    </label>
+                    <label className="agent-checkbox archive-field">
+                      <input
+                        type="checkbox"
+                        checked={archiveDraft.jdComplete}
+                        onChange={(event) =>
+                          setArchiveDraft({
+                            ...archiveDraft,
+                            jdComplete: event.target.checked,
+                          })
+                        }
+                      />
+                      仅完整 JD（可评估）
+                    </label>
+                    <label className="agent-checkbox archive-field">
+                      <input
+                        type="checkbox"
+                        checked={archiveDraft.hasReport}
+                        onChange={(event) =>
+                          setArchiveDraft({
+                            ...archiveDraft,
+                            hasReport: event.target.checked,
+                          })
+                        }
+                      />
+                      只看已评估
+                    </label>
                     <label className="archive-field">
                       <span>信息源</span>
                       <select

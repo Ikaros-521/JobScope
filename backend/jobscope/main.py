@@ -674,10 +674,17 @@ def create_app(data_dir=None):
     def jobs(q: str = Query(default="", max_length=300), location: str = Query(default="", max_length=300), source: str = Query(default="", max_length=100),
              salary_min: float | None = Query(default=None, ge=0), salary_max: float | None = Query(default=None, ge=0),
              starred: bool = Query(default=False), pipeline_status: str = Query(default="", max_length=20),
+             order: str = Query(default="", max_length=10), jd_complete: bool = Query(default=False),
+             has_report: bool | None = Query(default=None),
              page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
         # 列表卡片只渲染摘要：description 裁剪后整页响应从 MB 级降到几十 KB，全文走 /jobs/{id}。
+        # order/jd_complete/has_report（2026-12-06 批次 2）：列表直显决策信息后的排序与筛选；
+        # order 仅接受白名单值，非法值退回默认更新序。
+        if order not in ("", "salary", "score"):
+            order = ""
         return repo.page('jobs', page, page_size, q=q, location=location, source=source, salary_min=salary_min,
-                         salary_max=salary_max, starred=starred, pipeline_status=pipeline_status, trim_description=600)
+                         salary_max=salary_max, starred=starred, pipeline_status=pipeline_status, trim_description=600,
+                         order=order, jd_complete=jd_complete, has_report=has_report)
 
     # 机会管线回顾：纯本地统计。路径含两段（/jobs/pipeline/review），不会撞上单段的 /jobs/{job_id}。
     PIPELINE_ACTIVE = {'interested', 'applied', 'interviewing'}

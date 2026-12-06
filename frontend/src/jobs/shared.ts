@@ -1,6 +1,8 @@
 import type { Job } from "../api";
 
 // 岗位研究页的纯助手：检索参数序列化与来源展示名（2026-11-28 自 JobResearch.tsx 拆出）。
+// pipeline/jdComplete/hasReport/order（2026-12-06 批次 2）：列表直显决策信息后的筛选与排序；
+// /jobs/ids 等共用端点不认识这些键时 FastAPI 会忽略，向后兼容。
 export function jobQuery(filters: {
   q: string;
   location: string;
@@ -8,6 +10,10 @@ export function jobQuery(filters: {
   salaryMin: string;
   salaryMax: string;
   starred?: boolean;
+  pipeline?: string;
+  jdComplete?: boolean;
+  hasReport?: boolean;
+  order?: string;
 }) {
   const params = new URLSearchParams({
     q: filters.q,
@@ -25,6 +31,11 @@ export function jobQuery(filters: {
       String(Math.round(Number(filters.salaryMax) * 1000)),
     );
   if (filters.starred) params.set("starred", "true");
+  if (filters.pipeline) params.set("pipeline_status", filters.pipeline);
+  if (filters.jdComplete) params.set("jd_complete", "true");
+  if (filters.hasReport !== undefined && filters.hasReport !== null)
+    params.set("has_report", String(filters.hasReport));
+  if (filters.order) params.set("order", filters.order);
   return params;
 }
 export const transportNames: Record<string, string> = {
