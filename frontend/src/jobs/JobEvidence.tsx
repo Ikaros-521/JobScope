@@ -4,6 +4,7 @@ import { toast } from "../toast";
 import { EvidenceCard } from "../EvidenceCard";
 import { Pagination } from "../Pagination";
 import { emptyPage } from "../Pagination";
+import { groupEvidenceVersions, versionCountLabel } from "./evidenceVersions";
 import type { Evidence, PageInfo } from "../api";
 
 // 详情页「证据资料」子列表：按岗位拉取证据并分页（自 JobResearch.tsx 拆出）。
@@ -51,13 +52,29 @@ export function JobEvidence({
   }, [focus, items]);
   return (
     <>
-      {items.map((item) => (
+      {/* 版本合并（批次 3 D9 存量 half）：同公司同标题（同名卡）只展示最新一张，
+          多版本时副标注明「N 个版本 · 最新 M/D」，展开可逐版回看——
+          本机计算每轮重算落一行、平台自述每次详情读取落一行，平铺会让同名卡淹没列表。 */}
+      {groupEvidenceVersions(items).map((group) => (
         <div
-          key={item.id}
-          id={`evidence-entry-${item.id}`}
-          className={item.id === focus ? "evidence-focus" : undefined}
+          key={group.key}
+          id={`evidence-entry-${group.latest.id}`}
+          className={group.latest.id === focus ? "evidence-focus" : undefined}
         >
-          <EvidenceCard evidence={item} />
+          {group.versions.length > 1 && (
+            <p className="tiny-label evidence-versions-label">
+              {versionCountLabel(group.versions)}
+            </p>
+          )}
+          <EvidenceCard evidence={group.latest} />
+          {group.versions.length > 1 && (
+            <details className="evidence-history">
+              <summary className="tiny-label">历史版本</summary>
+              {group.versions.slice(1).map((item) => (
+                <EvidenceCard key={item.id} evidence={item} />
+              ))}
+            </details>
+          )}
         </div>
       ))}
       <Pagination

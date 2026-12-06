@@ -2895,6 +2895,20 @@ b {
   width: fit-content;
   padding: 4px 0;
 }
+/* 证据版本合并（2026-12-06 批次 3 D9 存量 half）：同名条目最新一张 + 「N 个版本」副标。 */
+.evidence-versions-label {
+  margin: 2px 0;
+  color: var(--accent);
+}
+.evidence-history summary {
+  cursor: pointer;
+  width: fit-content;
+  margin: 4px 0;
+}
+.evidence-history > .evidence-card,
+.evidence-history details {
+  opacity: 0.82;
+}
 .today-due-item.stale {
   border-style: dashed;
 }

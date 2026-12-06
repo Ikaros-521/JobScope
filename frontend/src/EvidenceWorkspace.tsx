@@ -10,6 +10,7 @@ import type {
 } from "./api";
 import { Pagination, emptyPage } from "./Pagination";
 import { EvidenceCard } from "./EvidenceCard";
+import { groupEvidenceVersions, versionCountLabel } from "./jobs/evidenceVersions";
 import { CompanyMerge } from "./CompanyMerge";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { navigateTabs } from "./tabNavigation";
@@ -417,12 +418,13 @@ export function EvidenceWorkspace({
             正在读取全部资料…
           </div>
         ) : items.length ? (
-          items.map((item) => {
+          groupEvidenceVersions(items).map((group) => {
+            const item = group.latest;
             const inCompare =
               item.company.trim() !== "" &&
               compareSelected.includes(item.company.trim());
             return (
-              <article className="library-item" key={item.id}>
+              <article className="library-item" key={group.key}>
                 <div className="library-company">
                   <div className="library-company-name">
                     <button
@@ -445,7 +447,25 @@ export function EvidenceWorkspace({
                   </div>
                   {/* 来源类型不再左栏重复（2026-12-06）：meta 行尾已带同词，同屏双现是噪声。 */}
                 </div>
+                {/* 版本合并（批次 3 D9 存量 half）：同名条目只展示最新一张，多版本标数量可展开。 */}
+                {group.versions.length > 1 && (
+                  <p className="tiny-label evidence-versions-label">
+                    {versionCountLabel(group.versions)}
+                  </p>
+                )}
                 <EvidenceCard evidence={item} query={filter.q} />
+                {group.versions.length > 1 && (
+                  <details className="evidence-history">
+                    <summary className="tiny-label">历史版本</summary>
+                    {group.versions.slice(1).map((version) => (
+                      <EvidenceCard
+                        key={version.id}
+                        evidence={version}
+                        query={filter.q}
+                      />
+                    ))}
+                  </details>
+                )}
                 {item.source === "cninfo" &&
                   item.kind === "disclosure_metadata" && (
                     <div className="extraction-action">
