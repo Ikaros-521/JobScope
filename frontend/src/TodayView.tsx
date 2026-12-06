@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { createBackup, date, getDashboard, relativeDays } from "./api";
+import { api, createBackup, date, getDashboard, patchJobs, relativeDays } from "./api";
+import type { Job } from "./api";
+import { PipelineFollowEditor } from "./PipelineFollowEditor";
+import { OutreachEditor } from "./OutreachEditor";
 import type {
   Dashboard,
   DashboardBriefing,
@@ -41,6 +44,14 @@ const TASK_STATUS_NAMES: Record<string, string> = {
   unsupported: "未采集",
 };
 const BACKUP_REMIND_DAYS = 7;
+// 推进状态选项（2026-12-06 批次 2 D3）：今日待办行内直改管线状态，撤错走提示条撤销。
+const PIPELINE_STATUSES = [
+  { value: "interested", label: "意向" },
+  { value: "applied", label: "已投递" },
+  { value: "interviewing", label: "面试中" },
+  { value: "offer", label: "Offer" },
+  { value: "archived", label: "归档" },
+];
 // 最低功耗阈值（2026-11-23）：静默 ≥4 天且有过管线历史 → 温和重入模式（跳过周末 2-3 天的正常间隔）。
 const LOW_POWER_DAYS = 4;
 
@@ -77,6 +88,10 @@ export function TodayView({
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // 就地处理（2026-12-06 批次 2 D3）：待办行内推进状态/安排跟进/话术；行内动作按岗位粒度互斥。
+  const [followJob, setFollowJob] = useState<Job | null>(null);
+  const [outreachJob, setOutreachJob] = useState<Job | null>(null);
+  const [actionBusy, setActionBusy] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +105,53 @@ export function TodayView({
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function fetchJob(id: string): Promise<Job | null> {
+    try {
+      return (await api<{ job: Job }>(`/jobs/${encodeURIComponent(id)}`)).job;
+    } catch (err) {
+      toast((err as Error).message, "error");
+      return null;
+    }
+  }
+
+  // 推进状态（改即落库）：成功后给「撤销」提示条，点撤销反向 PATCH 回原状态再刷新。
+  function advanceStatus(item: DashboardDue, status: string) {
+    if (!status || status === item.status || actionBusy) return;
+    setActionBusy(item.id);
+    void patchJobs([item.id], {
+      pipeline_status: status as Job["pipeline_status"],
+    })
+      .then(() => {
+        toast(`已推进到「${PIPELINE_STATUSES.find((entry) => entry.value === status)?.label || status}」`, "notice", false, {
+          label: "撤销",
+          onClick: () => {
+            void patchJobs([item.id], {
+              pipeline_status: item.status as Job["pipeline_status"],
+            }).then(() => void load());
+          },
+        });
+        return load();
+      })
+      .catch((err) => toast((err as Error).message, "error"))
+      .finally(() => setActionBusy(""));
+  }
+
+  async function openFollow(item: DashboardDue) {
+    if (actionBusy) return;
+    setActionBusy(item.id);
+    const job = await fetchJob(item.id);
+    setActionBusy("");
+    if (job) setFollowJob(job);
+  }
+
+  async function openOutreach(item: DashboardDue) {
+    if (actionBusy) return;
+    setActionBusy(item.id);
+    const job = await fetchJob(item.id);
+    setActionBusy("");
+    if (job) setOutreachJob(job);
+  }
 
   function backupNow() {
     setBusy(true);
@@ -238,7 +300,15 @@ export function TodayView({
               ) : (
                 <ul className="today-due-list">
                   {due.map((item) => (
-                    <DueRow key={item.id} item={item} onOpen={onOpenJob} />
+                    <DueRow
+                      key={item.id}
+                      item={item}
+                      onOpen={onOpenJob}
+                      onStatus={advanceStatus}
+                      onFollow={(entry) => void openFollow(entry)}
+                      onOutreach={(entry) => void openOutreach(entry)}
+                      busy={actionBusy === item.id}
+                    />
                   ))}
                   {staleFollowUps
                     .filter((item) => !due.some((d) => d.id === item.id))
@@ -434,6 +504,17 @@ export function TodayView({
           </section>
         </>
       )}
+      {/* 就地处理弹窗（2026-12-06 批次 2 D3）：跟进/话术编辑器与收藏夹同一组件，处理完刷新看板。 */}
+      {followJob && (
+        <PipelineFollowEditor
+          job={followJob}
+          onClose={() => setFollowJob(null)}
+          onSaved={() => void load()}
+        />
+      )}
+      {outreachJob && (
+        <OutreachEditor job={outreachJob} onClose={() => setOutreachJob(null)} />
+      )}
     </section>
   );
 }
@@ -441,9 +522,17 @@ export function TodayView({
 function DueRow({
   item,
   onOpen,
+  onStatus,
+  onFollow,
+  onOutreach,
+  busy,
 }: {
   item: DashboardDue;
   onOpen: (id: string) => void;
+  onStatus: (item: DashboardDue, status: string) => void;
+  onFollow: (item: DashboardDue) => void;
+  onOutreach: (item: DashboardDue) => void;
+  busy: boolean;
 }) {
   return (
     <li className={`today-due-item${item.overdue ? " overdue" : ""}`}>
@@ -462,6 +551,41 @@ function DueRow({
         {PIPELINE_NAMES[item.status] || item.status}
         {item.note ? ` · ${item.note}` : ""}
       </span>
+      {/* 看板即工位（2026-12-06 批次 2 D3）：看到待办就能就地处理，最后一步不靠跳转。 */}
+      <div className="today-due-actions">
+        <select
+          className="pipeline-select"
+          value={item.status}
+          disabled={busy}
+          aria-label="推进状态"
+          title="改即落库；点错可用提示条上的「撤销」恢复"
+          onChange={(event) => onStatus(item, event.target.value)}
+        >
+          {PIPELINE_STATUSES.map((status) => (
+            <option key={status.value} value={status.value}>
+              {status.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          title="记下一步行动与截止日"
+          onClick={() => onFollow(item)}
+        >
+          安排跟进
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          title="生成打招呼/跟进消息（模型不可用自动退规则模板）"
+          onClick={() => onOutreach(item)}
+        >
+          话术
+        </button>
+      </div>
     </li>
   );
 }

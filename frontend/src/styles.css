@@ -2815,6 +2815,23 @@ b {
   border-color: #e8c9a8;
   background: #fdf6ec;
 }
+/* 就地处理（2026-12-06 批次 2 D3）：待办行内的推进/跟进/话术——紧凑列表压掉
+   text-button 默认 36px 高度与 pipeline-select 的默认块距。 */
+.today-due-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+.today-due-actions .text-button {
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.today-due-actions .pipeline-select {
+  font-size: 12px;
+  padding: 1px 6px;
+}
 .today-due-item.stale {
   border-style: dashed;
 }

@@ -471,12 +471,14 @@ export function FavoritesView({
   const [outreachJob, setOutreachJob] = useState<Job | null>(null);
 
   // 处方卡跳转信号（2026-12-06）：在收藏页上点「筛选管线中」不再是空操作——
-  // 直接把列表筛到对应管线状态；从今日页跳来也同样落到筛选后的列表。
+  // 直接把列表筛到对应管线状态并滚到列表（批次 2 D3 直达）；从今日页跳来也同样落位。
+  const listAnchorRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!filterRequest) return;
     const pipeline = filterRequest.pipeline as "" | (typeof PIPELINE_ORDER)[number];
     setDraft((current) => ({ ...current, pipeline }));
     void load({ q: "", source: "", pipeline }, 1);
+    listAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterRequest?.token]);
 
@@ -782,6 +784,8 @@ export function FavoritesView({
             ) : null}
           </div>
         ) : null}
+        {/* 处方卡直达的滚动锚点（2026-12-06 批次 2 D3）：落到工具条而不是页首回顾卡。 */}
+        <div ref={listAnchorRef} aria-hidden="true" />
         <div className="favorites-toolbar">
           <div className="pipeline-filter" role="group" aria-label="管线筛选">
             {PIPELINE_FILTERS.map((item) => (
