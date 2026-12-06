@@ -1310,15 +1310,40 @@ class Repository:
     # ── 今日概览（2026-11-18）：单端点聚合的本地查询，全部只读本库。 ──
 
     def overview_counts(self):
-        """档案规模一览：岗位/证据（不含岗位快照）/公司主体/收藏/管线中。"""
+        """档案规模一览：岗位/证据/公司主体/收藏/管线中。
+
+        「证据」口径（2026-12-06 与公司资料库统一）：只数外部材料（公告、网页企业信息、
+        平台自述、模型判断等），不含岗位快照（job_posting）与本地派生记录
+        （local_computation——打开详情即重算，条数随浏览增长，不该计入「证据」）。
+        派生记录单列 evidence_derived，供前端悬停说明。"""
         with self.connection() as conn:
             row = conn.execute("""SELECT
                 (SELECT count(*) FROM jobs) AS jobs,
-                (SELECT count(*) FROM evidence WHERE kind!='job_posting') AS evidence,
+                (SELECT count(*) FROM evidence WHERE kind NOT IN ('job_posting','local_computation')) AS evidence,
+                (SELECT count(*) FROM evidence WHERE kind='local_computation') AS evidence_derived,
                 (SELECT count(*) FROM companies) AS companies,
                 (SELECT count(*) FROM jobs WHERE json_extract(payload,'$.starred')=1) AS favorites,
                 (SELECT count(*) FROM jobs WHERE json_extract(payload,'$.pipeline_status') IS NOT NULL) AS tracked""").fetchone()
         return dict(row)
+
+    def evidence_group_counts(self):
+        """公司资料库「全部资料」的三组计数：岗位快照 / 公司证据 / 本机派生记录。
+
+        与 overview_counts 的证据口径同一条注释：派生记录是计算副产物，单列展示不并入
+        公司证据，但也不隐藏——资料库里照常可检索、可展开。"""
+        with self.connection() as conn:
+            rows = conn.execute("SELECT kind, count(*) AS n FROM evidence GROUP BY kind").fetchall()
+        counts = {'job_posting': 0, 'company': 0, 'derived': 0}
+        for row in rows:
+            kind = row['kind']
+            if kind == 'job_posting':
+                counts['job_posting'] += row['n']
+            elif kind == 'local_computation':
+                counts['derived'] += row['n']
+            else:
+                counts['company'] += row['n']
+        counts['total'] = counts['job_posting'] + counts['company'] + counts['derived']
+        return counts
 
     def recent_first_seen(self, days=7, limit=6):
         """近 N 天首次入库的岗位：首见时间取该岗位关联快照的最早采集时间（重采集会刷新 updated_at，
@@ -2370,8 +2395,10 @@ class Repository:
     def compare_page(self, q='', page_size=50):
         """横评选择器的候选列表：实体表全量（含还没算过参考分的），LEFT JOIN 各自最新一份报告概要。
 
-        分数与覆盖度照实带出 null——没算过就是没算过，绝不补 0 伪装成低分；按名称排序，
-        这个列表是选择器不是榜单，名次语义留给页面上的图表与用户自己。
+        分数与覆盖度照实带出 null——没算过就是没算过，绝不补 0 伪装成低分。
+        排序（2026-12-06）：有岗位或已出分的公司排前、名称前缀命中次之、同档内按名称——
+        检索「术也」时已建档的目标公司不该排在同名陌生主体后面。这不是评分榜单：
+        排序只看数据完备度，名次语义留给页面上的图表与用户自己。
         jobs_count 是该实体口径（名称+别名规范化归并）下的已存岗位数：横评的主要数据面就是
         岗位，检索时看得见哪家有料、哪家只是登记过主体。
         """
@@ -2398,6 +2425,12 @@ class Repository:
                 aliases = []
             item['jobs_count'] = self._entity_jobs_count(counts, item['company'], aliases)
             result.append(item)
+        needle = q.strip().lower()
+        result.sort(key=lambda item: (
+            0 if (item['jobs_count'] > 0 or item['score'] is not None) else 1,
+            0 if needle and item['company'].lower().startswith(needle) else 1,
+            item['company'],
+        ))
         return dict(companies=result)
 
     # ── 主体归并：合并=别名并集+迁移附属行+删被并方实体；拆分=别名独立重建实体。 ──

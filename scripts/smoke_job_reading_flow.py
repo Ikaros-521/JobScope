@@ -81,7 +81,7 @@ def run_flow(browser, base, output, width):
         expect(page.locator('.search-section')).to_be_hidden()
         results.append('real unique job imported through UI; discovery collapsed')
 
-        page.get_by_role('button', name='手动补录完整职责', exact=True).click()
+        page.get_by_role('button', name='补录 / 替换完整职责', exact=True).click()
         description = '\n'.join(f'{i:02d}、负责虚构数据平台开发与测试，记录可核对的设计和交付依据。' for i in range(1, 61))
         source = f'虚构招聘邮件 {stamp}，用户补录验收'
         page.locator(f'#manual-jd-{job_id}').fill(description)

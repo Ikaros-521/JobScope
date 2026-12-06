@@ -1289,7 +1289,7 @@ export function JobResearch({
                         title="设置下一步行动与截止日；到期的会出现在「今日概览」待办"
                         onClick={() => setFollowJob(job)}
                       >
-                        跟进
+                        安排跟进
                         {job.pipeline_due
                           ? `（${job.pipeline_due.slice(5).replace("-", "/")}）`
                           : ""}
@@ -1339,17 +1339,8 @@ export function JobResearch({
                       </Button>
                     </div>
                   </div>
-                  <ManualJobDescription
-                    key={job.id}
-                    job={job}
-                    onSaved={async (saved) => {
-                      if (activeJobId.current === saved.id) {
-                        await loadDetail(saved.id);
-                        setAnalysis(null);
-                      }
-                      await loadJobs();
-                    }}
-                  />
+                  {/* JD 维护顺序（2026-12-06）：常态信息（已保存状态）先于低频操作（补录/替换），
+                      补录入口改名以同时覆盖「没有 JD」和「想换掉爬取稿」两种场景。 */}
                   <div className="jd-state">
                     <div>
                       <strong>
@@ -1402,6 +1393,17 @@ export function JobResearch({
                       </Button>
                     )}
                   </div>
+                  <ManualJobDescription
+                    key={job.id}
+                    job={job}
+                    onSaved={async (saved) => {
+                      if (activeJobId.current === saved.id) {
+                        await loadDetail(saved.id);
+                        setAnalysis(null);
+                      }
+                      await loadJobs();
+                    }}
+                  />
                   <div
                     className="detail-tabs"
                     role="tablist"

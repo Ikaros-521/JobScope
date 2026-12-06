@@ -514,9 +514,18 @@ def snapshot(repo):
         # 不重新 collect_focus，避免已展示的来源/文案悄悄变样；此处不触碰任何已有打卡记录。
         repo.save_prep_tasks(_tasks_for(plan, plan.get('focus') or []))
         tasks = repo.prep_tasks(plan['id'])
-    overdue = [dict(task, overdue=True) for task in tasks
-               if task['date'] < today and task['status'] == 'pending'][:2]
-    today_tasks = [dict(task, overdue=False) for task in tasks if task['date'] == today]
+    # 到期轮（2026-12-06）：计划没有「已结束」态时，过期的 active 轮会让今日页永远挂着
+    # 「必做 0/0 · 连续 0 天」加一条补做任务。到期即欠账清零展示——不摆往日任务、不算失职；
+    # 历史打卡、进度与周视图照常可回看，开新一轮走既有重新生成链路。
+    expired = plan['end_date'] < today
+    plan = {**plan, 'expired': expired}
+    if expired:
+        overdue = []
+        today_tasks = []
+    else:
+        overdue = [dict(task, overdue=True) for task in tasks
+                   if task['date'] < today and task['status'] == 'pending'][:2]
+        today_tasks = [dict(task, overdue=False) for task in tasks if task['date'] == today]
     done_required = sum(1 for task in tasks if task['required'] and task['status'] == 'done')
     required_total = sum(1 for task in tasks if task['required'])
     done = sum(1 for task in tasks if task['status'] == 'done')

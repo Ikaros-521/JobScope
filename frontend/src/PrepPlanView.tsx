@@ -52,6 +52,23 @@ const KIND_LABELS: Record<string, string> = {
   review: "每周回看",
 };
 
+// 历史计划的轮次状态（2026-12-06）：active 但 end_date 已过的轮显示「已结束」——
+// 后端只给 status 字段，历史项没带 end_date，用 start_date + days 推回本地日历日比较。
+function historyStatusLabel(item: {
+  status: string;
+  start_date: string;
+  days: number;
+}) {
+  if (item.status !== "active") return "已归档";
+  const end = new Date(`${item.start_date}T00:00:00`);
+  end.setDate(end.getDate() + item.days - 1);
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const endIso = `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`;
+  return endIso < todayIso ? "已结束" : "进行中";
+}
+
 type PrepForm = {
   goal: string;
   job_id: string;
@@ -639,6 +656,36 @@ export function PrepPlanView({
         </div>
       ) : (
         <>
+          {plan.expired && (
+            // 到期轮（2026-12-06）：计划没有「已结束」态时，过期轮会永远挂着「必做 0/0」。
+            // 横幅给出唯一的下一步动作；欠账清零展示由后端 snapshot 保证（overdue 清空）。
+            <div className="paper-panel pp-expired-banner" role="status">
+              <div>
+                <strong>本轮计划已结束</strong>
+                <span className="body-small muted">
+                  {plan.start_date} 至 {plan.end_date} · 必做完成{" "}
+                  {progress.required_done}/{progress.required_total}。
+                  欠账到此为止，不算你的失职；历史打卡仍可回看。
+                </span>
+              </div>
+              <div className="pp-expired-actions">
+                <button
+                  className="button primary small"
+                  disabled={generating || Boolean(busy)}
+                  onClick={() => void startGeneration()}
+                >
+                  {generating ? "正在生成新一轮…" : "按最新复盘开新一轮"}
+                </button>
+                <button
+                  className="button secondary small"
+                  disabled={generating || Boolean(busy)}
+                  onClick={() => setConfirm("archive")}
+                >
+                  归档本轮
+                </button>
+              </div>
+            </div>
+          )}
           {plan.diagnosis && (
             <div className="paper-panel pp-diagnosis">
               <div className="section-heading">
@@ -763,6 +810,11 @@ export function PrepPlanView({
               </div>
               <span className="tiny-label">
                 必做 {data.today.required_done}/{data.today.required_total}
+                {data.today.overdue.filter((task) => task.required).length >
+                  0 &&
+                  ` · 另有 ${
+                    data.today.overdue.filter((task) => task.required).length
+                  } 条往日必做待补做`}
               </span>
             </div>
             {activeTasks.length === 0 ? (
@@ -978,7 +1030,7 @@ export function PrepPlanView({
                         item.created_from}
                     </span>
                     <span className={`pp-history-status ${item.status}`}>
-                      {item.status === "active" ? "进行中" : "已归档"}
+                      {historyStatusLabel(item)}
                     </span>
                   </li>
                 ))}
@@ -1135,7 +1187,9 @@ function TaskCard({
             <span className="tiny-label">选做</span>
           )}
           <span className="tiny-label">约 {task.minutes} 分钟</span>
-          {task.overdue && <span className="pp-overdue-label">补做也算</span>}
+          {task.overdue && (
+            <span className="pp-overdue-label">往日欠账 · 补做也算</span>
+          )}
         </div>
         <b className="pp-task-title">{task.title}</b>
         <p className="body-small">{task.detail}</p>

@@ -156,10 +156,22 @@ export default function App() {
     useState<InterviewDeepLink>(null);
   // focus 来自备战计划的当日专项：带着它进面试间，出题会定向覆盖这个主题（weak_focus）。
   // drill 来自失败博物馆/备战计划任务卡的「错题强化」直达：数组存在即进错题强化官（空数组=用户自选）。
-  function openInterview(jobId = "", focus = "", drill?: InterviewDrillRef[]) {
+  // sessionId 来自失败博物馆的「查看复盘」直达：进面试间直接选中该场次。
+  function openInterview(
+    jobId = "",
+    focus = "",
+    drill?: InterviewDrillRef[],
+    sessionId = "",
+  ) {
     setInterviewRequest(
-      jobId || focus || drill
-        ? { jobId, focus, drill, token: Date.now() }
+      jobId || focus || drill || sessionId
+        ? {
+            jobId,
+            focus,
+            drill,
+            sessionId: sessionId || undefined,
+            token: Date.now(),
+          }
         : null,
     );
     setView("interview");
@@ -172,8 +184,16 @@ export default function App() {
         const query = hashQuery();
         const job = query.get("job") || "";
         const focus = query.get("focus") || "";
+        const session = query.get("session") || "";
         setInterviewRequest(
-          job || focus ? { jobId: job, focus, token: Date.now() } : null,
+          job || focus || session
+            ? {
+                jobId: job,
+                focus,
+                sessionId: session || undefined,
+                token: Date.now(),
+              }
+            : null,
         );
       }
     };
@@ -197,8 +217,14 @@ export default function App() {
     const query = hashQuery();
     const job = query.get("job") || "";
     const focus = query.get("focus") || "";
-    if (!job && !focus) return;
-    setInterviewRequest({ jobId: job, focus, token: Date.now() });
+    const session = query.get("session") || "";
+    if (!job && !focus && !session) return;
+    setInterviewRequest({
+      jobId: job,
+      focus,
+      sessionId: session || undefined,
+      token: Date.now(),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // 岗位详情「优化简历」跳转工坊时的预填（工坊消费后清空，避免切回时重复生效）。
@@ -268,6 +294,12 @@ export default function App() {
     setView("jobs");
   }
   // 行动处方（2026-11-22）的跳转目标 → 视图切换：今日页与收藏页共用同一份映射。
+  // favorites 兜底不再空操作（2026-12-06）：已在收藏页时点「筛选管线中」切页签并滚到列表，
+  // 不再只是 setView 原地不动。
+  const [favoritesFilterRequest, setFavoritesFilterRequest] = useState<{
+    pipeline: string;
+    token: number;
+  } | null>(null);
   function openPrescriptionTarget(target: PipelinePrescription["target"]) {
     if (target === "workshop") setView("workshop");
     else if (target === "interview") openInterview();
@@ -275,7 +307,13 @@ export default function App() {
     else if (target === "jobs") {
       setJobOpenRequest({ kind: "list", token: Date.now() });
       setView("jobs");
-    } else setView("favorites");
+    } else {
+      setFavoritesFilterRequest({
+        pipeline: "tracked",
+        token: Date.now(),
+      });
+      setView("favorites");
+    }
   }
   // 收藏变动 / 顶栏刷新：计数器信号由 JobResearch 消费（前者仅在「只看收藏」过滤时重刷列表）。
   const [favoritesTick, setFavoritesTick] = useState(0);
@@ -793,6 +831,7 @@ export default function App() {
               onOpenCompare={() => setView("compare")}
               onPrescriptionNavigate={openPrescriptionTarget}
               onOpenRunway={() => setView("runway")}
+              filterRequest={favoritesFilterRequest}
               onChange={() => {
                 // 收藏变动：刷新角标并通知岗位研究（后者仅在「只看收藏」过滤时重刷列表）。
                 void refreshFavCount();
@@ -914,7 +953,12 @@ export default function App() {
 
         {view === "failure-museum" && (
           <LazyPane>
-            <FailureMuseumView onOpenInterview={openInterview} />
+            <FailureMuseumView
+              onOpenInterview={openInterview}
+              onOpenReport={(sessionId) =>
+                openInterview("", "", undefined, sessionId)
+              }
+            />
           </LazyPane>
         )}
 

@@ -32,6 +32,8 @@ export function WageBaselines({
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
+  // 两步确认（2026-12-06）：基线行是轻量数据，按确认形态分工用「再点一次」，不弹整框。
+  const [armedId, setArmedId] = useState<string>("");
 
   const load = useCallback(async () => {
     try {
@@ -204,9 +206,17 @@ export function WageBaselines({
                   <td data-label="操作" className="nowrap">
                     <button
                       className="text-button danger-text"
-                      onClick={() => void remove(row)}
+                      title={armedId === row.id ? "再点一次确认删除" : "删除这条基线"}
+                      onClick={() => {
+                        if (armedId !== row.id) {
+                          setArmedId(row.id);
+                          return;
+                        }
+                        setArmedId("");
+                        void remove(row);
+                      }}
                     >
-                      删除
+                      {armedId === row.id ? "确认删除" : "删除"}
                     </button>
                   </td>
                 </tr>

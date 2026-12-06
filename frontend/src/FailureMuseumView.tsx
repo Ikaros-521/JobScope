@@ -20,12 +20,15 @@ const SOURCE_NAMES: Record<string, string> = { mock: "模拟", real: "真实" };
 
 export function FailureMuseumView({
   onOpenInterview,
+  onOpenReport,
 }: {
   onOpenInterview: (
     jobId?: string,
     focus?: string,
     drill?: InterviewDrillRef[],
   ) => void;
+  // 「查看复盘」直达（2026-12-06）：模式 → 证据的回看链路，带 session_id 进面试间复盘页签。
+  onOpenReport: (sessionId: string) => void;
 }) {
   const [data, setData] = useState<FailureMuseum | null>(null);
   const [error, setError] = useState("");
@@ -65,7 +68,13 @@ export function FailureMuseumView({
           <span className="spinner" />
         </div>
       )}
-      {data && <PatternBoard data={data} onOpenInterview={onOpenInterview} />}
+      {data && (
+        <PatternBoard
+          data={data}
+          onOpenInterview={onOpenInterview}
+          onOpenReport={onOpenReport}
+        />
+      )}
     </div>
   );
 }
@@ -73,6 +82,7 @@ export function FailureMuseumView({
 function PatternBoard({
   data,
   onOpenInterview,
+  onOpenReport,
 }: {
   data: FailureMuseum;
   onOpenInterview: (
@@ -80,6 +90,7 @@ function PatternBoard({
     focus?: string,
     drill?: InterviewDrillRef[],
   ) => void;
+  onOpenReport: (sessionId: string) => void;
 }) {
   const report = data.report;
   const records = data.records;
@@ -184,6 +195,15 @@ function PatternBoard({
                   </span>
                 )}
                 <span className="tiny-label">{date(item.updated_at)}</span>
+                {item.session_id && (
+                  <button
+                    className="fm-record-report text-button"
+                    title="回到这场面试的复盘报告"
+                    onClick={() => onOpenReport(item.session_id)}
+                  >
+                    查看复盘
+                  </button>
+                )}
                 <button
                   className="fm-record-drill text-button"
                   disabled={drilling === item.id}

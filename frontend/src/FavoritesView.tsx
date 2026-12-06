@@ -305,6 +305,10 @@ function WeekdayPanel({ weekdays }: { weekdays: PipelineFunnelWeekday[] }) {
           ))}
         </tbody>
       </table>
+      {/* 统计口径随数字静态可见（2026-12-06）：不依赖 hover，打印/截屏也不丢。 */}
+      {weekdays.some((day) => day.rate !== null && day.applied < 10) && (
+        <p className="tiny-label weekday-legend">＊ 样本不足 10，仅供参考。</p>
+      )}
     </div>
   );
 }
@@ -434,12 +438,15 @@ export function FavoritesView({
   onChange,
   onPrescriptionNavigate,
   onOpenRunway,
+  filterRequest,
 }: {
   onOpenJob: (jobId: string) => void;
   onOpenCompare: () => void;
   onChange: () => void;
   onPrescriptionNavigate?: (target: PipelinePrescription["target"]) => void;
   onOpenRunway?: () => void;
+  // 处方卡「筛选管线中」（2026-12-06）：App 层的跳转信号——token 变化即切到管线中页签。
+  filterRequest?: { pipeline: string; token: number } | null;
 }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [info, setInfo] = useState<PageInfo>(emptyPage);
@@ -462,6 +469,16 @@ export function FavoritesView({
   const [followJob, setFollowJob] = useState<Job | null>(null);
   // 触达话术弹窗的目标岗位（2026-11-22）：打招呼/跟进消息生成与版本 A/B。
   const [outreachJob, setOutreachJob] = useState<Job | null>(null);
+
+  // 处方卡跳转信号（2026-12-06）：在收藏页上点「筛选管线中」不再是空操作——
+  // 直接把列表筛到对应管线状态；从今日页跳来也同样落到筛选后的列表。
+  useEffect(() => {
+    if (!filterRequest) return;
+    const pipeline = filterRequest.pipeline as "" | (typeof PIPELINE_ORDER)[number];
+    setDraft((current) => ({ ...current, pipeline }));
+    void load({ q: "", source: "", pipeline }, 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterRequest?.token]);
 
   const load = useCallback(async (next = filters.current, page = 1) => {
     if (
@@ -518,6 +535,18 @@ export function FavoritesView({
     void action()
       .catch((err) => toast((err as Error).message, "error"))
       .finally(() => setBusy(""));
+  }
+
+  // 管线筛选的唯一入口（2026-12-06）：页签 chip 与页首汇总条共用，避免两处逻辑漂移。
+  // 与原 chip 行为一致：连带应用未点「筛选」的草稿关键词与来源。
+  function applyPipelineFilter(pipeline: string) {
+    run("pipeline", async () => {
+      setDraft({ ...draft, pipeline });
+      await load(
+        { ...filters.current, q: draft.q, source: draft.source, pipeline },
+        1,
+      );
+    });
   }
 
   function watchRecheck(taskId: string) {
@@ -703,10 +732,16 @@ export function FavoritesView({
           <div className="pipeline-review">
             <div className="pipeline-review-totals">
               {PIPELINE_ORDER.map((status) => (
-                <span key={status} className="pipeline-chip-stat">
+                <button
+                  key={status}
+                  type="button"
+                  className="pipeline-chip-stat"
+                  title={`筛选到「${PIPELINE_NAMES[status]}」页签`}
+                  onClick={() => applyPipelineFilter(status)}
+                >
                   <b>{review.totals[status] || 0}</b>
                   {PIPELINE_NAMES[status]}
-                </span>
+                </button>
               ))}
             </div>
             {review.prescriptions && onPrescriptionNavigate && (
@@ -754,20 +789,7 @@ export function FavoritesView({
                 key={item.id}
                 type="button"
                 className={`pipeline-filter-chip${draft.pipeline === item.id ? " active" : ""}`}
-                onClick={() =>
-                  run("pipeline", async () => {
-                    setDraft({ ...draft, pipeline: item.id });
-                    await load(
-                      {
-                        ...filters.current,
-                        q: draft.q,
-                        source: draft.source,
-                        pipeline: item.id,
-                      },
-                      1,
-                    );
-                  })
-                }
+                onClick={() => applyPipelineFilter(item.id)}
               >
                 {item.label}
               </button>

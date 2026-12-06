@@ -640,3 +640,26 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* 到期轮横幅（2026-12-06）：过期计划不再无声挂着「必做 0/0」，给出唯一的下一步动作。 */
+.pp-expired-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+.pp-expired-banner strong {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 2px;
+}
+.pp-expired-banner .body-small {
+  display: block;
+}
+.pp-expired-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}

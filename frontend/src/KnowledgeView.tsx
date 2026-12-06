@@ -399,7 +399,14 @@ export function KnowledgeView({
   }
 
   const editorTitle = editor?.id ? "编辑知识文档" : "录入知识条目";
-  const overviewCards = meta
+  // 概况卡可带行动入口（2026-12-06）：告警（N 个分块待补）与处置（补齐向量）同一视线。
+  const overviewCards: {
+    icon: string;
+    label: string;
+    main: string;
+    sub: string;
+    action?: { label: string; onClick: () => void };
+  }[] = meta
     ? [
         {
           icon: "knowledge",
@@ -430,6 +437,12 @@ export function KnowledgeView({
               : meta.embedding_ready
                 ? "向量已就绪"
                 : "配置 Embedding 后可启用混合检索",
+          action:
+            settings?.retrieval_mode === "hybrid" &&
+            meta.pending > 0 &&
+            !meta.stale
+              ? { label: "补齐向量", onClick: () => void rebuildVectors() }
+              : undefined,
         },
       ]
     : [];
@@ -517,6 +530,18 @@ export function KnowledgeView({
                 {card.main}
                 <small>{card.sub}</small>
               </strong>
+              {/* 告警与处置同一视线（2026-12-06）：「N 个分块待补」旁直接给补齐入口，
+                  不再让用户去翻默认折叠的设置条。 */}
+              {card.action ? (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={Boolean(busy)}
+                  onClick={card.action.onClick}
+                >
+                  {card.action.label}
+                </button>
+              ) : null}
             </div>
           </div>
         ))}

@@ -22,7 +22,7 @@ STAGE_NAMES = {'interested': '意向', 'applied': '已投递', 'interviewing': '
 STEP_ACTIONS = {
     'interested': dict(action='投递前的转化：优先从约面率高的来源渠道挑岗位，投递前先看可靠度分；'
                               '对意向岗位用触达话术主动开场，别让收藏夹变仓库。',
-                       target='favorites', cta='去收藏夹'),
+                       target='favorites', cta='筛选管线中'),
     'applied': dict(action='简历初筛通过率是当前最低环节：用岗位详情的评估缺口定向改写简历'
                             '（工坊按缺口优化），改完再投下一批，对比批次约面率变化。',
                     target='workshop', cta='去简历工坊'),
@@ -74,7 +74,7 @@ def build(repo):
             else f'{len(overdue_due)} 条跟进已逾期',
             evidence=f'最久的一条已 {worst.get("days") or 0} 天未动（{worst["title"]} · {worst["company"]}）。',
             action='从最久没动的开始逐条处理：有进展就推进状态，没回音就在话术弹窗生成一条跟进消息发出去。',
-            target='favorites', cta='去收藏夹'))
+            target='favorites', cta='筛选管线中'))
 
     # 2. 瓶颈环节：只在投递样本 ≥5 时诊断，否则「最低转化率」没有参考意义。
     rates = [step for step in funnel['steps'] if step['rate'] is not None]
@@ -84,7 +84,7 @@ def build(repo):
             title=f'投递样本还少（{ever.get("applied", 0)} 份），处方参考有限',
             evidence='转化率诊断至少要 5 份投递才开始有意义。',
             action='先把投递与状态如实记进管线（收藏夹改状态即可），数据会自己说话。',
-            target='favorites', cta='去收藏夹'))
+            target='favorites', cta='筛选管线中'))
     elif rates:
         worst = min(rates, key=lambda step: step['rate'])
         prescribed = STEP_ACTIONS.get(worst['from'])

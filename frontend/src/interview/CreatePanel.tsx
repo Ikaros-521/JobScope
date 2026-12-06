@@ -302,6 +302,11 @@ export function CreatePanel({
               ? "出题约需 1-2 分钟：每道错题换问法出一道变式题，面试中不提示，复盘时逐题对照上次"
               : "先从下面的错题本勾选要重练的题"}
           </span>
+        ) : !card ? (
+          // 禁用要给原因（2026-12-06）：首屏主按钮置灰时，新用户最常卡在「还没选面试官」。
+          <span className="tiny-label iv-warn">
+            先在上方选择一位面试官，再开始出题。
+          </span>
         ) : (
           <span className="tiny-label">
             出题约需 1-3 分钟（岗位 JD + 评估缺口 + 简历 + 公司资料

@@ -14,6 +14,7 @@ import {
 } from "./api";
 import type { ChatMemory, ProfileCategory, ProfileEntry } from "./api";
 import { toast } from "./toast";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { updateSystemSettings, useSystemSettings } from "./systemSettingsStore";
 import { Icon } from "./Icon";
 import { GapNarrativeEditor } from "./GapNarrativeEditor";
@@ -222,6 +223,9 @@ export function ProfileView({
   });
   // 空窗期叙事弹窗（2026-11-22）：gap 条目 → 简历段落/面试应答/电梯陈述。
   const [gapOpen, setGapOpen] = useState(false);
+  // 条目删除确认（2026-12-06）：资料条目是内容资产（手写/导入的事实材料），删错无法恢复，
+  // 按 AGENTS.md 走 ConfirmDialog；对话记忆等自动生成条目保留既有两步确认。
+  const [confirmEntry, setConfirmEntry] = useState<ProfileEntry | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -323,6 +327,7 @@ export function ProfileView({
   const removeEntry = (item: ProfileEntry) =>
     run(`delete-${item.id}`, async () => {
       await deleteProfileEntry(item.id);
+      setConfirmEntry(null);
       if (editingId === item.id) {
         setDraft(null);
         setEditingId(null);
@@ -615,7 +620,7 @@ export function ProfileView({
                         type="button"
                         className="text-button danger-text"
                         disabled={busy === `delete-${item.id}`}
-                        onClick={() => void removeEntry(item)}
+                        onClick={() => setConfirmEntry(item)}
                       >
                         删除
                       </button>
@@ -643,6 +648,17 @@ export function ProfileView({
         )}
       </section>
       {gapOpen && <GapNarrativeEditor onClose={() => setGapOpen(false)} />}
+      {confirmEntry && (
+        <ConfirmDialog
+          title="删除这条资料？"
+          message={`「${confirmEntry.title || PROFILE_CATEGORY_NAMES[confirmEntry.category]}」将从本机资料库删除，启用中的条目同时退出评估事实池。操作不可撤销。`}
+          confirmLabel="删除"
+          danger
+          busy={busy === `delete-${confirmEntry.id}`}
+          onCancel={() => setConfirmEntry(null)}
+          onConfirm={() => removeEntry(confirmEntry)}
+        />
+      )}
     </section>
   );
 }

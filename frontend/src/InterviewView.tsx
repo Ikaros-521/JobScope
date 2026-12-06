@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import AttributionPanel from "./AttributionPanel";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { toast } from "./toast";
 import {
   api,
@@ -68,8 +69,27 @@ export type InterviewDeepLink = {
   jobId: string;
   focus: string;
   drill?: InterviewDrillRef[];
+  // 失败博物馆「查看复盘」直达：非空即选中该场次（done 场次加载后自动落复盘页签）。
+  sessionId?: string;
   token: number;
 } | null;
+
+// 删除确认的对象（2026-12-06）：三类内容资产，弹窗文案按类别写明连带范围。
+type DeleteTarget = {
+  kind: "session" | "transcript" | "experience";
+  id: string;
+  title: string;
+};
+const DELETE_CONFIRM_TITLES: Record<DeleteTarget["kind"], string> = {
+  session: "删除这场模拟面试？",
+  transcript: "删除这份面试逐字稿？",
+  experience: "删除这条面经？",
+};
+const DELETE_CONFIRM_NOTES: Record<DeleteTarget["kind"], string> = {
+  session: "将同时删除该场次的对话记录、复盘报告与错题归因。",
+  transcript: "将同时删除逐字稿正文、复盘报告与错题归因。",
+  experience: "将同时删除该面经的分析结果与已下载的视频缓存。",
+};
 
 export default function InterviewView({
   deepLink,
@@ -94,6 +114,11 @@ export default function InterviewView({
   const [runProgress, setRunProgress] = useState<RunProgress>(null);
   const [reportFeed, setReportFeed] = useState<ReportFeed>(null);
   const [error, setError] = useState("");
+  // 删除确认（2026-12-06）：三类内容资产删除前点名对象并写明连带范围。
+  const [deleteConfirm, setDeleteConfirm] = useState<DeleteTarget | null>(
+    null,
+  );
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [tab, setTab] = useState<"room" | "report" | "attribution">("room");
   // 新建面板：卡片=岗位专家（细分到岗位类型），公司风格是独立开关；目标岗位三模式：
   // 岗位库选择（自动带 JD/评估缺口/简历存档/公司资料）｜粘贴 JD｜自由练（自定义卡必须填岗位名）。
@@ -380,6 +405,7 @@ export default function InterviewView({
   // drill（失败博物馆/备战计划任务卡的「错题强化」直达）进「错题强化官」并预选错题——数组字段
   // 存在即算深链，空数组=这场没有可预选的错题，让用户在错题本里自选。
   // 三者全空的深链不算深链（普通刷新后可能收到），忽略之，避免误开新建面板挡住面试间。
+  // （sessionId 直达在下方独立 effect：selectSession 声明在后，避开使用前引用。）
   useEffect(() => {
     if (!deepLink) return;
     const drills = deepLink.drill;
@@ -405,6 +431,7 @@ export default function InterviewView({
     )
       .then((data) => setJobLabel(`${data.job.company} · ${data.job.title}`))
       .catch(() => setJobLabel(""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deepLink]);
 
   // 流式期间贴底：新 delta 与新消息都把面试间滚到最下。
@@ -454,6 +481,16 @@ export default function InterviewView({
     },
     [closeStream, loadSession, tts.stop],
   );
+
+  // 失败博物馆「查看复盘」直达（2026-12-06）：sessionId 单独成支——选中该场次即可，
+  // done 场次在 loadSession 完成后自动落复盘页签（loadSession 内部按状态切 tab）。
+  // 放在 selectSession 声明之后，避开「使用前声明」的编译错误。
+  useEffect(() => {
+    if (!deepLink?.sessionId) return;
+    if (deepLink.jobId || deepLink.focus || deepLink.drill) return;
+    setSide("mock");
+    selectSession(deepLink.sessionId);
+  }, [deepLink, selectSession]);
 
   async function startSession() {
     if (starting || busy) return;
@@ -604,6 +641,21 @@ export default function InterviewView({
       void refreshSessions();
     } catch (err) {
       setError((err as Error).message);
+    }
+  }
+
+  // 确认删除：三个 remove 都自带错误兜底（写 error 不抛出），这里只管关弹窗。
+  async function confirmDelete() {
+    if (!deleteConfirm) return;
+    const target = deleteConfirm;
+    setDeleteBusy(true);
+    try {
+      if (target.kind === "session") await removeSession(target.id);
+      else if (target.kind === "transcript") await removeTranscript(target.id);
+      else await removeExperience(target.id);
+      setDeleteConfirm(null);
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -769,7 +821,11 @@ export default function InterviewView({
                     title="删除场次"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void removeSession(item.id);
+                      setDeleteConfirm({
+                        kind: "session",
+                        id: item.id,
+                        title: item.title,
+                      });
                     }}
                   >
                     <Icon name="close" size={13} />
@@ -825,7 +881,11 @@ export default function InterviewView({
                     title="删除逐字稿"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void removeTranscript(item.id);
+                      setDeleteConfirm({
+                        kind: "transcript",
+                        id: item.id,
+                        title: item.job_title || "未命名岗位",
+                      });
                     }}
                   >
                     <Icon name="close" size={13} />
@@ -882,7 +942,12 @@ export default function InterviewView({
                     title="删除面经"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void removeExperience(item.id);
+                      setDeleteConfirm({
+                        kind: "experience",
+                        id: item.id,
+                        title:
+                          item.company || item.title || "未命名面经",
+                      });
                     }}
                   >
                     <Icon name="close" size={13} />
@@ -1163,6 +1228,19 @@ export default function InterviewView({
           </>
         )}
       </div>
+      {/* 内容资产删除（2026-12-06）：场次/逐字稿/面经都不可恢复且连带多类记录，
+          按 AGENTS.md 一律走 ConfirmDialog（danger）并写明连带范围，不再一键直删。 */}
+      {deleteConfirm && (
+        <ConfirmDialog
+          title={DELETE_CONFIRM_TITLES[deleteConfirm.kind]}
+          message={`「${deleteConfirm.title}」${DELETE_CONFIRM_NOTES[deleteConfirm.kind]}操作不可撤销。`}
+          confirmLabel="删除"
+          danger
+          busy={deleteBusy}
+          onCancel={() => setDeleteConfirm(null)}
+          onConfirm={() => void confirmDelete()}
+        />
+      )}
     </div>
   );
 }

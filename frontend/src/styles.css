@@ -2506,11 +2506,32 @@ b {
   gap: 6px 16px;
 }
 .pipeline-chip-stat {
+  /* 汇总条可点（2026-12-06）：点某个状态直接切到列表对应页签。 */
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
   font-size: 12px;
   color: var(--muted);
   display: inline-flex;
   gap: 6px;
   align-items: baseline;
+  cursor: pointer;
+}
+.pipeline-chip-stat:hover {
+  text-decoration: underline;
+}
+/* 周几投递表的可见图例（2026-12-06）：星标口径不再只靠 hover。 */
+.weekday-legend {
+  margin: 6px 0 0;
+}
+/* 求职参考的规则版本与输入指纹（2026-12-06）：校验信息收进「详情」。 */
+.reliability-provenance {
+  margin: 8px 0 0;
+}
+.reliability-provenance summary {
+  cursor: pointer;
+  width: fit-content;
 }
 .pipeline-chip-stat b {
   font-size: 15px;
@@ -2738,6 +2759,9 @@ b {
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 20px;
   margin-bottom: 20px;
+  /* 两列独立堆叠（2026-12-06）：右列「数据一览」远高于左列「今日待跟进」时，
+     等高拉伸会在左面板内部留出一大块空白；start 让面板各随内容高。 */
+  align-items: start;
 }
 .today-panel {
   padding: 18px 20px;
@@ -8754,8 +8778,10 @@ mark.search-hit {
   .main-workbench .research-layout.focus-archive {
     grid-template-columns: minmax(380px, 1fr) minmax(280px, 380px) 300px;
   }
+  /* 未选岗位（2026-12-06）：不再「窄列表 + 大占位」——列表铺满主区，引导收进右侧窄栏
+     （复用 focus-archive 列宽），选中岗位后回到三栏。 */
   .main-workbench .research-layout.no-chat {
-    grid-template-columns: 280px minmax(0, 1fr);
+    grid-template-columns: minmax(380px, 1fr) minmax(280px, 380px);
   }
   .main-workbench .research-layout.no-chat.focus-archive {
     grid-template-columns: minmax(380px, 1fr) minmax(280px, 380px);

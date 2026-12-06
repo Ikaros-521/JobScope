@@ -36,6 +36,9 @@ const TASK_STATUS_NAMES: Record<string, string> = {
   needs_login: "需要登录",
   needs_verification: "需要验证",
   backoff: "退避等待",
+  // 内部词不再外露（2026-12-06）：映射漏掉的状态此前原样显示英文键。
+  identity_pending: "待确认主体",
+  unsupported: "未采集",
 };
 const BACKUP_REMIND_DAYS = 7;
 // 最低功耗阈值（2026-11-23）：静默 ≥4 天且有过管线历史 → 温和重入模式（跳过周末 2-3 天的正常间隔）。
@@ -311,10 +314,10 @@ export function TodayView({
                   type="button"
                   className="today-stat"
                   onClick={onOpenEvidence}
-                  title="公司资料库：按公司查看全部证据资料"
+                  title={`公告、网页企业信息、平台自述等外部材料；另有本机派生记录 ${counts.evidence_derived.toLocaleString()} 条与岗位快照，不计入此数，在公司资料库可见`}
                 >
                   <b>{counts.evidence.toLocaleString()}</b>
-                  <span>证据资料</span>
+                  <span>公司证据</span>
                 </button>
               </div>
               <div className="section-heading today-second-heading">
@@ -490,6 +493,35 @@ function PrepCard({
         </div>
         <button className="button secondary small" onClick={onOpen}>
           看看备战计划
+          <Icon name="arrow" size={13} />
+        </button>
+      </section>
+    );
+  // 到期轮（2026-12-06）：后端已把过期轮的 today/overdue 清零，这里不再出现
+  // 「必做 0/0 · 连续 0 天」加一条补做任务；给唯一的下一步——去开新一轮。
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  if (brief.plan.expired || brief.plan.end_date < todayIso)
+    return (
+      <section
+        className="paper-panel today-panel today-prep"
+        aria-label="面试备战"
+      >
+        <div className="section-heading">
+          <div>
+            <h2>今日备战</h2>
+            <p className="body-small muted">
+              上一轮计划已于 {brief.plan.end_date} 结束。欠账到此为止，不算你的失职。
+            </p>
+          </div>
+        </div>
+        <button
+          className="button primary small"
+          onClick={onOpen}
+          title="到备战计划页确认生成新一轮"
+        >
+          去开新一轮
           <Icon name="arrow" size={13} />
         </button>
       </section>

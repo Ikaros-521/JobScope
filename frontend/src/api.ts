@@ -1299,7 +1299,10 @@ export type Dashboard = {
   date: string;
   counts: {
     jobs: number;
+    // 公司证据（2026-12-06 口径）：只数外部材料，不含岗位快照与本机派生记录。
     evidence: number;
+    // 本机派生记录（local_computation）条数，供悬停说明「为什么这个数比资料库小」。
+    evidence_derived: number;
     companies: number;
     favorites: number;
     tracked: number;
@@ -2835,6 +2838,8 @@ export type PrepPlan = {
   days: number;
   start_date: string;
   end_date: string;
+  // 到期轮（2026-12-06）：end_date < 今天时后端置 true，today/overdue 同时清零展示。
+  expired?: boolean;
   created_from: "interview_report" | "failure_museum" | "jd_gaps" | "generic";
   origin: "model" | "rules";
   diagnosis: string;

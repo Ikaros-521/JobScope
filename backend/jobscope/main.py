@@ -1246,7 +1246,10 @@ def create_app(data_dir=None):
     @app.get("/api/evidence")
     def evidence(company: str | None = Query(default=None, max_length=300), q: str = Query(default="", max_length=300), page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100)):
         # 50 条/页的公司资料库：正文裁剪 + 命中窗口，展开全文时前端按 id 走下面的详情端点。
-        return repo.page('evidence', page, page_size, q=q, company=company, trim_text=600)
+        # groups 是「全部资料」的三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示。
+        payload = repo.page('evidence', page, page_size, q=q, company=company, trim_text=600)
+        payload['groups'] = repo.evidence_group_counts()
+        return payload
 
     @app.get('/api/evidence/{evidence_id}')
     def read_evidence(evidence_id: str):

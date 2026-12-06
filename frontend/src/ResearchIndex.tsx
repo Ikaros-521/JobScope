@@ -55,7 +55,7 @@ export function ResearchIndex() {
       </div>
       <div className="index-statistics">
         <span>
-          <b>{status?.documents ?? "—"}</b> 当前来源
+          <b>{status?.documents ?? "—"}</b> 已索引文档
         </span>
         <span>
           <b>{status?.chunks ?? "—"}</b> 原文分块

@@ -9,7 +9,7 @@ import type {
   Task,
 } from "./api";
 import { Pagination, emptyPage } from "./Pagination";
-import { EvidenceCard, kindNames } from "./EvidenceCard";
+import { EvidenceCard } from "./EvidenceCard";
 import { CompanyMerge } from "./CompanyMerge";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { navigateTabs } from "./tabNavigation";
@@ -58,6 +58,13 @@ export function EvidenceWorkspace({
 }) {
   const [items, setItems] = useState<Evidence[]>([]);
   const [info, setInfo] = useState<PageInfo>(emptyPage);
+  // 「全部资料」三组口径（2026-12-06）：岗位快照 / 公司证据 / 本机派生记录。
+  const [groups, setGroups] = useState<{
+    total: number;
+    job_posting: number;
+    company: number;
+    derived: number;
+  } | null>(null);
   const [company, setCompany] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState({ company: "", q: "" });
@@ -104,12 +111,21 @@ export function EvidenceWorkspace({
         q: values.q,
       });
       if (values.company) params.set("company", values.company);
-      const data = await api<PageInfo & { evidence: Evidence[] }>(
-        `/evidence?${params}`,
-      );
+      const data = await api<
+        PageInfo & {
+          evidence: Evidence[];
+          groups?: {
+            total: number;
+            job_posting: number;
+            company: number;
+            derived: number;
+          };
+        }
+      >(`/evidence?${params}`);
       if (token === request.current) {
         setItems(data.evidence);
         setInfo(data);
+        if (data.groups) setGroups(data.groups);
       }
     } finally {
       if (token === request.current) setItemsLoading(false);
@@ -224,7 +240,7 @@ export function EvidenceWorkspace({
               </label>
               <span
                 className="help-dot"
-                title="需输入资料库中的完整公司名；按关键词搜正文请用「来源档案」页签。"
+                title="需输入资料库中的完整公司名；按关键词搜正文请用「全部资料」页签。"
               >
                 ?
               </span>
@@ -316,7 +332,7 @@ export function EvidenceWorkspace({
           aria-selected={tab === "records"}
           onClick={() => setTab("records")}
         >
-          来源档案 <span>{info.total}</span>
+          全部资料 <span>{info.total}</span>
         </button>
         <button
           id="library-chat-tab"
@@ -348,7 +364,7 @@ export function EvidenceWorkspace({
       >
         <div className="section-heading">
           <div>
-            <h2>来源档案</h2>
+            <h2>全部资料</h2>
           </div>
           <div className="library-search">
             <label className="field-label" htmlFor="evidence-text-search">
@@ -382,21 +398,23 @@ export function EvidenceWorkspace({
             </div>
             <p className="tiny-label" aria-live="polite">
               {filter.q
-                ? `「${filter.q}」命中 ${info.total} 条来源`
-                : `共 ${info.total} 条来源 · 搜索覆盖标题与正文`}
+                ? `「${filter.q}」命中 ${info.total} 条资料`
+                : groups
+                  ? `全部资料 ${groups.total.toLocaleString()} 条：岗位快照 ${groups.job_posting.toLocaleString()} · 公司证据 ${groups.company.toLocaleString()} · 本机派生 ${groups.derived.toLocaleString()}`
+                  : `共 ${info.total} 条资料 · 搜索覆盖标题与正文`}
             </p>
           </div>
         </div>
         <Pagination
           info={info}
-          label="来源档案"
+          label="全部资料"
           busy={Boolean(busy)}
           onPage={(page) => void run("page", () => load(page))}
         />
         {itemsLoading && !items.length ? (
           <div className="loading-state">
             <span className="spinner" />
-            正在读取来源档案…
+            正在读取全部资料…
           </div>
         ) : items.length ? (
           items.map((item) => {
@@ -425,7 +443,7 @@ export function EvidenceWorkspace({
                       </button>
                     )}
                   </div>
-                  <span>{kindNames[item.kind] || item.kind}</span>
+                  {/* 来源类型不再左栏重复（2026-12-06）：meta 行尾已带同词，同屏双现是噪声。 */}
                 </div>
                 <EvidenceCard evidence={item} query={filter.q} />
                 {item.source === "cninfo" &&

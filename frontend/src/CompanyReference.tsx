@@ -633,11 +633,8 @@ export function CompanyReference({
             <summary>
               <span>
                 {item.label}
-                {item.score === null && DIMENSION_CHANNELS[item.dimension] ? (
-                  <small className="reliability-gap-hint">
-                    {DIMENSION_CHANNELS[item.dimension]}
-                  </small>
-                ) : null}
+                {/* 补法不再在收起态重复（2026-12-06）：上方「暂不出分」清单已逐条给出，
+                    维度卡展开后的依据与口径里也有，同一屏三现是噪声。 */}
               </span>
               <b
                 style={
@@ -736,11 +733,16 @@ export function CompanyReference({
               <li key={line}>{line}</li>
             ))}
           </ul>
-          <p className="tiny-label">
-            规则 {report.rubric_version} · 措辞 {report.wording_version} · 声明{" "}
-            {report.disclaimer_version} · 计算于 {date(report.computed_at)} ·
-            输入 {report.input_hash.slice(0, 12)}
-          </p>
+          {/* 规则版本与输入指纹是校验信息不是结论（2026-12-06）：收进「详情」，默认不占一行。 */}
+          <details className="reliability-provenance">
+            <summary className="tiny-label">规则与校验信息</summary>
+            <p className="tiny-label">
+              规则 {report.rubric_version} · 措辞 {report.wording_version} ·
+              声明 {report.disclaimer_version} · 计算于{" "}
+              {date(report.computed_at)} · 输入{" "}
+              {report.input_hash.slice(0, 12)}
+            </p>
+          </details>
           <Trend history={history} />
         </div>
       ) : (

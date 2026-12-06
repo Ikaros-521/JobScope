@@ -21,7 +21,7 @@ export function ManualJobDescription({
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        {open ? "收起补录" : "手动补录完整职责"}
+        {open ? "收起补录" : "补录 / 替换完整职责"}
       </button>
       {job.description_source === "user" && (
         <p className="tiny-label">
