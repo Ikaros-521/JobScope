@@ -123,7 +123,15 @@ export default function InterviewView({
   // 新建面板：卡片=岗位专家（细分到岗位类型），公司风格是独立开关；目标岗位三模式：
   // 岗位库选择（自动带 JD/评估缺口/简历存档/公司资料）｜粘贴 JD｜自由练（自定义卡必须填岗位名）。
   const [creating, setCreating] = useState(false);
-  const [card, setCard] = useState<string>("");
+  // 面试官默认选中上次（批次 3 D10 记住我）：记忆 id 在 personas 加载后仍存在才恢复，
+  // 避免无效 id 让「开始出题」拿着幽灵卡起跑。
+  const [card, setCard] = useState<string>(() => {
+    try {
+      return localStorage.getItem("jobscope-last-interviewer") || "";
+    } catch {
+      return "";
+    }
+  });
   const [styles, setStyles] = useState<InterviewStyle[]>([]);
   const [style, setStyle] = useState("generic");
   const [round, setRound] = useState("");
@@ -491,6 +499,20 @@ export default function InterviewView({
     setSide("mock");
     selectSession(deepLink.sessionId);
   }, [deepLink, selectSession]);
+
+  // 记住我（批次 3 D10）：上次选中的面试官在本轮 personas 到位后仍存在才恢复；
+  // 用户已手动选中（card 非空）不覆盖。
+  useEffect(() => {
+    if (card || personas.length === 0) return;
+    let stored = "";
+    try {
+      stored = localStorage.getItem("jobscope-last-interviewer") || "";
+    } catch {
+      return;
+    }
+    if (stored && personas.some((item) => item.id === stored)) setCard(stored);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [personas]);
 
   async function startSession() {
     if (starting || busy) return;
@@ -959,6 +981,27 @@ export default function InterviewView({
         )}
       </aside>
       <div className="interview-main">
+        {/* 续接提示（批次 3 D10 记住我）：有进行中的场次且当前未选中任何场次时，
+            第一落点是「继续」而不是新建。 */}
+        {side === "mock" &&
+          !selected &&
+          !creating &&
+          (() => {
+            const live = sessions.find((item) => item.status === "live");
+            if (!live) return null;
+            return (
+              <div className="iv-resume-banner" role="status">
+                <span>「{live.title}」还在进行中</span>
+                <button
+                  type="button"
+                  className="button primary small"
+                  onClick={() => selectSession(live.id)}
+                >
+                  继续这场面试
+                </button>
+              </div>
+            );
+          })()}
         {error && (
           <div className="iv-error" role="alert">
             <span>{error}</span>
@@ -1027,6 +1070,11 @@ export default function InterviewView({
                 card={card}
                 onCard={(value) => {
                   setCard(value);
+                  try {
+                    localStorage.setItem("jobscope-last-interviewer", value);
+                  } catch {
+                    /* 存储不可用时仅本次会话生效 */
+                  }
                   const preset = personas.find((item) => item.id === value);
                   setRound(preset?.default_round ?? "");
                 }}

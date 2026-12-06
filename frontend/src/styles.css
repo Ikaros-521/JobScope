@@ -2877,6 +2877,18 @@ b {
   font-size: 12px;
   padding: 1px 6px;
 }
+/* 面试续接横幅（2026-12-06 批次 3 D10）：有进行中场次时第一落点是「继续」。 */
+.iv-resume-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
 .today-due-item.stale {
   border-style: dashed;
 }

@@ -31,6 +31,7 @@ import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { JobResearchDialogs } from "./jobs/JobResearchDialogs";
 import { JobEvidence } from "./jobs/JobEvidence";
 import { useJobList } from "./jobs/useJobList";
+import type { JobFilters } from "./jobs/useJobList";
 import { useAnalyzeRun } from "./jobs/useAnalyzeRun";
 import { useJobDetail } from "./jobs/useJobDetail";
 import { jobQuery, needsFullJd, transportNames } from "./jobs/shared";
@@ -136,18 +137,52 @@ export function JobResearch({
   const [collectLimit, setCollectLimit] = useState(20);
   const [busy, setBusy] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [archiveDraft, setArchiveDraft] = useState({
-    q: "",
-    source: "",
-    location: "",
-    salaryMin: "",
-    salaryMax: "",
-    starred: false,
-    pipeline: "",
-    jdComplete: false,
-    hasReport: false,
-    order: "",
+  // 列表筛选记忆（批次 3 D10）：关键词不记（多半是一次性意图），其余条件与排序
+  // 记 localStorage，回来自动恢复并重查；键带 v2，字段变更时不吃旧结构。
+  const [archiveDraft, setArchiveDraft] = useState(() => {
+    const base = {
+      q: "",
+      source: "",
+      location: "",
+      salaryMin: "",
+      salaryMax: "",
+      starred: false,
+      pipeline: "",
+      jdComplete: false,
+      hasReport: false,
+      order: "",
+    };
+    try {
+      return {
+        ...base,
+        ...(JSON.parse(
+          localStorage.getItem("jobscope-jobs-filters-v2") || "null",
+        ) as Partial<typeof base> | null),
+        q: "",
+      };
+    } catch {
+      return base;
+    }
   });
+  useEffect(() => {
+    const { q: _q, ...rest } = archiveDraft;
+    try {
+      localStorage.setItem("jobscope-jobs-filters-v2", JSON.stringify(rest));
+    } catch {
+      /* 同上 */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    archiveDraft.source,
+    archiveDraft.location,
+    archiveDraft.salaryMin,
+    archiveDraft.salaryMax,
+    archiveDraft.starred,
+    archiveDraft.pipeline,
+    archiveDraft.jdComplete,
+    archiveDraft.hasReport,
+    archiveDraft.order,
+  ]);
   const [batchEdit, setBatchEdit] = useState<{ ids: string[] } | null>(null);
   const [tagsChanged, setTagsChanged] = useState(false);
   const [batchDraft, setBatchDraft] = useState({
@@ -292,6 +327,27 @@ export function JobResearch({
     }
     if (!last) return;
     restoreLastJob(last);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // 筛选记忆恢复（批次 3 D10）：首查用记忆条件；无记忆时条件为空即等同默认首查。
+  useEffect(() => {
+    if (!active) return;
+    let stored: Partial<JobFilters> | null = null;
+    try {
+      stored = JSON.parse(
+        localStorage.getItem("jobscope-jobs-filters-v2") || "null",
+      ) as Partial<JobFilters> | null;
+    } catch {
+      stored = null;
+    }
+    const merged = {
+      ...jobFilters.current,
+      ...(stored || {}),
+      q: "",
+    };
+    if (JSON.stringify(merged) === JSON.stringify(jobFilters.current)) return;
+    setArchiveDraft(merged);
+    void loadJobs(merged, 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

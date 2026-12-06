@@ -453,7 +453,23 @@ export function FavoritesView({
   const [jobs, setJobs] = useState<Job[]>([]);
   const [info, setInfo] = useState<PageInfo>(emptyPage);
   const [loading, setLoading] = useState(true);
-  const [draft, setDraft] = useState({ q: "", source: "", pipeline: "" });
+  // 页签记忆（批次 3 D10）：记住上次的管线筛选（关键词/来源不记，避免意外残留）。
+  const [draft, setDraft] = useState(() => {
+    let pipeline = "";
+    try {
+      pipeline = localStorage.getItem("jobscope-favorites-tab") || "";
+    } catch {
+      /* 存储不可用时从默认开始 */
+    }
+    return { q: "", source: "", pipeline };
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("jobscope-favorites-tab", draft.pipeline);
+    } catch {
+      /* 同上 */
+    }
+  }, [draft.pipeline]);
   const filters = useRef({ q: "", source: "", pipeline: "" });
   const requestToken = useRef(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
