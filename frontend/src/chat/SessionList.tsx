@@ -22,6 +22,17 @@ export function SessionList({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // 会话过滤（批次 3 D11）：任务入口（协同补齐等）自动落会话后列表易被淹没，
+  // 标题/预览子串即时过滤，无高亮无排序——找会话比管理会话高频。
+  const [filter, setFilter] = useState("");
+  const needle = filter.trim().toLowerCase();
+  const visible = needle
+    ? sessions.filter(
+        (item) =>
+          item.title.toLowerCase().includes(needle) ||
+          (item.preview || "").toLowerCase().includes(needle),
+      )
+    : sessions;
 
   function submitRename(id: string) {
     const title = draftTitle.trim();
@@ -43,8 +54,18 @@ export function SessionList({
           还没有会话记录。发送第一条消息后会自动保存到这里。
         </p>
       )}
+      {sessions.length > 5 && (
+        <input
+          className="session-filter"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          placeholder="过滤会话…"
+          maxLength={80}
+          aria-label="按标题或预览过滤会话"
+        />
+      )}
       <ul>
-        {sessions.map((item) => (
+        {visible.map((item) => (
           <li key={item.id} className={item.id === activeId ? "active" : ""}>
             {editingId === item.id ? (
               <div className="session-rename">

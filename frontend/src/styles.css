@@ -7511,6 +7511,16 @@ mark.search-hit {
   line-height: 1.9;
   padding: 12px 8px;
 }
+/* 会话过滤框（2026-12-06 批次 3 D11）：列表 >5 条时出现，子串即时过滤。 */
+.session-filter {
+  margin: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+}
 .chat-sessions li {
   position: relative;
   border-radius: 8px;

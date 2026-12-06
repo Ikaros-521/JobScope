@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { NAV_GROUPS } from "./navigation";
+import type { ViewId } from "./navigation";
 
 // ⌘K 全局搜索（2026-11-28 批次 4）：顶栏入口 + 快捷键，一框横跨岗位/公司/知识库。
 // 知识库无文档级深链——点击知识条目落到知识库视图由用户复搜；岗位与公司均可直达。
@@ -15,10 +17,13 @@ export function GlobalSearch({
   onOpenJob,
   onOpenCompany,
   onNavigateView,
+  onNavigate,
 }: {
   onOpenJob: (jobId: string) => void;
   onOpenCompany: (company: string) => void;
   onNavigateView: (view: "knowledge") => void;
+  // 命令面板导航（批次 3 D11）：键入匹配视图名时 Enter 直达该视图（「去 备战计划」）。
+  onNavigate?: (view: ViewId) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -98,8 +103,23 @@ export function GlobalSearch({
         { key: "job", label: "岗位", items: results.jobs as unknown[] },
         { key: "company", label: "公司", items: results.companies as unknown[] },
         { key: "knowledge", label: "知识库", items: results.knowledge as unknown[] },
+        // 视图导航（批次 3 D11）：查询匹配视图名/组名子串即出「去 X」条目，键盘直达。
+        {
+          key: "view",
+          label: "前往",
+          items: onNavigate
+            ? (NAV_GROUPS.flatMap((group) => group.items)
+                .filter(
+                  (item) =>
+                    query.trim().length > 0 &&
+                    (item.label.includes(query.trim()) ||
+                      query.trim().includes(item.label)),
+                )
+                .slice(0, 6) as unknown[])
+            : [],
+        },
       ].filter((group) => group.items.length > 0),
-    [results],
+    [results, query, onNavigate],
   );
   const flat = useMemo(
     () =>
@@ -114,6 +134,8 @@ export function GlobalSearch({
     if (group === "job") onOpenJob((item as unknown as { id: string }).id);
     else if (group === "company")
       onOpenCompany((item as unknown as { company: string }).company);
+    else if (group === "view")
+      onNavigate?.((item as unknown as { id: ViewId }).id);
     else onNavigateView("knowledge");
   };
 
@@ -194,6 +216,12 @@ export function GlobalSearch({
                       )}
                       {group.key === "knowledge" && (
                         <b>{(item as unknown as { title: string }).title}</b>
+                      )}
+                      {group.key === "view" && (
+                        <>
+                          <b>{(item as unknown as { label: string }).label}</b>
+                          <span className="tiny-label">前往该工作区</span>
+                        </>
                       )}
                     </button>
                   </li>

@@ -1142,6 +1142,7 @@ export default function App() {
       onOpenJob={openJobFrom}
       onOpenCompany={openCompanyChat}
       onNavigateView={(view: "knowledge") => setView(view)}
+      onNavigate={setView}
     />
     </div>
   );
