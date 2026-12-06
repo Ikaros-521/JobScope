@@ -30,6 +30,8 @@ import { JobCard } from "./JobCard";
 import { Icon } from "./Icon";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
 import { OutreachEditor } from "./OutreachEditor";
+import { analyzeBatch, quickAnalyzeJob } from "./jobs/quickAnalyze";
+import { needsFullJd } from "./jobs/shared";
 
 // 任务状态中文名（局部子集即可；档案页的完整表随来源注册表动态组装，这里不必复用）。
 const taskStatusNames: Record<string, string> = {
@@ -700,7 +702,7 @@ export function FavoritesView({
     });
   const toggleStar = (item: Job) =>
     run(`star-${item.id}`, async () => {
-      await patchJobs([item.id], { starred: !item.starred });
+      const result = await patchJobs([item.id], { starred: !item.starred });
       if (item.starred)
         setSelectedIds((previous) => {
           const next = new Set(previous);
@@ -709,6 +711,24 @@ export function FavoritesView({
         });
       await load();
       onChange();
+      if (!item.starred) {
+        // 标星即评估（批次 2 D2）：开关打开时后端已自动起 run，这里只提示；
+        // 开关关闭且未出分时给一键评估动作（点击命中同一注册表，不会重复跑）。
+        const auto = result.auto_analysis_started || 0;
+        toast(
+          auto > 0
+            ? `已收藏，评估已在后台开始（约 1–2 分钟）`
+            : "已收藏，可在收藏夹反查与横评",
+          "notice",
+          false,
+          auto === 0 && !needsFullJd(item)
+            ? {
+                label: "评估适配",
+                onClick: () => quickAnalyzeJob(item.id, () => void load()),
+              }
+            : undefined,
+        );
+      }
     });
   const recheckOne = (item: Job) =>
     run(`recheck-${item.id}`, async () => {
@@ -830,6 +850,30 @@ export function FavoritesView({
             >
               {appliedSyncing ? "投递同步中…" : "同步 Boss 投递"}
             </button>
+            {(() => {
+              // 批量评估（批次 2 D2）：本页缺适配分且 JD 完整的岗位一键起后台 run。
+              const pending = jobs.filter(
+                (item) =>
+                  item.analysis_score == null &&
+                  item.description_status === "complete",
+              );
+              if (pending.length === 0) return null;
+              return (
+                <button
+                  type="button"
+                  className="button secondary small"
+                  disabled={Boolean(busy)}
+                  title="对本页未评估且已有完整 JD 的岗位批量发起后台评估（需已绑定分析模型；每日上限 20 份）"
+                  onClick={() =>
+                    run("analyze-batch", async () => {
+                      await analyzeBatch(pending.map((item) => item.id));
+                    })
+                  }
+                >
+                  评估未评（{pending.length}）
+                </button>
+              );
+            })()}
             <label className="agent-checkbox">
               <input
                 type="checkbox"

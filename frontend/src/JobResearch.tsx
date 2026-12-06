@@ -34,6 +34,7 @@ import { useJobList } from "./jobs/useJobList";
 import { useAnalyzeRun } from "./jobs/useAnalyzeRun";
 import { useJobDetail } from "./jobs/useJobDetail";
 import { jobQuery, needsFullJd, transportNames } from "./jobs/shared";
+import { quickAnalyzeJob } from "./jobs/quickAnalyze";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
 import { PIPELINE_NAMES, PIPELINE_ORDER, isDueOverdue } from "./FavoritesView";
 import { AnalysisView, AnalyzeProgress } from "./AnalysisView";
@@ -595,7 +596,20 @@ export function JobResearch({
           : current,
       );
       void refreshFavorites();
-      toast(starred ? "已收藏，可在收藏夹反查与横评" : "已取消收藏");
+      // 标星即提示（批次 2 D2）：toast 带一键评估动作（后端开关打开时 star 钩子已自动起 run，
+      // 这里再点会命中同一注册表 reused，不会重复跑）。
+      toast(
+        starred ? "已收藏，可在收藏夹反查与横评" : "已取消收藏",
+        "notice",
+        false,
+        starred && !needsFullJd(item)
+          ? {
+              label: "评估适配",
+              onClick: () =>
+                quickAnalyzeJob(item.id, () => void loadJobs()),
+            }
+          : undefined,
+      );
     });
   }
 

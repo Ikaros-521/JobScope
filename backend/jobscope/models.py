@@ -137,6 +137,14 @@ class AnalyzeInput(RequestModel):
     job_id: str = Field(min_length=1, max_length=100)
 
 
+class AnalyzeBatchInput(RequestModel):
+    """收藏页「评估全部未评」：一批岗位逐个起后台评估 run（去重后截 50）。"""
+
+    job_ids: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
+        min_length=1, max_length=50
+    )
+
+
 class InterviewDrillRef(RequestModel):
     """错题引用：来源记录（mock 模拟面试场次 / real 真实面试逐字稿）+ 该记录 report.questions 的下标。"""
     source: Literal['mock', 'real']

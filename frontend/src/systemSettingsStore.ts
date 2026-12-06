@@ -20,6 +20,8 @@ const DEFAULTS: SystemSettings = {
   chat_auto_compress: true,
   backup_auto_daily: true,
   auto_prune_enabled: true,
+  // 标星即评估（批次 2 D2）：默认开，可在设置中心关闭。
+  auto_analyze_on_star: true,
   asr_model: "small",
   experience_keep_media: false,
   tts_engine: "edge-tts",

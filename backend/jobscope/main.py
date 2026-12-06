@@ -51,7 +51,7 @@ from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
 from .logs import setup_file_logging
-from .models import AnalysisStatusInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
+from .models import AnalysisStatusInput, AnalyzeBatchInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
 from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_options
 from .scope_expansion import ScopeExpansionStore
@@ -980,7 +980,10 @@ def create_app(data_dir=None):
     @app.patch("/api/jobs")
     def batch_update_jobs(data: JobBatchUpdate):
         patch = {key: value for key, value in data.model_dump(exclude_none=True).items() if key != 'ids'}
-        return {"updated": repo.update_jobs(data.ids, patch)}
+        updated = repo.update_jobs(data.ids, patch)
+        # 标星即评估（批次 2 D2）：本次确有新标星时后台起 run；数量随响应提示。
+        auto_started = _auto_analyze_for_stars(data.ids) if patch.get('starred') is True else 0
+        return {"updated": updated, "auto_analysis_started": auto_started}
 
     @app.post("/api/jobs/batch-delete")
     def batch_delete_jobs(data: JobBatchDelete):
@@ -1505,6 +1508,52 @@ def create_app(data_dir=None):
 
     # ---- 评估适配流式运行：拆解/分组匹配/计分三阶段进度经 SSE 推送 ----
 
+    # 标星即评估的每日上限（批次 2 D2）：防刷护栏而非精确配额，按 UTC 日前缀近似。
+    AUTO_ANALYZE_DAILY_CAP = 20
+
+    def _try_start_auto_analyze(job):
+        """单岗位自动评估的闸门串：完整 JD + 已存简历才起 run。
+
+        与 analyze_preconditions 同一套前置，但不抛 HTTP——自动触发跳过而不是报错，
+        原因返回给调用方计数。返回 'started' | 'reused' | 'skipped_no_jd' | 'skipped_no_resume'。"""
+        status = job.get('description_status')
+        if status == 'listing' or (job.get('source') == 'boss' and status != 'complete'):
+            return 'skipped_no_jd'
+        pinned = repo.pinned_resume_version(job['id'])
+        if pinned and pinned['markdown'].strip():
+            resume = dict(text=pinned['markdown'], format='text', revision=pinned['id'],
+                          label=f"存档《{pinned['title']}》")
+        else:
+            resume = repo.resume()
+        if not resume['text'].strip():
+            return 'skipped_no_resume'
+        company_evidence = repo.evidence(company=job['company'], include_job_postings=False)
+        handle, reused = analyze_runs.start(job, resume, company_evidence)
+        return 'reused' if reused else 'started'
+
+    def _auto_analyze_for_stars(job_ids):
+        """标星即评估（批次 2 D2，拍板项 1 按推荐默认开）：新收藏岗位后台起评估 run。
+
+        四道闸：设置开关（auto_analyze_on_star，默认开）/ 已绑定分析模型 / 完整 JD /
+        每日上限 AUTO_ANALYZE_DAILY_CAP。已有报告的岗位跳过（不重评）；run 是后台
+        线程，这里只起跑并返回本轮启动数，前端经响应 auto_analysis_started 提示。"""
+        if not SystemSettingsStore(repo).effective().get('auto_analyze_on_star', True):
+            return 0
+        if not purpose_configured('analysis'):
+            return 0
+        from datetime import datetime, timezone
+        today_prefix = datetime.now(timezone.utc).date().isoformat()
+        started = 0
+        for job_id in list(dict.fromkeys(job_ids))[:50]:
+            if started >= AUTO_ANALYZE_DAILY_CAP - repo.count_reports_since(today_prefix):
+                break
+            job = repo.job(job_id)
+            if job is None or repo.list_reports(job['id'])[0]:
+                continue
+            if _try_start_auto_analyze(job) in ('started', 'reused'):
+                started += 1
+        return started
+
     @app.post("/api/analyze/runs")
     def start_analyze_run(data: AnalyzeInput):
         job, resume, company_evidence = analyze_preconditions(data.job_id)
@@ -1515,6 +1564,35 @@ def create_app(data_dir=None):
             return dict(run_id=None, reused=False, report=report)
         handle, reused = analyze_runs.start(job, resume, company_evidence)
         return dict(run_id=handle.id, reused=reused)
+
+    @app.post("/api/analyze/batch")
+    def analyze_batch(data: AnalyzeBatchInput):
+        """收藏页「评估全部未评」：逐岗起后台 run，注册表与幂等同单岗入口。
+
+        四道闸同标星即评估；未绑分析模型直接 409（规则版走单岗同步端点即可，
+        批量场景下逐份落词项报告只会制造噪声）。跳过原因分项计数返回。"""
+        if not purpose_configured('analysis'):
+            raise HTTPException(409, '未绑定分析模型：请先在设置中心给「分析」功能绑定渠道；未配置时可对单个岗位用规则版评估')
+        from datetime import datetime, timezone
+        counters = dict(started=0, skipped_has_report=0, skipped_no_jd=0,
+                        skipped_no_resume=0, skipped_cap=0)
+        today_prefix = datetime.now(timezone.utc).date().isoformat()
+        for job_id in list(dict.fromkeys(data.job_ids))[:50]:
+            if counters['started'] >= AUTO_ANALYZE_DAILY_CAP - repo.count_reports_since(today_prefix):
+                counters['skipped_cap'] += 1
+                continue
+            job = repo.job(job_id)
+            if job is None:
+                continue
+            if repo.list_reports(job['id'])[0]:
+                counters['skipped_has_report'] += 1
+                continue
+            outcome = _try_start_auto_analyze(job)
+            if outcome in ('started', 'reused'):
+                counters['started'] += 1
+            else:
+                counters[outcome] = counters.get(outcome, 0) + 1
+        return counters
 
     @app.get("/api/analyze/runs/{run_id}")
     def analyze_run_status(run_id: str = PathParam(max_length=100)):

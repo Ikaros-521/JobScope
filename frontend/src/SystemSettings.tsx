@@ -115,6 +115,7 @@ function BackupPanel() {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [autoDaily, setAutoDaily] = useState<boolean | null>(null);
   const [autoPrune, setAutoPrune] = useState<boolean | null>(null);
+  const [autoAnalyze, setAutoAnalyze] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
   const [pendingRestore, setPendingRestore] = useState<{ file: File } | null>(
     null,
@@ -131,6 +132,7 @@ function BackupPanel() {
       const settings = await getSystemSettings();
       setAutoDaily(settings.backup_auto_daily);
       setAutoPrune(settings.auto_prune_enabled);
+      setAutoAnalyze(settings.auto_analyze_on_star);
     } catch {
       /* 设置读取失败不阻塞备份面板 */
     }
@@ -159,6 +161,12 @@ function BackupPanel() {
     const previous = autoPrune;
     setAutoPrune(next);
     void toggleSetting({ auto_prune_enabled: next }, () => setAutoPrune(previous));
+  }
+
+  function toggleAutoAnalyze(next: boolean) {
+    const previous = autoAnalyze;
+    setAutoAnalyze(next);
+    void toggleSetting({ auto_analyze_on_star: next }, () => setAutoAnalyze(previous));
   }
 
   function backupNow() {
@@ -252,6 +260,19 @@ function BackupPanel() {
               onChange={(event) => void toggleAutoPrune(event.target.checked)}
             />
             清理 90 天前的任务记录
+          </label>
+          <label
+            className="body-small muted"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            title="新收藏的岗位自动后台发起适配评估（批次 2）：仅完整 JD 且已绑定分析模型时触发，每日上限 20 份；关闭后退回手动评估"
+          >
+            <input
+              type="checkbox"
+              checked={autoAnalyze === true}
+              disabled={autoAnalyze === null || Boolean(busy)}
+              onChange={(event) => void toggleAutoAnalyze(event.target.checked)}
+            />
+            标星即评估（收藏后自动出适配分）
           </label>
           <button
             type="button"

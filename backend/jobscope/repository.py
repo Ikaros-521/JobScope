@@ -930,6 +930,15 @@ class Repository:
             summaries.append(dict(id=row['id'], created_at=row['created_at'], method=payload.get('method'), score=payload.get('score')))
         return summaries, (json.loads(rows[0]['payload']) if rows else None)
 
+    def count_reports_since(self, day_prefix):
+        """某日前缀（UTC 日期）以来已落评估报告总数：标星即评估的每日上限护栏。
+
+        按 UTC 日前缀近似——护栏防的是误触发的调用洪水，不是精确计费配额；
+        量级评估：每份报告一行，count 走全表也可忽略。"""
+        with self.connection() as conn:
+            return conn.execute('SELECT count(*) FROM reports WHERE substr(created_at,1,10) >= ?',
+                                (day_prefix,)).fetchone()[0]
+
     def get_report(self, job_id, report_id):
         with self.connection() as conn:
             row = conn.execute('SELECT payload FROM reports WHERE job_id = ? AND id = ?', (job_id, report_id)).fetchone()

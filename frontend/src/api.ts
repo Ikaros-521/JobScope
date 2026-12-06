@@ -798,6 +798,8 @@ export type SystemSettings = {
   backup_auto_daily: boolean;
   // 数据裁剪（2026-12-05）：启动时删除超过 90 天的终态任务记录，失败与待处理全保留。
   auto_prune_enabled: boolean;
+  // 标星即评估（2026-12-06 批次 2 D2）：新收藏岗位自动后台起评估 run（默认开）。
+  auto_analyze_on_star: boolean;
   // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
   asr_model: "tiny" | "base" | "small" | "medium";
   experience_keep_media: boolean;
@@ -1153,7 +1155,8 @@ export function patchJobs(
     pipeline_track?: "main" | "shift" | "";
   },
 ) {
-  return api<{ updated: number }>("/jobs", {
+  // auto_analysis_started（批次 2 D2）：本次标星触发后台评估 run 的数量（开关关闭时恒 0）。
+  return api<{ updated: number; auto_analysis_started?: number }>("/jobs", {
     method: "PATCH",
     body: JSON.stringify({ ids, ...patch }),
   });
@@ -1965,6 +1968,16 @@ export function openAnalyzeStream(
 }
 export function startAnalyzeRun(jobId: string) {
   return post<AnalyzeRunStart>("/analyze/runs", { job_id: jobId });
+}
+// 批量评估（批次 2 D2）：逐岗后台起 run，返回启动数与分项跳过计数（后端闸门）。
+export function startAnalyzeBatch(jobIds: string[]) {
+  return post<{
+    started: number;
+    skipped_has_report: number;
+    skipped_no_jd: number;
+    skipped_no_resume: number;
+    skipped_cap: number;
+  }>("/analyze/batch", { job_ids: jobIds });
 }
 export function cancelAnalyzeRun(runId: string) {
   return post<ChatRunStatus>(
