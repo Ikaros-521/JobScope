@@ -2570,6 +2570,39 @@ b {
   cursor: pointer;
   width: fit-content;
 }
+/* 测评回流（2026-12-06 批次 2 D8）：报告结论写入求职偏好的入口与预填弹窗。 */
+.jd-report-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 0;
+}
+.jd-prefill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.jd-prefill-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.jd-prefill-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.jd-prefill-fields input,
+.jd-prefill-fields textarea {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .pipeline-chip-stat b {
   font-size: 15px;
   color: var(--green);

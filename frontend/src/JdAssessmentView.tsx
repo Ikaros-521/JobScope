@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  createProfileEntry,
   date,
   getJdAssessments,
   getJdAssessmentCross,
   getJdAssessmentTrials,
+  listProfileEntries,
   submitJdAssessment,
 } from "./api";
 import type {
@@ -208,6 +210,12 @@ function BwsPaper({
   const [answers, setAnswers] = useState<(JdAnswer | null)[]>([]);
   const [confirmRetake, setConfirmRetake] = useState(false); // 当前题已点出的「最想投」（还没点「最不想投」，所以尚未写入 answers）。
   const [pending, setPending] = useState<number | null>(null);
+  // 写入求职偏好（2026-12-06 批次 2 D8）：报告结论预填行，确认后才逐条入库。
+  const [prefillOpen, setPrefillOpen] = useState(false);
+  const [prefillBusy, setPrefillBusy] = useState(false);
+  const [prefillRows, setPrefillRows] = useState<
+    { key: string; title: string; content: string; include: boolean }[]
+  >([]);
   const trialShownAt = useRef(0);
   // 会话种子：开卷时随机生成，交卷回传同值（服务端靠它复现题序与锚点配对）；重测换种子 = 换一张卷。
   const seedRef = useRef(-1);
@@ -335,6 +343,71 @@ function BwsPaper({
     trialShownAt.current = performance.now();
     setPhase("test");
   }
+  // 测评回流（批次 2 D8）：报告的「下一轮优先看/先降级或跳过」预填成 preference 条目；
+  // 同名条目跳过让重复写入幂等，用户逐条勾选可编辑——人确认才算数。
+  function openPrefill() {
+    if (!report) return;
+    const today = date(new Date().toISOString());
+    const featureOf = (key: string) =>
+      report.features.find((item) => item.key === key)!;
+    setPrefillRows([
+      ...report.actions.prefer.map((key) => {
+        const f = featureOf(key);
+        return {
+          key: `prefer-${key}`,
+          title: `偏好：优先「${f.screen}」`,
+          content: `反向JD测评（${today}）：${f.screen}——「${f.phrase}」出现 ${f.n_present} 次，${f.best} 次选为最想投、${f.worst} 次选为最不想投。评估适配时优先关注。`,
+          include: true,
+        };
+      }),
+      ...report.actions.avoid.map((key) => {
+        const f = featureOf(key);
+        return {
+          key: `avoid-${key}`,
+          title: `偏好：避开「${f.screen}」`,
+          content: `反向JD测评（${today}）：${f.screen}——「${f.phrase}」出现 ${f.n_present} 次，${f.worst} 次选为最不想投。命中时先核实，能接受再投。`,
+          include: true,
+        };
+      }),
+    ]);
+    setPrefillOpen(true);
+  }
+
+  async function confirmPrefill() {
+    setPrefillBusy(true);
+    try {
+      const rows = prefillRows.filter((row) => row.include);
+      const existing = new Set(
+        (await listProfileEntries())
+          .entries.filter((entry) => entry.category === "preference")
+          .map((entry) => entry.title),
+      );
+      let skipped = 0;
+      for (const row of rows) {
+        if (existing.has(row.title.trim())) {
+          skipped += 1;
+          continue;
+        }
+        await createProfileEntry({
+          category: "preference",
+          title: row.title.trim(),
+          content: row.content,
+          enabled: true,
+        });
+      }
+      toast(
+        skipped
+          ? `已写入 ${rows.length - skipped} 条，${skipped} 条同名跳过`
+          : `已写入 ${rows.length} 条求职偏好（评估适配将自动判上）`,
+      );
+      setPrefillOpen(false);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setPrefillBusy(false);
+    }
+  }
+
   function retake() {
     setConfirmRetake(false);
     // 换种子换卷：新题序 + 新变体 + 新块内顺序，重测不是重做同一张卷。
@@ -692,6 +765,22 @@ function BwsPaper({
               onGo={onSwitchPaper}
             />
 
+            {/* 测评回流（2026-12-06 批次 2 D8）：报告结论预填成求职偏好条目，
+                用户确认后才写入个人资料库（preference 类启用即进评估事实池）——
+                人确认才算数，与主体确认闸门同一立场。 */}
+            <div className="jd-report-actions">
+              <Button
+                className="button secondary small"
+                onClick={openPrefill}
+                title="把「优先看/避开」结论预填成求职偏好条目，确认后写入个人资料库"
+              >
+                写入求职偏好
+              </Button>
+              <span className="tiny-label">
+                预填可编辑，确认后才写入；同名条目自动跳过。
+              </span>
+            </div>
+
             <h3 className="jd-block-title jd-detail-title">全部片段一览</h3>
             <div className="jd-detail-grid">
               {report.features.map((f) => {
@@ -742,6 +831,97 @@ function BwsPaper({
           onConfirm={retake}
           onCancel={() => setConfirmRetake(false)}
         />
+      )}
+      {prefillOpen && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !prefillBusy)
+              setPrefillOpen(false);
+          }}
+        >
+          <section
+            className="modal paper-panel confirm-modal jd-prefill-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="jd-prefill-title"
+          >
+            <h2 id="jd-prefill-title">写入求职偏好</h2>
+            <p className="muted body-small">
+              以下条目将写入个人资料库（preference 类，启用即进评估事实池，
+              评估适配时自动判上）。逐条勾选并可编辑。
+            </p>
+            <div className="jd-prefill-list">
+              {prefillRows.map((row, index) => (
+                <label key={row.key} className="jd-prefill-row">
+                  <input
+                    type="checkbox"
+                    checked={row.include}
+                    onChange={(event) =>
+                      setPrefillRows((current) =>
+                        current.map((entry, i) =>
+                          i === index
+                            ? { ...entry, include: event.target.checked }
+                            : entry,
+                        ),
+                      )
+                    }
+                  />
+                  <span className="jd-prefill-fields">
+                    <input
+                      value={row.title}
+                      maxLength={80}
+                      aria-label="条目标题"
+                      onChange={(event) =>
+                        setPrefillRows((current) =>
+                          current.map((entry, i) =>
+                            i === index
+                              ? { ...entry, title: event.target.value }
+                              : entry,
+                          ),
+                        )
+                      }
+                    />
+                    <textarea
+                      value={row.content}
+                      rows={2}
+                      maxLength={500}
+                      aria-label="条目内容"
+                      onChange={(event) =>
+                        setPrefillRows((current) =>
+                          current.map((entry, i) =>
+                            i === index
+                              ? { ...entry, content: event.target.value }
+                              : entry,
+                          ),
+                        )
+                      }
+                    />
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="button secondary"
+                disabled={prefillBusy}
+                onClick={() => setPrefillOpen(false)}
+              >
+                取消
+              </button>
+              <Button
+                type="button"
+                className="button primary"
+                busy={prefillBusy}
+                disabled={prefillRows.every((row) => !row.include)}
+                onClick={() => void confirmPrefill()}
+              >
+                写入所选
+              </Button>
+            </div>
+          </section>
+        </div>
       )}
     </>
   );
