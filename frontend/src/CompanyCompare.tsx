@@ -764,6 +764,7 @@ export function CompanyCompare() {
               className="button secondary"
               disabled={
                 !needsCollect.length ||
+                !selected.length ||
                 computing ||
                 Boolean(collecting) ||
                 Boolean(batchProgress) ||
@@ -989,19 +990,15 @@ export function CompanyCompare() {
               </span>
             ))}
           </div>
-        ) : (
-          <p className="tiny-label">
-            还没有选择公司。加入后点「重新计算所选」会先自动刷新各家的本地统计——存过岗位就能出分；未出分的公司用「一键补数据」批量补采，或点胶囊上的
-            ↻ 单独补一家。
-          </p>
-        )}
+        ) : null}
       </section>
 
       {selected.length === 0 ? (
+        // 空态一份说明（批次 3 D11 E2）：加入方式讲一遍；此前面板内与面板下各说一遍。
         <section className="paper-panel compare-empty">
           <p className="body-small muted">
             在上方输入公司名加入对比（最多 {MAX_COMPANIES}{" "}
-            家），或在公司资料库、岗位详情里点「加入横评」；加入后点「重新计算所选」出分。
+            家），或在公司资料库、岗位详情里点「加入对比」；加入后点「重新计算所选」会先自动刷新各家的本地统计——存过岗位就能出分，未出分的用「一键补数据」批量补采。
           </p>
         </section>
       ) : (

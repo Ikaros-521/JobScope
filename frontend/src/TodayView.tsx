@@ -880,6 +880,44 @@ function RecordBoard({ funnel }: { funnel: PipelineFunnel }) {
   const cohorts = funnel.cohorts || [];
   const firstBatch = cohorts[cohorts.length - 1];
   const latestHitBatch = cohorts.find((cohort) => cohort.interviewing > 0);
+  // 样本 <10 时只保留四个主数与一行样本提示（批次 3 D11 E3）：
+  // 归因切片在 n=9 时每组只有两三行，展开只会稀释「数字参考有限」这句话。
+  if (applied < 10)
+    return (
+      <details className="today-record-compact">
+        <summary className="tiny-label">
+          投递 {applied} · 约面 {interviewed} · Offer {stages.offer || 0} ·
+          样本不足 10，数字仅供参考；展开看切片
+        </summary>
+        <div className="today-record-notes">
+          {resumeBuckets.length > 0 && (
+            <span
+              className="tiny-label"
+              title="同一批岗位里，定制简历与通用简历的约面对比——自己跟自己比"
+            >
+              简历自对照：{resumeBuckets.map(share).join(" · ")}
+              {resumeBuckets.length < 2 ? "（另一组还没有样本）" : ""}
+            </span>
+          )}
+          {bandBuckets.length > 1 && (
+            <span
+              className="tiny-label"
+              title="高分公司的约面率长期不高于低分时，评分规则该校准了"
+            >
+              评分校准：{bandBuckets.map(share).join(" · ")}
+            </span>
+          )}
+          {firstBatch && (
+            <span className="tiny-label" title="批次窗口只统计最近 6 批">
+              首批投递 {firstBatch.week_start} 那周起步
+              {latestHitBatch
+                ? ` · 最近约面批 ${latestHitBatch.week_start}`
+                : ""}
+            </span>
+          )}
+        </div>
+      </details>
+    );
   return (
     <div>
       <div className="today-weekly">

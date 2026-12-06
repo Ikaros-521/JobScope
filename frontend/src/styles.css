@@ -2889,6 +2889,12 @@ b {
   margin-bottom: 10px;
   font-size: 12px;
 }
+/* 开战战绩紧凑态（2026-12-06 批次 3 D11）：n<10 只留主数一行，切片收进展开区。 */
+.today-record-compact summary {
+  cursor: pointer;
+  width: fit-content;
+  padding: 4px 0;
+}
 .today-due-item.stale {
   border-style: dashed;
 }
