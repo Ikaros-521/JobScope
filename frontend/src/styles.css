@@ -2546,6 +2546,18 @@ b {
 .pipeline-chip-stat:hover {
   text-decoration: underline;
 }
+/* 收藏页复盘折叠区（2026-12-06 批次 2 D7）：行动在前、列表居中、复盘垫后。 */
+.pipeline-analysis {
+  margin-top: 10px;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+.pipeline-analysis summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: 12px;
+  color: var(--muted);
+}
 /* 周几投递表的可见图例（2026-12-06）：星标口径不再只靠 hover。 */
 .weekday-legend {
   margin: 6px 0 0;

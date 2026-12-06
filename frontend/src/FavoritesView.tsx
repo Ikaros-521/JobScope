@@ -752,14 +752,6 @@ export function FavoritesView({
                 onNavigate={onPrescriptionNavigate}
               />
             )}
-            {review.funnel && <FunnelPanel funnel={review.funnel} />}
-            {review.offers && review.offers.length > 0 && (
-              <OffersPanel
-                offers={review.offers}
-                onOpenJob={onOpenJob}
-                onOpenRunway={onOpenRunway}
-              />
-            )}
             {review.follow_ups.length > 0 ? (
               <div className="pipeline-followups">
                 <strong>超 {review.stale_days} 天未跟进</strong>
@@ -1055,6 +1047,37 @@ export function FavoritesView({
             })
           }
         />
+        {/* 复盘数据折叠区（2026-12-06 批次 2 D7）：行动在前、列表居中、复盘垫后——
+            已投递 <10 时默认收起（样本不足以支撑读表），展开仍可看归因/批次/周几与 Offer 对比。 */}
+        {(() => {
+          const applied = review?.totals?.applied || 0;
+          const hasFunnel = Boolean(
+            review?.funnel?.steps.some((step) => step.rate !== null),
+          );
+          const hasOffers = (review?.offers?.length || 0) > 0;
+          if (!review || (!hasFunnel && !hasOffers)) return null;
+          return (
+            <details
+              className="pipeline-analysis"
+              open={applied >= 10}
+            >
+              <summary>
+                复盘数据 · 已投递 {applied}
+                {applied < 10 ? "（样本不足 10，仅供参考）" : ""} · 展开
+              </summary>
+              {review.funnel && hasFunnel && (
+                <FunnelPanel funnel={review.funnel} />
+              )}
+              {hasOffers && (
+                <OffersPanel
+                  offers={review.offers || []}
+                  onOpenJob={onOpenJob}
+                  onOpenRunway={onOpenRunway}
+                />
+              )}
+            </details>
+          );
+        })()}
         {followJob && (
           <PipelineFollowEditor
             job={followJob}
