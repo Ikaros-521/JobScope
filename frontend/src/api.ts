@@ -839,6 +839,8 @@ export type ConversationSummary = {
   permission_mode: PermissionMode;
   // ''=跟随渠道默认档；非空=本会话显式选定的推理档位键。
   reasoning_level: string;
+  // 会话来源（批次 3 会话任务归组）：'task'=「让 Agent 协同补齐」等任务入口创建；''=普通对话。
+  origin: string;
   updated_at: string;
   message_count: number;
   preview: string;
@@ -861,6 +863,8 @@ export type ConversationDetail = {
   llm_channel: string;
   permission_mode: PermissionMode;
   reasoning_level: string;
+  // 会话来源（批次 3 会话任务归组）：'task'=任务入口创建；''=普通对话。
+  origin?: string;
   created_at: string;
   updated_at: string;
   messages: StoredMessage[];
@@ -1814,6 +1818,8 @@ export function startChatRun(body: {
   permission_mode?: PermissionMode;
   reasoning_level?: string;
   edit_message_id?: string;
+  // 会话来源（批次 3 会话任务归组）：'task'=任务入口创建；仅首轮创建会话时后端落库。
+  origin?: string;
   company?: string;
   job_id?: string;
 }) {

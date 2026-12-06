@@ -25,14 +25,19 @@ export function SessionList({
   // 会话过滤（批次 3 D11）：任务入口（协同补齐等）自动落会话后列表易被淹没，
   // 标题/预览子串即时过滤，无高亮无排序——找会话比管理会话高频。
   const [filter, setFilter] = useState("");
+  // 任务会话归组（批次 3）：origin='task' 的会话（协同补齐等任务入口创建）折叠到底部
+  // 「任务会话」组，默认收起；搜索时两组合并平铺——找会话时分组反而碍事。
+  const [taskOpen, setTaskOpen] = useState(false);
   const needle = filter.trim().toLowerCase();
+  const matches = (item: ConversationSummary) =>
+    item.title.toLowerCase().includes(needle) ||
+    (item.preview || "").toLowerCase().includes(needle);
   const visible = needle
-    ? sessions.filter(
-        (item) =>
-          item.title.toLowerCase().includes(needle) ||
-          (item.preview || "").toLowerCase().includes(needle),
-      )
-    : sessions;
+    ? sessions.filter(matches)
+    : sessions.filter((item) => item.origin !== "task");
+  const visibleTask = needle
+    ? []
+    : sessions.filter((item) => item.origin === "task");
 
   function submitRename(id: string) {
     const title = draftTitle.trim();
@@ -143,6 +148,103 @@ export function SessionList({
           </li>
         ))}
       </ul>
+      {visibleTask.length > 0 && (
+        <div className="session-task-group">
+          <button
+            type="button"
+            className="session-task-toggle"
+            aria-expanded={taskOpen}
+            onClick={() => setTaskOpen((value) => !value)}
+          >
+            任务会话（{visibleTask.length}）
+            <span aria-hidden="true">{taskOpen ? "▾" : "▸"}</span>
+          </button>
+          {taskOpen && (
+            <ul>
+              {visibleTask.map((item) => (
+                <li key={item.id} className={item.id === activeId ? "active" : ""}>
+                  {editingId === item.id ? (
+                    <div className="session-rename">
+                      <input
+                        value={draftTitle}
+                        autoFocus
+                        onChange={(event) => setDraftTitle(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                            submitRename(item.id);
+                          if (event.key === "Escape") setEditingId(null);
+                        }}
+                        maxLength={100}
+                      />
+                      <button type="button" onClick={() => submitRename(item.id)}>
+                        保存
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="session-item"
+                        onClick={() => onOpen(item.id)}
+                        title={item.preview || item.title}
+                      >
+                        <span className="session-title">{item.title}</span>
+                        <span className="session-meta">
+                          {item.message_count} 条 · {date(item.updated_at)}
+                        </span>
+                      </button>
+                      <div className="session-actions">
+                        <button
+                          type="button"
+                          aria-label="重命名会话"
+                          onClick={() => {
+                            setEditingId(item.id);
+                            setDraftTitle(item.title);
+                          }}
+                        >
+                          改名
+                        </button>
+                        {confirmId === item.id ? (
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() => {
+                              onDelete(item.id);
+                              setConfirmId(null);
+                            }}
+                          >
+                            确认删除
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="删除会话"
+                            onClick={() => {
+                              setConfirmId(item.id);
+                              window.setTimeout(
+                                () =>
+                                  setConfirmId((current) =>
+                                    current === item.id ? null : current,
+                                  ),
+                                3000,
+                              );
+                            }}
+                          >
+                            删除
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {needle && visible.length === 0 && visibleTask.length === 0 && (
+        <p className="chat-sessions-empty">没有匹配「{filter.trim()}」的会话。</p>
+      )}
     </aside>
   );
 }

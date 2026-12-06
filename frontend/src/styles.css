@@ -15086,3 +15086,25 @@ mark.search-hit {
   gap: 10px;
 }
 
+
+/* 任务会话归组（2026-12-06 批次 3）：任务入口创建的会话折叠到底部，默认收起。 */
+.session-task-group {
+  margin-top: 8px;
+  border-top: 1px dashed var(--line);
+  padding-top: 4px;
+}
+.session-task-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.session-task-toggle:hover {
+  color: var(--ink);
+}

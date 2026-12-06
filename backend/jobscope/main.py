@@ -2654,7 +2654,8 @@ def create_app(data_dir=None):
             return runs.start(message=data.message, conversation_id=data.conversation_id or None,
                               mode=data.agent_mode, model=data.model, llm_channel=data.llm_channel,
                               permission_mode=data.permission_mode, reasoning_level=data.reasoning_level,
-                              edit_message_id=data.edit_message_id, scope=scope)
+                              edit_message_id=data.edit_message_id, scope=scope,
+                              origin=data.origin)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 

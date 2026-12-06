@@ -166,11 +166,16 @@ export function ChatWorkspace({
   // newSession 入口的指令先挂起，等 openConversation(null) 的会话重置与草稿恢复落定后再写入，
   // 否则预填会被空草稿的恢复清掉；应用后即清空（幂等）。
   const [pendingPrompt, setPendingPrompt] = useState("");
+  // 会话任务归组（批次 3）：任务入口（协同补齐/资料库导入等）落新会话时，其首轮发送带
+  // origin='task'，会话列表据此归组。置位只发生在预填 newSession；三个「非任务」入口
+  // （手动＋新对话 / 打开已有会话 / 首轮发送完成）都会清位，防标记串到无关会话。
+  const taskOriginRef = useRef(false);
   useEffect(() => {
     if (!prefill || prefill.token === prefillSeen.current) return;
     prefillSeen.current = prefill.token;
     if (prefill.newSession) {
       // 协同补齐等任务入口要落在全新会话：与「＋ 新对话」同一动作，旧会话照常留在会话列表里。
+      taskOriginRef.current = true;
       setPendingPrompt(prefill.text);
       void openConversation(null);
     } else {
@@ -569,7 +574,9 @@ export function ChatWorkspace({
     stickRef.current = true;
     setShowJump(false);
     const sendingDraftKey = draftKeyRef.current;
-    const ok = await send(text);
+    const origin = taskOriginRef.current ? "task" : undefined;
+    taskOriginRef.current = false;
+    const ok = await send(text, { origin });
     if (ok) {
       sessionStorage.removeItem(sendingDraftKey);
       setInput("");
@@ -640,6 +647,7 @@ export function ChatWorkspace({
             type="button"
             className="button primary small chat-new-button"
             onClick={() => {
+              taskOriginRef.current = false; // 手动新对话不是任务会话
               void openConversation(null);
               cancelEdit();
             }}
@@ -663,6 +671,7 @@ export function ChatWorkspace({
           collapsed={sessionsCollapsed}
           onOpen={(id) => {
             if (!switching) {
+              taskOriginRef.current = false; // 打开已有会话不是任务会话
               cancelEdit();
               void openConversation(id);
             }

@@ -184,7 +184,7 @@ class RunManager:
         with self._lock:
             return conversation_id in self._compressing
 
-    def start(self, *, message, conversation_id=None, mode='general', model=None, edit_message_id=None, scope=None, llm_channel=None, permission_mode=None, reasoning_level=None, background=True):
+    def start(self, *, message, conversation_id=None, mode='general', model=None, edit_message_id=None, scope=None, llm_channel=None, permission_mode=None, reasoning_level=None, origin=None, background=True):
         scope = scope or GLOBAL_SCOPE
         title = None
         # Reserve history edits, appends and registration against compression and cloning.
@@ -225,7 +225,9 @@ class RunManager:
             # 推理档位同权限档语义：None=沿用会话已存值；显式值随本轮写回会话。
             effective_reasoning = reasoning_level if reasoning_level is not None else (conversation or {}).get('reasoning_level', '')
             if conversation is None:
-                conversation_id = self.repo.create_conversation(scope, mode=mode, model=effective_model, llm_channel=effective_channel, permission_mode=effective_permission, reasoning_level=effective_reasoning)
+                # origin（会话任务归组 2026-12-06）：仅在创建时落库；已有会话不覆盖——
+                # 任务会话里继续聊仍是任务，普通会话也不会被误标。
+                conversation_id = self.repo.create_conversation(scope, mode=mode, model=effective_model, llm_channel=effective_channel, permission_mode=effective_permission, reasoning_level=effective_reasoning, origin=origin or '')
                 history = []
                 title = message[:30]
             else:

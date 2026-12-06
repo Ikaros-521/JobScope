@@ -515,7 +515,7 @@ export function useChatRun(
   );
 
   const send = useCallback(
-    async (text: string, options?: { editMessageId?: string }) => {
+    async (text: string, options?: { editMessageId?: string; origin?: string }) => {
       const content = text.trim();
       if (
         !content ||
@@ -549,6 +549,8 @@ export function useChatRun(
           permission_mode: conversation.permission_mode,
           reasoning_level: conversation.reasoning_level,
           edit_message_id: options?.editMessageId,
+          // 会话任务归组（批次 3）：任务入口的首轮发送带 origin，仅在创建会话时落库。
+          ...(options?.origin ? { origin: options.origin } : {}),
           ...(company ? { company } : {}),
           ...(jobId ? { job_id: jobId } : {}),
         });

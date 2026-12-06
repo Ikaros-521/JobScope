@@ -59,6 +59,10 @@ MIGRATIONS: list[tuple[int, str]] = [
     # （interview_sessions/transcripts/experiences）是 payload JSON 快照表，
     # deleted_at 直接写进 payload，不需要加列。
     (3, "ALTER TABLE profile_entries ADD COLUMN deleted_at TEXT"),
+    # v4（2026-12-06 会话任务归组）：会话来源标记。'task'=由「让 Agent 协同补齐」
+    # 等任务入口创建（预填指令落全新会话时随首轮 run 传入）；''=普通对话。
+    # 只做展示分组，不影响任何 mode/权限/模型语义。
+    (4, "ALTER TABLE conversations ADD COLUMN origin TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -2193,13 +2197,14 @@ class Repository:
                          (conversation_id, encoded, '[]', '', now(), now(), 'research', '', '', 'autonomous'))
         return conversation_id, []
 
-    def create_conversation(self, scope, mode='research', model='', llm_channel='', permission_mode='autonomous', reasoning_level=''):
+    def create_conversation(self, scope, mode='research', model='', llm_channel='', permission_mode='autonomous', reasoning_level='', origin=''):
         conversation_id = 'C-' + uuid.uuid4().hex
         encoded = json.dumps(scope, sort_keys=True, ensure_ascii=False)
         with self.connection() as conn:
-            # 显式列名（INSERT 一律不依赖物理列序）；reasoning_level 由推理档位功能追加（2026-12-05）。
-            conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode,reasoning_level) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                         (conversation_id, encoded, '[]', '', now(), now(), mode, model, llm_channel, permission_mode, reasoning_level))
+            # 显式列名（INSERT 一律不依赖物理列序）；reasoning_level 由推理档位功能追加（2026-12-05），
+            # origin 由会话任务归组追加（2026-12-06）。
+            conn.execute('INSERT INTO conversations (id,scope,messages,title,created_at,updated_at,mode,model,llm_channel,permission_mode,reasoning_level,origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (conversation_id, encoded, '[]', '', now(), now(), mode, model, llm_channel, permission_mode, reasoning_level, origin))
         return conversation_id
 
     @staticmethod
@@ -2239,7 +2244,7 @@ class Repository:
         # 会话 messages 含完整 trace，逐会话 json.loads 只为了数个数在这里是纯开销。
         with self.connection() as conn:
             rows = conn.execute('''
-                SELECT id,title,mode,model,llm_channel,permission_mode,reasoning_level,updated_at,
+                SELECT id,title,mode,model,llm_channel,permission_mode,reasoning_level,origin,updated_at,
                        json_array_length(messages) AS message_count,
                        (SELECT substr(CAST(json_extract(value,'$.content') AS TEXT),1,80)
                         FROM json_each(conversations.messages)
@@ -2248,6 +2253,7 @@ class Repository:
         return [dict(id=row['id'], title=row['title'] or row['preview'] or '新对话', mode=row['mode'] or 'research',
                      model=row['model'], llm_channel=row['llm_channel'] or '',
                      permission_mode=row['permission_mode'] or 'autonomous', reasoning_level=row['reasoning_level'] or '',
+                     origin=row['origin'] or '',
                      updated_at=row['updated_at'], message_count=row['message_count'] or 0, preview=row['preview'] or '') for row in rows]
 
     def get_conversation(self, conversation_id, scope=None):
@@ -2259,7 +2265,7 @@ class Repository:
         if self._fill_message_ids(messages):
             with self.connection() as conn:
                 conn.execute('UPDATE conversations SET messages=? WHERE id=?', (json.dumps(messages, ensure_ascii=False), conversation_id))
-        return dict(id=row['id'], scope=json.loads(row['scope']), title=row['title'] or '新对话', mode=row['mode'] or 'research', model=row['model'], llm_channel=row['llm_channel'] or '', permission_mode=row['permission_mode'] or 'autonomous', reasoning_level=row['reasoning_level'] or '', created_at=row['created_at'], updated_at=row['updated_at'], messages=messages)
+        return dict(id=row['id'], scope=json.loads(row['scope']), title=row['title'] or '新对话', mode=row['mode'] or 'research', model=row['model'], llm_channel=row['llm_channel'] or '', permission_mode=row['permission_mode'] or 'autonomous', reasoning_level=row['reasoning_level'] or '', origin=row['origin'] or '', created_at=row['created_at'], updated_at=row['updated_at'], messages=messages)
 
     def _conversation_row(self, conn, conversation_id, scope=None):
         row = conn.execute('SELECT scope,title,messages FROM conversations WHERE id=?', (conversation_id,)).fetchone()

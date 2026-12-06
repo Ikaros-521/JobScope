@@ -341,6 +341,8 @@ class ChatRunInput(RequestModel):
     # 推理档位：省略=沿用会话已保存值；空串=跟随渠道默认；非空须是渠道推理映射里的档位键。
     reasoning_level: str | None = Field(default=None, max_length=32)
     edit_message_id: str | None = Field(default=None, max_length=50)
+    # 会话来源标记（会话任务归组 2026-12-06）：'task'=任务入口创建；仅首轮创建会话时生效。
+    origin: str | None = Field(default=None, max_length=40)
     company: str = Field(default='', max_length=300)
     job_id: str | None = Field(default=None, max_length=100)
 
