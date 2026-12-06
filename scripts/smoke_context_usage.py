@@ -158,10 +158,10 @@ def main():
                 page.keyboard.press('Escape')
             except Exception:
                 pass
-            nav_item = page.locator('#nav-group-research > button').first
+            nav_item = page.locator('#nav-group-today > button').first
             expect(nav_item).to_contain_text('全局对话')
             if not nav_item.is_visible():
-                page.locator('button[aria-controls="nav-group-research"]').first.click()
+                page.locator('button[aria-controls="nav-group-today"]').first.click()
             nav_item.click()
             expect(page.locator('.chat-global')).to_be_visible()
             meter = page.locator('.chat-global .context-vial')

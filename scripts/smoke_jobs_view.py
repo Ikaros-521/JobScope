@@ -202,7 +202,7 @@ def main():
             expect(page.get_by_role("dialog", name="使用教程")).to_have_count(0)
         except Exception:
             pass
-        toggle = page.get_by_role("button", name="求职工作台", exact=True).first
+        toggle = page.get_by_role("button", name="找机会", exact=True).first
         toggle.wait_for(state="attached", timeout=10000)
         if toggle.get_attribute("aria-expanded") == "false":
             toggle.click()

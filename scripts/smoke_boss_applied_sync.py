@@ -92,7 +92,7 @@ def main():
             page.keyboard.press('Escape')
         except Exception:
             pass
-        nav_toggle = page.locator('.nav-group-toggle', has_text='岗位研究')
+        nav_toggle = page.locator('.nav-group-toggle', has_text='找机会')
         if nav_toggle.first.get_attribute('aria-expanded') == 'false':
             nav_toggle.first.click()
         page.locator('.sidebar').get_by_role('button', name=re.compile(r'^收藏')).click()

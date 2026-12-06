@@ -27,11 +27,11 @@ def main():
             expect(page.get_by_role('dialog', name='使用教程')).to_have_count(0, timeout=5000)
         except Exception:
             pass
-        # 教程关闭后导航组恢复折叠：先展开「岗位研究」组再点条目（条目带角标时名字含数字，不能用 exact）。
-        toggle = page.get_by_role('button', name='求职工作台', exact=True).first
+        # 教程关闭后导航组恢复折叠：先展开「找机会」组再点条目（条目带角标时名字含数字，不能用 exact）。
+        toggle = page.get_by_role('button', name='找机会', exact=True).first
         if toggle.get_attribute('aria-expanded') == 'false':
             toggle.click()
-        page.locator('#nav-group-research').get_by_role('button', name='岗位研究').first.click()
+        page.locator('#nav-group-pipeline').get_by_role('button', name='岗位研究').first.click()
         expect(page.get_by_role('heading', name='岗位研究', exact=True)).to_be_visible()
 
         def mobile_nav(view: str) -> None:
@@ -65,7 +65,7 @@ def main():
         page.get_by_label('简历正文', exact=True).fill('【虚构验收材料】使用 Python 和 SQL 开发数据服务。')
         page.get_by_role('button', name='保存到本地', exact=True).click()
         expect(page.get_by_text('简历已保存在本地。岗位适配分析将使用这个版本。')).to_be_visible()
-        page.locator('#nav-group-research').get_by_role('button', name='岗位研究').first.click()
+        page.locator('#nav-group-pipeline').get_by_role('button', name='岗位研究').first.click()
         page.get_by_role('button', name='评估适配', exact=True).click()
         expect(page.get_by_text('词项核实覆盖', exact=False)).to_be_visible()
         # 薪酬口径在「薪酬与公司」子页签（2026-11 子页签改版后不再与映射表同屏）。

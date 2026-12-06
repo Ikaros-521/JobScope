@@ -108,15 +108,22 @@ export default function App() {
   // 今日概览（2026-11-18）是每天的第一屏：待办、新增与备份提醒都在这里。
   // 带 #/<view> 深链打开时落深链视图（刷新/书签保位）。
   const [view, setView] = useState<ViewId>(() => viewFromHash() ?? "today");
-  // 导航组展开状态：默认全展开（首次访问能看到全部功能）；切换视图自动展开所在组，从不自动收起。
+  // 导航组展开状态：默认仅「系统」组折叠（批次 3 侧栏重排），其余全展开——首次访问
+  // 能看到全部功能，低频系统区不占首屏；切换视图自动展开所在组，从不自动收起。
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
     try {
       const stored = localStorage.getItem(NAV_STORAGE_KEY);
       return stored
         ? new Set(JSON.parse(stored) as string[])
-        : new Set(NAV_GROUPS.map((group) => group.id));
+        : new Set(
+            NAV_GROUPS.map((group) => group.id).filter(
+              (id) => id !== "system",
+            ),
+          );
     } catch {
-      return new Set(NAV_GROUPS.map((group) => group.id));
+      return new Set(
+        NAV_GROUPS.map((group) => group.id).filter((id) => id !== "system"),
+      );
     }
   });
   // 知识库侧栏角标：轻请求取 total，增删改经 KnowledgeView 回写。

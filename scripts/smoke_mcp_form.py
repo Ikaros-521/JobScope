@@ -23,7 +23,7 @@ with sync_playwright() as p:
         page.keyboard.press('Escape')
     except Exception:
         pass
-    manage_toggle = page.get_by_role('navigation', name='主导航').get_by_role('button', name='系统管理', exact=True)
+    manage_toggle = page.get_by_role('navigation', name='主导航').get_by_role('button', name='系统', exact=True)
     if manage_toggle.get_attribute('aria-expanded') == 'false':
         manage_toggle.click()
     # Agent 扩展不再有独立导航项：从「设置中心」进入后切「Agent 扩展」页签。

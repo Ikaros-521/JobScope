@@ -27,41 +27,50 @@ export const NAV_GROUPS: {
   label: string;
   items: { id: ViewId; icon: string; label: string }[];
 }[] = [
+  // 五组重排（2026-12-06 批次 3，拍板项 5 按推荐落地）：按「此刻要做什么」分组，
+  // 视图成员与各视图内部不变；「系统」默认折叠（App 的默认展开集排除它）。
   {
-    id: "research",
-    label: "求职工作台",
+    id: "today",
+    label: "今日",
     items: [
-      // 全局对话置顶（2026-12-04）：AI 模式下 Agent 是第一入口，今日概览退居第二（仍是默认首屏）。
       { id: "global", icon: "chat", label: "全局对话" },
       { id: "today", icon: "sun", label: "今日概览" },
+    ],
+  },
+  {
+    id: "pipeline",
+    label: "找机会",
+    items: [
       { id: "jobs", icon: "jobs", label: "岗位研究" },
       { id: "favorites", icon: "star", label: "收藏" },
-      { id: "interview", icon: "mic", label: "模拟面试" },
-      { id: "prep-plan", icon: "target", label: "备战计划" },
-      { id: "jd-assessment", icon: "filter", label: "反向JD测评" },
-      { id: "failure-museum", icon: "museum", label: "失败博物馆" },
       { id: "evidence", icon: "book", label: "公司资料库" },
       { id: "compare", icon: "chart", label: "公司对比" },
     ],
   },
   {
-    id: "dialogue",
-    label: "知识",
-    items: [{ id: "knowledge", icon: "knowledge", label: "知识库" }],
-  },
-  {
-    id: "profile",
-    label: "个人材料",
+    id: "prep",
+    label: "备战面试",
     items: [
-      { id: "resume", icon: "resume", label: "我的简历" },
-      { id: "profile", icon: "book", label: "个人资料库" },
-      { id: "workshop", icon: "wand", label: "简历工坊" },
-      { id: "runway", icon: "wallet", label: "生存跑道" },
+      { id: "interview", icon: "mic", label: "模拟面试" },
+      { id: "prep-plan", icon: "target", label: "备战计划" },
+      { id: "jd-assessment", icon: "filter", label: "反向JD测评" },
+      { id: "failure-museum", icon: "museum", label: "失败博物馆" },
     ],
   },
   {
-    id: "manage",
-    label: "系统管理",
+    id: "materials",
+    label: "我的材料",
+    items: [
+      { id: "resume", icon: "resume", label: "我的简历" },
+      { id: "workshop", icon: "wand", label: "简历工坊" },
+      { id: "profile", icon: "book", label: "个人资料库" },
+      { id: "runway", icon: "wallet", label: "生存跑道" },
+      { id: "knowledge", icon: "knowledge", label: "知识库" },
+    ],
+  },
+  {
+    id: "system",
+    label: "系统",
     items: [
       { id: "sources", icon: "source", label: "数据与采集" },
       { id: "logs", icon: "menu", label: "运行日志" },
@@ -70,7 +79,9 @@ export const NAV_GROUPS: {
   },
 ];
 
-export const NAV_STORAGE_KEY = "jobscope-nav-expanded";
+// 分组折叠状态的存储键带 v2：五组重排后旧键里的组 id（research/manage…）全部失效，
+// 沿用旧键会让所有新组默认全折叠——换键让存量用户落到新默认（仅系统组折叠）。
+export const NAV_STORAGE_KEY = "jobscope-nav-expanded-v2";
 
 // 视图级深链（P1，2026-11-19）：#/<view> 双向同步——刷新/书签保位，浏览器回退走回上个视图。
 // 用 #/ 前缀避开与页面内元素 id 的锚点冲突；不认识的 hash 落回今日概览。
