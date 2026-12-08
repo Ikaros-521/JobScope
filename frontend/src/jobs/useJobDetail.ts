@@ -91,6 +91,8 @@ export function useJobDetail(deps: {
             // 打开详情即自动重算：打分全程是本地代码（本地统计 → 规则打分 → 措辞模板），不联网、
             // 不用模型；输入没变时信号与报告落库都是幂等写入，不产生重复历史快照。采集完「还得
             // 手动点一下生成」的点击就省在这里；「生成参考」按钮保留给手动刷新与失败重试。
+            // （2026-12-08：重算保持严格在读之后——它要先拿 stored 对照决定是否落了新快照；
+            // 但历史只在真的落了新快照时才二次读取，浏览同公司多岗不再白跑一趟。）
             if (
               token !== deps.detailRequest.current ||
               data.job.id !== deps.activeJobId.current
@@ -121,12 +123,15 @@ export function useJobDetail(deps: {
                     }
                   : null,
               );
-              const history = await getReliabilityHistory(company);
-              if (
-                token === deps.detailRequest.current &&
-                data.job.id === deps.activeJobId.current
-              )
-                setReliabilityHistory(history.history);
+              // 只有重算真的落了新快照（changed）历史才有新内容；没变就沿用并行读取那份。
+              if (changed) {
+                const history = await getReliabilityHistory(company);
+                if (
+                  token === deps.detailRequest.current &&
+                  data.job.id === deps.activeJobId.current
+                )
+                  setReliabilityHistory(history.history);
+              }
             } catch (err) {
               if (
                 token !== deps.detailRequest.current ||

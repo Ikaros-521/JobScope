@@ -6,12 +6,10 @@ import type {
 } from "react";
 import {
   acceptScopeExpansion,
-  getChannels,
   getContextUsage,
-  getModelSettings,
   getReasoningOptions,
   isAgentJobAction,
-  listLlmChannels,
+  loadModelOptions,
   proposeScopeExpansion,
 } from "../api";
 import type {
@@ -226,7 +224,8 @@ export function ChatWorkspace({
   const stickRef = useRef(true);
 
   useEffect(() => {
-    Promise.all([getChannels(), getModelSettings(), listLlmChannels()])
+    // 模型选项走模块级缓存（2026-12-08 去等待）：换岗重挂、多实例并存不再各发 3 个请求。
+    loadModelOptions()
       .then(([channels, settings, saved]) => {
         const channel = channels.channels.find(
           (item) => item.id === settings.llm.channel,

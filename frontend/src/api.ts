@@ -1860,24 +1860,65 @@ export function getChannels() {
 export function listLlmChannels() {
   return api<{ channels: LlmChannel[] }>("/settings/llm-channels");
 }
+
+// 模型选项模块级缓存（2026-12-08 去等待）：每个 ChatWorkspace 挂载都发这 3 个请求，
+// 换岗、切页、开关设置页都会反复重拉。Promise 级缓存 + 写路径失效——下面所有改
+// 渠道/绑定的封装成功后调 invalidateModelOptions()；读取失败不缓存，下次挂载重试。
+let modelOptionsCache: Promise<
+  [
+    Awaited<ReturnType<typeof getChannels>>,
+    Awaited<ReturnType<typeof getModelSettings>>,
+    Awaited<ReturnType<typeof listLlmChannels>>,
+  ]
+> | null = null;
+
+export function loadModelOptions() {
+  modelOptionsCache ??= Promise.all([
+    getChannels(),
+    getModelSettings(),
+    listLlmChannels(),
+  ]).catch((err) => {
+    modelOptionsCache = null;
+    throw err;
+  });
+  return modelOptionsCache;
+}
+
+function invalidateModelOptions() {
+  modelOptionsCache = null;
+}
+
 export function saveLlmChannel(draft: LlmChannelDraft) {
   return post<{ channel: LlmChannel; channels: LlmChannel[] }>(
     "/settings/llm-channels",
     draft,
-  );
+  ).then((value) => {
+    invalidateModelOptions();
+    return value;
+  });
 }
 export function deleteLlmChannel(id: string) {
   return api<{
     ok: boolean;
     channels: LlmChannel[];
     bindings: BindingsPayload;
-  }>(`/settings/llm-channels/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }>(`/settings/llm-channels/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  }).then((value) => {
+    invalidateModelOptions();
+    return value;
+  });
 }
 export function activateLlmChannel(id: string) {
   return post<{
     settings: Record<"llm" | "embedding", ModelProvider>;
     bindings: BindingsPayload;
-  }>(`/settings/llm-channels/${encodeURIComponent(id)}/activate`);
+  }>(`/settings/llm-channels/${encodeURIComponent(id)}/activate`).then(
+    (value) => {
+      invalidateModelOptions();
+      return value;
+    },
+  );
 }
 // 按功能当前生效配置实测：服务端从绑定取渠道/模型/密钥，密钥不下发前端。
 export function testModelPurpose(purpose: ModelPurpose) {
@@ -1887,7 +1928,11 @@ export function testModelPurpose(purpose: ModelPurpose) {
     duration_ms: number;
     message: string;
     adjusted_max_output?: number | null;
-  }>(`/settings/models/test-purpose/${purpose}`);
+  }>(`/settings/models/test-purpose/${purpose}`).then((value) => {
+    // 实测可能回写渠道的输出上限（adjusted_max_output），成功后让缓存的渠道列表失效。
+    invalidateModelOptions();
+    return value;
+  });
 }
 export type CompressResult = {
   compacted_count: number;
@@ -1942,6 +1987,9 @@ export function saveBinding(
   return api<BindingsPayload>("/settings/bindings", {
     method: "PUT",
     body: JSON.stringify({ purpose, ...binding }),
+  }).then((value) => {
+    invalidateModelOptions();
+    return value;
   });
 }
 
