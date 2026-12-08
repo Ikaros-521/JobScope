@@ -161,7 +161,7 @@ def test_answer_extractor_streams_unescaped_answer_increments():
 
 
 def test_answer_question_streaming_keeps_final_validation(monkeypatch):
-    import httpx
+    import jobscope.model_transport as model_transport
     monkeypatch.setenv("JOBSCOPE_LLM_URL", "https://example.com/v1/chat/completions")
     monkeypatch.setenv("JOBSCOPE_LLM_MODEL", "test-model")
     raw = '{"answer":"有效回答 [E-1]。","evidence_ids":["E-1"]}'
@@ -180,6 +180,9 @@ def test_answer_question_streaming_keeps_final_validation(monkeypatch):
                          'data: [DONE]'])
 
     class FakeClient:
+        """传输层打桩走 model_transport._SHARED_CLIENT 实例缝（2026-12-08 连接池化后，
+        每次调用不再新建 httpx.Client，构造器缝失效）。"""
+
         def __init__(self, *args, **kwargs):
             pass
         def __enter__(self):
@@ -189,7 +192,7 @@ def test_answer_question_streaming_keeps_final_validation(monkeypatch):
         def stream(self, *args, **kwargs):
             return FakeResponse()
 
-    monkeypatch.setattr(httpx, 'Client', FakeClient)
+    monkeypatch.setattr(model_transport, '_SHARED_CLIENT', FakeClient())
     seen = []
     result = answer_question("情况", [dict(id="E-1", title="当前资料", text="内容", url="", company="甲")], resume=None,
                              on_delta=seen.append)
@@ -203,7 +206,7 @@ def test_answer_question_streaming_keeps_final_validation(monkeypatch):
     class FakeBadClient(FakeClient):
         def stream(self, *args, **kwargs):
             return FakeBadResponse()
-    monkeypatch.setattr(httpx, 'Client', FakeBadClient)
+    monkeypatch.setattr(model_transport, '_SHARED_CLIENT', FakeBadClient())
     seen2 = []
     result2 = answer_question("情况", [dict(id="E-1", title="当前资料", text="内容", url="", company="甲")], resume=None,
                               on_delta=seen2.append)

@@ -23,6 +23,24 @@ TRANSIENT_RETRY_MAX = 2
 TRANSIENT_RETRY_BASE = 0.5
 TRANSIENT_RETRY_CAP = 6.0
 
+# 进程级共享连接池（2026-12-08 去等待）：此前每次模型调用新建 httpx.Client 再销毁，
+# Agent 一轮 5~15 次工具轮累计 0.3~4s 纯 TCP/TLS 握手开销。Client 线程安全、可并发
+# 复用；keepalive 拉长到 60s 覆盖 Agent 轮间间隔；超时逐请求覆盖（各调用点 timeout 不同）。
+_SHARED_CLIENT: httpx.Client | None = None
+_SHARED_CLIENT_LOCK = threading.Lock()
+
+
+def _shared_client():
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is None:
+        with _SHARED_CLIENT_LOCK:
+            if _SHARED_CLIENT is None:
+                _SHARED_CLIENT = httpx.Client(
+                    follow_redirects=False, trust_env=False,
+                    limits=httpx.Limits(max_connections=64, max_keepalive_connections=16,
+                                        keepalive_expiry=60.0))
+    return _SHARED_CLIENT
+
 
 def _transient_failure(exc):
     """429/5xx/网络层异常视为瞬时；其余 4xx 是确定性失败，重试只会原样再炸。"""
@@ -363,51 +381,50 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
     _log_call(config, 'complete', max_tokens)
     for round_index in range(TRANSIENT_RETRY_MAX + 1):
         try:
-            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-                with client.stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body) as response:
+            with _shared_client().stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout) as response:
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    # 与 agent_stream 同理：先 read() 再取 body，日志才能带出 4xx 响应体。
                     try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as exc:
-                        # 与 agent_stream 同理：先 read() 再取 body，日志才能带出 4xx 响应体。
-                        try:
-                            exc.response.read()
-                        except Exception:
-                            pass
-                        logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
-                                     config.get('model'), exc.response.status_code, _status_detail(exc))
-                        if round_index < TRANSIENT_RETRY_MAX and not emitted and _transient_failure(exc):
-                            time.sleep(_transient_delay(round_index, exc))
-                            text, usage, finish_reason = '', {}, ''
+                        exc.response.read()
+                    except Exception:
+                        pass
+                    logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
+                                 config.get('model'), exc.response.status_code, _status_detail(exc))
+                    if round_index < TRANSIENT_RETRY_MAX and not emitted and _transient_failure(exc):
+                        time.sleep(_transient_delay(round_index, exc))
+                        text, usage, finish_reason = '', {}, ''
+                        continue
+                    _settle_open_usage()
+                    raise ValueError('模型请求失败，请检查服务配置后重试') from None
+                # 台账从上游 2xx 接受时开账：重试被拒的轮次没进消费循环，不计；
+                # 断流重试再次开账前，先把上一笔就地闭合。
+                if usage_handle is not None:
+                    _usage_close(usage_handle, usage)
+                usage_handle = _usage_open(config, 'complete')
+                for payload in _sse_payloads(response):
+                    data = json.loads(payload)
+                    if protocol == 'anthropic':
+                        usage = data.get('usage', usage) or usage
+                        if data.get('type') == 'message_delta':
+                            finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
+                        if data.get('type') == 'content_block_delta':
+                            delta = data.get('delta') or {}
+                            if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
+                                text += delta['text']
+                                _forward(delta['text'])
+                    else:
+                        if data.get('usage'):
+                            usage = data['usage']
+                        choices = data.get('choices') or []
+                        if not choices:
                             continue
-                        _settle_open_usage()
-                        raise ValueError('模型请求失败，请检查服务配置后重试') from None
-                    # 台账从上游 2xx 接受时开账：重试被拒的轮次没进消费循环，不计；
-                    # 断流重试再次开账前，先把上一笔就地闭合。
-                    if usage_handle is not None:
-                        _usage_close(usage_handle, usage)
-                    usage_handle = _usage_open(config, 'complete')
-                    for payload in _sse_payloads(response):
-                        data = json.loads(payload)
-                        if protocol == 'anthropic':
-                            usage = data.get('usage', usage) or usage
-                            if data.get('type') == 'message_delta':
-                                finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
-                            if data.get('type') == 'content_block_delta':
-                                delta = data.get('delta') or {}
-                                if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
-                                    text += delta['text']
-                                    _forward(delta['text'])
-                        else:
-                            if data.get('usage'):
-                                usage = data['usage']
-                            choices = data.get('choices') or []
-                            if not choices:
-                                continue
-                            finish_reason = choices[0].get('finish_reason') or finish_reason
-                            delta = choices[0].get('delta') or {}
-                            if isinstance(delta.get('content'), str):
-                                text += delta['content']
-                                _forward(delta['content'])
+                        finish_reason = choices[0].get('finish_reason') or finish_reason
+                        delta = choices[0].get('delta') or {}
+                        if isinstance(delta.get('content'), str):
+                            text += delta['content']
+                            _forward(delta['content'])
             break
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             if round_index < TRANSIENT_RETRY_MAX and not emitted:
@@ -454,35 +471,34 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
     try:
         for round_index in range(TRANSIENT_RETRY_MAX + 1):
             try:
-                with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-                    for attempt in (1, 2):
-                        body['max_tokens'] = budget
-                        response = client.post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body)
-                        if response.status_code >= 400:
-                            # 400 常带着「max_tokens 超限」实锤：按它说的上限钳制重试一次，别整条调用失败。
-                            detail = (getattr(response, 'text', '') or '')[:600]
-                            cap = parse_max_tokens_cap(detail, requested=budget)
-                            if attempt == 1 and response.status_code == 400 and cap and cap < budget:
-                                remember_cap(config, cap)
-                                logger.warning('上游拒绝 max_tokens=%s，按其上限 %s 钳制重试[model=%s]：%s',
-                                               max_tokens, cap, config.get('model'), detail)
-                                budget = cap
+                for attempt in (1, 2):
+                    body['max_tokens'] = budget
+                    response = _shared_client().post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout)
+                    if response.status_code >= 400:
+                        # 400 常带着「max_tokens 超限」实锤：按它说的上限钳制重试一次，别整条调用失败。
+                        detail = (getattr(response, 'text', '') or '')[:600]
+                        cap = parse_max_tokens_cap(detail, requested=budget)
+                        if attempt == 1 and response.status_code == 400 and cap and cap < budget:
+                            remember_cap(config, cap)
+                            logger.warning('上游拒绝 max_tokens=%s，按其上限 %s 钳制重试[model=%s]：%s',
+                                           max_tokens, cap, config.get('model'), detail)
+                            budget = cap
+                            continue
+                        # 思考模型把预算全花在推理上、正文为空，被上游包成 5xx（Z.ai "empty reply …
+                        # whole output spent on reasoning"，2026-11-21 抽取管线实测）：同参数重试必然再炸，
+                        # 提升预算重试一次；真实网关故障的 5xx 不带这个特征，照旧快速失败。
+                        if attempt == 1 and response.status_code >= 500 and 'empty reply' in detail.lower():
+                            lifted = min(max(budget * 4, 8192), output_budget(config, 32768))
+                            if lifted > budget:
+                                logger.warning('上游 5xx 空回复（思考耗尽预算），max_tokens %s→%s 重试一次[model=%s]：%s',
+                                               budget, lifted, config.get('model'), detail)
+                                budget = lifted
                                 continue
-                            # 思考模型把预算全花在推理上、正文为空，被上游包成 5xx（Z.ai "empty reply …
-                            # whole output spent on reasoning"，2026-11-21 抽取管线实测）：同参数重试必然再炸，
-                            # 提升预算重试一次；真实网关故障的 5xx 不带这个特征，照旧快速失败。
-                            if attempt == 1 and response.status_code >= 500 and 'empty reply' in detail.lower():
-                                lifted = min(max(budget * 4, 8192), output_budget(config, 32768))
-                                if lifted > budget:
-                                    logger.warning('上游 5xx 空回复（思考耗尽预算），max_tokens %s→%s 重试一次[model=%s]：%s',
-                                                   budget, lifted, config.get('model'), detail)
-                                    budget = lifted
-                                    continue
-                        response.raise_for_status()
-                        if len(response.content) > 2000000:
-                            raise ValueError('模型响应超过上限')
-                        data = response.json()
-                        break
+                    response.raise_for_status()
+                    if len(response.content) > 2000000:
+                        raise ValueError('模型响应超过上限')
+                    data = response.json()
+                    break
                 break
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if round_index < TRANSIENT_RETRY_MAX:
@@ -541,12 +557,11 @@ def tool_turn(config, messages, tools, *, timeout=60, max_tokens=None):
     protocol = config.get('protocol', 'openai')
     body = _turn_body(config, messages, tools, stream=False, max_tokens=max_tokens)
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-            response = client.post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body)
-            response.raise_for_status()
-            if len(response.content) > 2000000:
-                raise ValueError('响应超过上限')
-            data = response.json()
+        response = _shared_client().post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout)
+        response.raise_for_status()
+        if len(response.content) > 2000000:
+            raise ValueError('响应超过上限')
+        data = response.json()
         calls, text = [], ''
         if protocol == 'anthropic':
             for block in data['content']:
@@ -668,82 +683,81 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     usage_handle = None
     anthropic_tools = {}
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-            with client.stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body) as response:
+        with _shared_client().stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout) as response:
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                # 流式响应的 body 出了 with 就读不到，且 .text 在未 read() 时抛 ResponseNotRead
+                # （_status_detail 吞成空串，分类词表与排障日志双双失明）——先显式读进来。
                 try:
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    # 流式响应的 body 出了 with 就读不到，且 .text 在未 read() 时抛 ResponseNotRead
-                    # （_status_detail 吞成空串，分类词表与排障日志双双失明）——先显式读进来。
-                    try:
-                        exc.response.read()
-                    except Exception:
-                        pass
-                    logger.error('模型调用失败[agent_stream] model=%s status=%s 响应体=%s',
-                                 config.get('model'), exc.response.status_code, _status_detail(exc))
-                    message = 'Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。'
-                    raise (classify_transport_error(exc, message) or ValueError(message)) from None
-                usage_handle = _usage_open(config, 'agent_stream')
-                unregister = register_abort(response.close) if register_abort else None
-                try:
-                    for payload in _sse_payloads(response):
-                        if should_stop is not None and should_stop():
-                            break
-                        data = json.loads(payload)
-                        if protocol == 'anthropic':
-                            usage = data.get('usage', usage) or usage
-                            kind = data.get('type')
-                            if kind == 'content_block_start':
-                                block = data.get('content_block') or {}
-                                if block.get('type') == 'tool_use':
-                                    anthropic_tools[data.get('index')] = dict(id=block.get('id'), name=block.get('name'), arguments='')
-                            elif kind == 'content_block_delta':
-                                delta = data.get('delta') or {}
-                                if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
-                                    text += delta['text']
-                                    if on_delta:
-                                        on_delta(delta['text'])
-                                elif delta.get('type') == 'thinking_delta' and isinstance(delta.get('thinking'), str):
-                                    reasoning += delta['thinking']
-                                    if on_reasoning:
-                                        on_reasoning(delta['thinking'])
-                                elif delta.get('type') == 'input_json_delta' and isinstance(delta.get('partial_json'), str):
-                                    pending = anthropic_tools.get(data.get('index'))
-                                    if pending:
-                                        pending['arguments'] += delta['partial_json']
-                            elif kind == 'message_delta':
-                                finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
-                                usage.update(data.get('usage') or {})
-                        else:
-                            choices = data.get('choices') or []
-                            if data.get('usage'):
-                                usage = data['usage']
-                            if not choices:
-                                continue
-                            finish_reason = choices[0].get('finish_reason') or finish_reason
-                            delta = choices[0].get('delta') or {}
-                            if isinstance(delta.get('content'), str):
-                                text += delta['content']
+                    exc.response.read()
+                except Exception:
+                    pass
+                logger.error('模型调用失败[agent_stream] model=%s status=%s 响应体=%s',
+                             config.get('model'), exc.response.status_code, _status_detail(exc))
+                message = 'Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。'
+                raise (classify_transport_error(exc, message) or ValueError(message)) from None
+            usage_handle = _usage_open(config, 'agent_stream')
+            unregister = register_abort(response.close) if register_abort else None
+            try:
+                for payload in _sse_payloads(response):
+                    if should_stop is not None and should_stop():
+                        break
+                    data = json.loads(payload)
+                    if protocol == 'anthropic':
+                        usage = data.get('usage', usage) or usage
+                        kind = data.get('type')
+                        if kind == 'content_block_start':
+                            block = data.get('content_block') or {}
+                            if block.get('type') == 'tool_use':
+                                anthropic_tools[data.get('index')] = dict(id=block.get('id'), name=block.get('name'), arguments='')
+                        elif kind == 'content_block_delta':
+                            delta = data.get('delta') or {}
+                            if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
+                                text += delta['text']
                                 if on_delta:
-                                    on_delta(delta['content'])
-                            for key in ('reasoning_content', 'reasoning'):
-                                if isinstance(delta.get(key), str):
-                                    reasoning += delta[key]
-                                    if on_reasoning:
-                                        on_reasoning(delta[key])
-                            for item in delta.get('tool_calls') or []:
-                                index = item.get('index', 0)
-                                slot = openai_calls.setdefault(index, dict(id='', type='function', function=dict(name='', arguments='')))
-                                if isinstance(item.get('id'), str):
-                                    slot['id'] = item['id']
-                                function = item.get('function') or {}
-                                if isinstance(function.get('name'), str):
-                                    slot['function']['name'] += function['name']
-                                if isinstance(function.get('arguments'), str):
-                                    slot['function']['arguments'] += function['arguments']
-                finally:
-                    if unregister:
-                        unregister()
+                                    on_delta(delta['text'])
+                            elif delta.get('type') == 'thinking_delta' and isinstance(delta.get('thinking'), str):
+                                reasoning += delta['thinking']
+                                if on_reasoning:
+                                    on_reasoning(delta['thinking'])
+                            elif delta.get('type') == 'input_json_delta' and isinstance(delta.get('partial_json'), str):
+                                pending = anthropic_tools.get(data.get('index'))
+                                if pending:
+                                    pending['arguments'] += delta['partial_json']
+                        elif kind == 'message_delta':
+                            finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
+                            usage.update(data.get('usage') or {})
+                    else:
+                        choices = data.get('choices') or []
+                        if data.get('usage'):
+                            usage = data['usage']
+                        if not choices:
+                            continue
+                        finish_reason = choices[0].get('finish_reason') or finish_reason
+                        delta = choices[0].get('delta') or {}
+                        if isinstance(delta.get('content'), str):
+                            text += delta['content']
+                            if on_delta:
+                                on_delta(delta['content'])
+                        for key in ('reasoning_content', 'reasoning'):
+                            if isinstance(delta.get(key), str):
+                                reasoning += delta[key]
+                                if on_reasoning:
+                                    on_reasoning(delta[key])
+                        for item in delta.get('tool_calls') or []:
+                            index = item.get('index', 0)
+                            slot = openai_calls.setdefault(index, dict(id='', type='function', function=dict(name='', arguments='')))
+                            if isinstance(item.get('id'), str):
+                                slot['id'] = item['id']
+                            function = item.get('function') or {}
+                            if isinstance(function.get('name'), str):
+                                slot['function']['name'] += function['name']
+                            if isinstance(function.get('arguments'), str):
+                                slot['function']['arguments'] += function['arguments']
+            finally:
+                if unregister:
+                    unregister()
     except (httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError, IndexError):
         # 不含裸 ValueError：with 内已把 HTTP 状态错误分类成 TransportStatusError 子类再抛出，
         # 这里再包一层会把类型信息抹掉（429/529/超长的分策就失效了）。分类异常按原样穿透。

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import unicodedata
 import uuid
 from contextlib import contextmanager
@@ -111,8 +112,10 @@ class Repository:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "jobscope.sqlite3"
-        # data_version 探测连接（见 data_version()）：常驻同一条连接才能测出外部写。
+        # data_version 探测连接（见 data_version()）：常驻同一条连接才能测出外部写；
+        # 请求线程不固定 → check_same_thread=False + 锁串行（仓库各处并发调用）。
         self._version_conn: sqlite3.Connection | None = None
+        self._version_lock = threading.Lock()
         self.ensure_schema()
 
     INSTANCE_LOCK = '.instance-lock'
@@ -1572,17 +1575,19 @@ class Repository:
         语义坑（2026-12-08 实测钉死）：data_version 只在**同一条连接**上 successive
         读取才反映外部写——每读一次新开连接看到的永远是同一基线值，完全测不出变化。
         所以这里常驻一条专用探测连接（只跑 PRAGMA，不进事务，WAL 下不挡写）；
+        FastAPI 线程池的请求线程不固定，连接必须 check_same_thread=False 并加锁串行，
         连接异常时重建一次再读。聚合端点（dashboard / 管线回顾 / 处方）拿它做缓存
         失效键：任何一张表的任何写法（含 payload JSON 原位更新）都会换键，不必逐表
         挂失效钩子；读操作不递增，翻页浏览不打穿缓存。"""
-        if self._version_conn is None:
-            self._version_conn = sqlite3.connect(self.path, timeout=15)
-        try:
-            return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
-        except sqlite3.Error:
-            self._version_conn.close()
-            self._version_conn = sqlite3.connect(self.path, timeout=15)
-            return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
+        with self._version_lock:
+            if self._version_conn is None:
+                self._version_conn = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
+            try:
+                return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
+            except sqlite3.Error:
+                self._version_conn.close()
+                self._version_conn = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
+                return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
 
     def overview_counts(self):
         """档案规模一览：岗位/证据/公司主体/收藏/管线中。

@@ -1,6 +1,8 @@
 """Workspace-local model configuration; public reads never expose credentials."""
+import copy
 import json
 import os
+import threading
 import time
 import uuid
 from contextvars import ContextVar
@@ -14,6 +16,13 @@ from .model_transport import OutputLimitError
 from .repository import now
 
 _active = ContextVar('jobscope_model_config', default=None)
+
+# effective() 进程级缓存（2026-12-08 去等待）：中间件每个 /api 请求都组装一遍四 purpose
+# 配置（三表读 + JSON + 密钥解密 ≈1-3ms 固定税），worker 线程的 use_config 也各来一遍。
+# 按 (库文件路径, 库写版本) 失效——任何写事务换键（岗位写入也会换键，属于安全的过量失效，
+# 只是少命中一次）；返回 deepcopy，防调用方原地修改污染缓存。
+_EFFECTIVE_CACHE: dict = {}
+_EFFECTIVE_LOCK = threading.Lock()
 
 
 class ProviderInput(BaseModel):
@@ -187,9 +196,24 @@ class ModelSettings:
         return LlmChannelStore(self.repo).get(channel_id)
 
     def effective(self):
-        """组装四个 purpose 的生效配置。中间件每个 /api 请求都会调用：单连接一次读齐
-        model_settings / model_bindings / llm_channels 三表，替代原先逐 store 各开连接
-        （外加两次构造器建表 DDL）的固定税。"""
+        """组装四个 purpose 的生效配置（进程级缓存，见模块头 _EFFECTIVE_CACHE）。
+
+        失效键 = (库文件路径, 库写版本)：任何写事务都会换键重建，读路径全程命中。
+        返回深拷贝——调用方（resolve_llm_config / worker 线程）拿到的永远是独立副本。"""
+        cache_key = (str(self.repo.path), self.repo.data_version())
+        path_key = str(self.repo.path)
+        with _EFFECTIVE_LOCK:
+            hit = _EFFECTIVE_CACHE.get(path_key)
+        if hit is not None and hit[0] == cache_key:
+            return copy.deepcopy(hit[1])
+        result = self._build_effective()
+        with _EFFECTIVE_LOCK:
+            _EFFECTIVE_CACHE[path_key] = (cache_key, result)
+        return copy.deepcopy(result)
+
+    def _build_effective(self):
+        """缓存未命中时的真实组装：单连接读齐 model_settings / model_bindings / llm_channels
+        三表，替代逐 store 各开连接（外加两次构造器建表 DDL）的固定税。"""
         result = environment()
         with self.repo.connection() as conn:
             for row in conn.execute('SELECT target,payload FROM model_settings'):

@@ -231,3 +231,23 @@ def test_pending_scrubs_fallback_key_and_claim_reresolves(tmp_path):
     claimed2 = store.claim('R-audit2', 'audit-approval-1')
     assert json.loads(blob2)['run']['pending']['approval_id'] == 'audit-approval-1'
     assert claimed2['fallback_config']['key'] == ''
+
+
+def test_effective_cache_hits_and_invalidates_on_write(client):
+    """effective() 进程级缓存（2026-12-08 去等待）：同一库写版本内命中缓存且返回独立
+    副本；任何写事务（存渠道/改绑定）换键后立即反映新配置。"""
+    from jobscope.settings import ModelSettings
+
+    settings = ModelSettings(client.app.state.repo)
+    first = settings.effective()
+    assert first['llm']['mode'] == 'disabled'
+    second = settings.effective()
+    assert second == first and second is not first  # 命中缓存，但拿到的是 deepcopy
+    second['llm']['mode'] = 'remote'  # 改副本不得污染缓存
+    assert settings.effective()['llm']['mode'] == 'disabled'
+
+    # 写事务换键：绑定渠道后生效配置立即变化（不返回旧缓存）。
+    channel = make_channel(client, '缓存失效渠道', 'https://cache.example/v1', 'cache-model')
+    put_binding(client, 'agent', kind='channel', channel_id=channel['id'], model='cache-model')
+    third = settings.effective()
+    assert third['llm']['mode'] == 'remote' and third['llm']['model'] == 'cache-model'
