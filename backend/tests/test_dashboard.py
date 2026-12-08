@@ -159,3 +159,55 @@ def test_dashboard_briefing_silent_days_after_absence(client):
     assert data['days_since_last_move'] == 5
     assert data['moves'] == {}  # 静默窗口外，增量全零
     assert data['last_move_at']
+
+
+def test_dashboard_cache_invalidates_on_write(client):
+    """聚合缓存（2026-12-08 去等待）：同一库写版本内重复 GET 命中缓存；任何写事务
+    （含 payload 原位更新）换键失效，dashboard 与管线回顾必须反映新状态。"""
+    repo = client.app.state.repo
+    job = repo.save_job(make_job(external_id='cache-1', title='缓存岗A'), 'boss')['id']
+
+    first = client.get('/api/dashboard').json()
+    assert first['counts']['favorites'] == 0
+    # 首次 GET 已填充缓存容器（app.state 挂载，跨测试的 tmp_path 库不串）。
+    assert client.app.state.dashboard_cache.get('payload') is not None
+    second = client.get('/api/dashboard').json()
+    assert second['counts'] == first['counts']
+    assert second['pipeline']['totals'] == {}
+
+    # 标星 + 进管线：写事务必须打穿两层缓存（dashboard 与共用 bundle）。
+    client.patch('/api/jobs', json={'ids': [job], 'starred': True, 'pipeline_status': 'interested'})
+    third = client.get('/api/dashboard').json()
+    assert third['counts']['favorites'] == 1
+    assert third['pipeline']['totals'] == {'interested': 1}
+    # prescriptions 与 review 共用同一份 bundle 缓存，内容与 dashboard 内嵌一致。
+    prescriptions = client.get('/api/jobs/pipeline/prescriptions').json()
+    assert prescriptions['today_plan']['date'] == third['date']
+    assert prescriptions == third['prescriptions']
+
+
+def test_dashboard_cache_hits_avoid_recompute(client, monkeypatch):
+    """缓存命中不再进聚合（计数器证明），写事务后恰好重算一次。
+
+    计数器选 overview_counts：只有 dashboard 本体调用它（每次重算恰好一次）；
+    pipeline_weekly 不行——bundle 的处方构建与 dashboard 各调一次，一次 miss 是 2。"""
+    repo = client.app.state.repo
+    repo.save_job(make_job(external_id='cache-2', title='缓存岗B'), 'boss')
+    client.get('/api/dashboard')  # 预热：首次计算进缓存
+
+    calls = {'counts': 0}
+    original = repo.overview_counts
+
+    def counted(*args, **kwargs):
+        calls['counts'] += 1
+        return original(*args, **kwargs)
+
+    repo.overview_counts = counted  # 实例属性遮蔽类方法，handler 闭包内的 repo 即此对象
+    try:
+        client.get('/api/dashboard')
+        assert calls['counts'] == 0  # 无写事务：完全命中缓存
+        repo.save_job(make_job(external_id='cache-3', title='缓存岗C'), 'boss')
+        client.get('/api/dashboard')
+        assert calls['counts'] == 1  # 换键后恰好重算一次
+    finally:
+        del repo.overview_counts

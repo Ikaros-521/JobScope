@@ -111,6 +111,8 @@ class Repository:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "jobscope.sqlite3"
+        # data_version 探测连接（见 data_version()）：常驻同一条连接才能测出外部写。
+        self._version_conn: sqlite3.Connection | None = None
         self.ensure_schema()
 
     INSTANCE_LOCK = '.instance-lock'
@@ -1563,6 +1565,24 @@ class Repository:
         return [dict(row) for row in rows]
 
     # ── 今日概览（2026-11-18）：单端点聚合的本地查询，全部只读本库。 ──
+
+    def data_version(self):
+        """库级写版本指纹（PRAGMA data_version）：其他连接的写提交会让本值递增。
+
+        语义坑（2026-12-08 实测钉死）：data_version 只在**同一条连接**上 successive
+        读取才反映外部写——每读一次新开连接看到的永远是同一基线值，完全测不出变化。
+        所以这里常驻一条专用探测连接（只跑 PRAGMA，不进事务，WAL 下不挡写）；
+        连接异常时重建一次再读。聚合端点（dashboard / 管线回顾 / 处方）拿它做缓存
+        失效键：任何一张表的任何写法（含 payload JSON 原位更新）都会换键，不必逐表
+        挂失效钩子；读操作不递增，翻页浏览不打穿缓存。"""
+        if self._version_conn is None:
+            self._version_conn = sqlite3.connect(self.path, timeout=15)
+        try:
+            return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
+        except sqlite3.Error:
+            self._version_conn.close()
+            self._version_conn = sqlite3.connect(self.path, timeout=15)
+            return self._version_conn.execute('PRAGMA data_version').fetchone()[0]
 
     def overview_counts(self):
         """档案规模一览：岗位/证据/公司主体/收藏/管线中。

@@ -32,10 +32,11 @@ STEP_ACTIONS = {
 }
 
 
-def _stale_followups(repo, reference):
+def _stale_followups(repo, reference, jobs=None):
     """活跃状态超 14 天无变化（与收藏页回顾同口径），最久的排前。"""
     stale = []
-    for job in repo.jobs():
+    # jobs 可由调用方传入复用（dashboard 一次全量扫描喂给多处聚合），缺省自取。
+    for job in (repo.jobs() if jobs is None else jobs):
         if job.get('pipeline_status') not in TRACKED_ACTIVE:
             continue
         changed = str(job.get('pipeline_status_changed_at') or '')
@@ -50,8 +51,11 @@ def _stale_followups(repo, reference):
     return stale
 
 
-def build(repo):
-    """读本地统计 → 处方卡列表 + 今日行动清单。纯只读，不写库。"""
+def build(repo, *, jobs=None):
+    """读本地统计 → 处方卡列表 + 今日行动清单。纯只读，不写库。
+
+    jobs：调用方已做过的全量岗位扫描可传入复用（dashboard 聚合一次扫描喂多处），
+    缺省自取，单独调用行为不变。"""
     funnel = repo.pipeline_funnel()
     weekly = repo.pipeline_weekly()
     due = repo.pipeline_due_items(limit=50)
@@ -61,7 +65,7 @@ def build(repo):
     ever = {stage['status']: stage['count'] for stage in funnel['stages']}
     prescriptions: list[dict] = []
     overdue_due = [item for item in due if item['overdue']]
-    stale = _stale_followups(repo, reference)
+    stale = _stale_followups(repo, reference, jobs=jobs)
     stale_only = [item for item in stale if item['id'] not in {item['id'] for item in overdue_due}]
 
     # 1. 跟进积压：逾期截止日 + 长期无变化的活跃岗位，一并开一张卡。

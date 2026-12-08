@@ -96,6 +96,10 @@ def create_app(data_dir=None):
     app = FastAPI(title="知根 JobScope", docs_url="/api/docs", redoc_url=None)
     app.state.repo = repo
     app.state.usage_ledger = usage_ledger  # exposed for tests
+    # 聚合缓存容器（2026-12-08 去等待）：dashboard / 管线 bundle 按 repo.data_version() 指纹失效，
+    # 挂 app.state 使不同 create_app 实例（测试 tmp_path 库）互不串。
+    app.state.pipeline_cache = {}
+    app.state.dashboard_cache = {}
     settings = ModelSettings(repo)
     llm_channels = LlmChannelStore(repo)
     bindings = ModelBindings(repo)
@@ -692,16 +696,17 @@ def create_app(data_dir=None):
     PIPELINE_REVIEW_STALE_DAYS = 14
     PIPELINE_REVIEW_CAP = 8
 
-    def _pipeline_review_payload():
+    def _pipeline_review_payload(prescriptions=None, jobs=None):
         """收藏篮子的回顾摘要：状态计数、本周新增收藏、本周状态变化、超期未跟进。
 
         跟进口径只看本项目已存数据：活跃状态（意向/已投递/面试中）距最近一次状态变化超过
-        14 天就提醒看一眼进展；offer 与归档不算待跟进。列表各截前 8 条，按时间排序。"""
+        14 天就提醒看一眼进展；offer 与归档不算待跟进。列表各截前 8 条，按时间排序。
+        prescriptions/jobs 可由调用方传入复用（dashboard 一次计算多处共用），缺省自取。"""
         from datetime import datetime, timezone
         from .prescription import build as build_prescriptions
         reference = datetime.now(timezone.utc)
         items = []
-        for job in repo.jobs():
+        for job in (repo.jobs() if jobs is None else jobs):
             status = job.get('pipeline_status')
             if not status:
                 continue
@@ -738,18 +743,36 @@ def create_app(data_dir=None):
                 # Offer 对比（2026-11-22 P1）：Offer 状态岗位并排，基线差值只对可比岗位计算。
                 'offers': repo.offer_comparison(),
                 # 行动处方（2026-11-22 P0）：漏斗数据 → 处方卡，收藏页回顾区直接消费。
-                'prescriptions': build_prescriptions(repo)}
+                'prescriptions': build_prescriptions(repo) if prescriptions is None else prescriptions}
+
+    def _pipeline_bundle():
+        """处方 + 管线回顾的共享计算与缓存（2026-12-08 去等待）。
+
+        dashboard / review / prescriptions 三端点此前各算一遍（处方×2、漏斗×3、全量岗位
+        扫描×3），这里按库写版本指纹缓存一份结果共用：任何写事务都会换键失效，读浏览
+        不打穿。缓存挂 app.state——不同 create_app 实例（测试 tmp_path 库）互不串库。
+        同步端点在线程池并发，dict 整条读写原子，竞态最多多算一次不影响正确性。"""
+        key = (repo.data_version(), business_today())
+        cache = app.state.pipeline_cache
+        if cache.get('key') == key:
+            return cache['bundle']
+        all_jobs = repo.jobs()
+        from .prescription import build as build_prescriptions
+        prescriptions = build_prescriptions(repo, jobs=all_jobs)
+        review = _pipeline_review_payload(prescriptions=prescriptions, jobs=all_jobs)
+        cache['key'] = key
+        cache['bundle'] = (prescriptions, review)
+        return cache['bundle']
 
     @app.get('/api/jobs/pipeline/review')
     def pipeline_review():
-        return _pipeline_review_payload()
+        return _pipeline_bundle()[1]
 
     # ── 行动处方引擎（2026-11-22）：漏斗数据 → 可执行动作，规则版无 LLM、确定性可测。 ──
 
     @app.get('/api/jobs/pipeline/prescriptions')
     def pipeline_prescriptions():
-        from .prescription import build
-        return build(repo)
+        return _pipeline_bundle()[0]
 
     # ── 面试备战计划（2026-11-24）：模型分析短板与练法 → 每日任务 → 打卡；模型不可用退规则。 ──
 
@@ -946,28 +969,37 @@ def create_app(data_dir=None):
         """今日概览（2026-11-18）：打开工作区的第一屏——待办、近况、数据规模与备份提醒。
 
         全部只读本库与本地备份目录，不发起联网采集；各区块的详细操作仍落在对应工作区
-        （收藏/管线在收藏夹，采集在数据与采集，备份在设置中心）。"""
-        from .prescription import build as build_prescriptions
+        （收藏/管线在收藏夹，采集在数据与采集，备份在设置中心）。
+        DB 派生区块按库写版本指纹缓存（2026-12-08 去等待）：任何写事务换键失效，翻页
+        浏览不打穿；date/backup/model_configured 与库无关，每次现算。"""
         from .prep_plan import snapshot as prep_snapshot
-        prep = prep_snapshot(repo)
-        return {
-            'date': business_today(),
-            'counts': repo.overview_counts(),
-            'pipeline': _pipeline_review_payload(),
-            'due': repo.pipeline_due_items(),
-            # 本周节奏（2026-11-22 P1）：按 ISO 周聚合事件流与新收藏，末两周环比在前端算。
-            'weekly': repo.pipeline_weekly(),
-            # 晨间简报（2026-11-23）：近 24 小时增量计数，首屏单行条——安静时前端整条隐藏。
-            'briefing': repo.daily_briefing(),
-            # 行动处方（2026-11-22）：漏斗数据 → 今日行动清单 + 处方卡，今日页直接消费。
-            'prescriptions': build_prescriptions(repo),
-            # 面试备战计划（2026-11-24）：今日页只摆今天的任务与连续天数，完整计划在工作区。
-            'prep_plan': dict(plan=prep['plan'], today=prep['today'], progress=prep['progress']) if prep['plan'] else None,
-            'new_jobs': repo.recent_first_seen(),
-            'backup': backups.status(),
-            'recent_tasks': repo.tasks()[:5],
-            'model_configured': model_configured(),
-        }
+        key = (repo.data_version(), business_today())
+        cache = app.state.dashboard_cache
+        cached = cache.get('payload') if cache.get('key') == key else None
+        if cached is None:
+            prescriptions, review = _pipeline_bundle()
+            prep = prep_snapshot(repo)
+            cached = {
+                'counts': repo.overview_counts(),
+                'pipeline': review,
+                'due': repo.pipeline_due_items(),
+                # 本周节奏（2026-11-22 P1）：按 ISO 周聚合事件流与新收藏，末两周环比在前端算。
+                'weekly': repo.pipeline_weekly(),
+                # 晨间简报（2026-11-23）：近 24 小时增量计数，首屏单行条——安静时前端整条隐藏。
+                'briefing': repo.daily_briefing(),
+                # 行动处方（2026-11-22）：漏斗数据 → 今日行动清单 + 处方卡，今日页直接消费。
+                'prescriptions': prescriptions,
+                # 面试备战计划（2026-11-24）：今日页只摆今天的任务与连续天数，完整计划在工作区。
+                'prep_plan': dict(plan=prep['plan'], today=prep['today'], progress=prep['progress']) if prep['plan'] else None,
+                'new_jobs': repo.recent_first_seen(),
+                'recent_tasks': repo.tasks()[:5],
+            }
+            cache['key'] = key
+            cache['payload'] = cached
+        return {'date': business_today(),
+                'backup': backups.status(),
+                'model_configured': model_configured(),
+                **cached}
 
     @app.get("/api/jobs/ids")
     def job_ids(q: str = Query(default="", max_length=300), location: str = Query(default="", max_length=300), source: str = Query(default="", max_length=100),
