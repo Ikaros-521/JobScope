@@ -132,12 +132,15 @@ def test_reliability_surface_is_exactly_the_seven_local_paths(tmp_path):
     """本功能对外只有这七个路径；多一条都得先过法律红线这条关。
     history 仍只收一个公司：单公司趋势不受横评影响。跨公司入口唯一且刻意收窄：
     /api/reliability/compare 是只读候选列表（2026-11-12 项目所有者决定加入的本地横评阅读辅助），
-    它不产生任何新的评价语义，报告口径与免责仍由 reliability 子模块统一把关。"""
+    它不产生任何新的评价语义，报告口径与免责仍由 reliability 子模块统一把关。
+    /api/backfill/reliability（2026-12-09 决策队列 B2 批准加入）不在本功能面里：
+    它是 backfill 编排域的入口，只串行复用既有 recompute（本地重算，无新评价语义、
+    无联网采集），backfill 域自己的面由下方第二个断言同样钉死。"""
     app = create_app(tmp_path / 'boundary_surface')
     surface = {}
     for route in app.routes:
         path = getattr(route, 'path', '')
-        if 'reliability' in path or '/signals/' in path:
+        if ('reliability' in path or '/signals/' in path) and not path.startswith('/api/backfill'):
             surface.setdefault(path, set()).update(getattr(route, 'methods', set()))
     assert set(surface) == {'/api/companies/{company}/reliability',
                             '/api/companies/{company}/reliability/history',
@@ -154,6 +157,19 @@ def test_reliability_surface_is_exactly_the_seven_local_paths(tmp_path):
     assert surface['/api/reliability/sources'] == {'GET'}
     assert surface['/api/reliability/sources/{source_id}'] == {'PUT'}
     assert surface['/api/reliability/compare'] == {'GET'}
+    # backfill 域的面同样钉死（2026-12-09）：只有两个发起口 + 一个状态 + 一个取消，
+    # 且都是 POST/GET——回填不许悄悄长出别的动作。
+    backfill = {}
+    for route in app.routes:
+        path = getattr(route, 'path', '')
+        if path.startswith('/api/backfill'):
+            backfill.setdefault(path, set()).update(getattr(route, 'methods', set()))
+    assert set(backfill) == {'/api/backfill/reliability', '/api/backfill/analyze',
+                             '/api/backfill', '/api/backfill/{kind}/cancel'}
+    assert backfill['/api/backfill/reliability'] == {'POST'}
+    assert backfill['/api/backfill/analyze'] == {'POST'}
+    assert backfill['/api/backfill'] == {'GET'}
+    assert backfill['/api/backfill/{kind}/cancel'] == {'POST'}
 
 
 # --- 法律红线：主观参考 + 免责声明 + 限制条件，每一份报告都要有 ---

@@ -1032,6 +1032,10 @@ def create_app(data_dir=None):
     from .api_reliability import register as register_reliability
     register_reliability(app, repo, data_dir)
 
+    # 全库回填（2026-12-09 决策队列 B2）：可靠度免费层 + 评估 LLM 慢层；骨架与语义在 backfill.py。
+    from .api_backfill import register as register_backfill
+    register_backfill(app, repo)
+
     # ── 主体归并：规则+LLM 扫描产候选；人工确认/手动合并/拆分是最终事实源。 ──
 
     def _merge_overview_payload():

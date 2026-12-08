@@ -1116,6 +1116,11 @@ class Repository:
             rows = conn.execute('SELECT quote_digest, status, note FROM requirement_overrides WHERE job_id=?', (job_id,)).fetchall()
         return {row['quote_digest']: dict(status=row['status'], note=row['note']) for row in rows}
 
+    def report_job_ids(self):
+        """有评估报告的岗位 id 集合：回填/批量评估的「没评过」闸一次查询，不逐岗问。"""
+        with self.connection() as conn:
+            return {row[0] for row in conn.execute('SELECT DISTINCT job_id FROM reports')}
+
     def task(self, task_id):
         with self.connection() as conn:
             row = conn.execute("SELECT payload FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -1544,6 +1549,11 @@ class Repository:
             elif resource == 'evidence' and trim_text:
                 items = self._trim_evidence_text(items, q, trim_text)
         return {resource: items, 'page': page, 'page_size': page_size, 'total': total, 'pages': pages}
+
+    def company_id_names(self):
+        """全量公司的 (id, name) 轻量清单：回填等批处理只点名不翻 payload。"""
+        with self.connection() as conn:
+            return [(row['id'], row['name']) for row in conn.execute('SELECT id, name FROM companies ORDER BY name')]
 
     def companies_page(self, q='', page=1, page_size=20, order=''):
         """公司主体列表。order='count'（资料库公司索引 rail 用）：按资料数降序、
