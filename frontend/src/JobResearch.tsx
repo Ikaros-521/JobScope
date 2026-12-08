@@ -9,6 +9,10 @@ import {
   relativeDays,
   patchJobs,
   startCompanyResearch,
+  getBackfillStatus,
+  startReliabilityBackfill,
+  startAnalyzeBackfill,
+  cancelBackfill,
 } from "./api";
 import type {
   Analysis,
@@ -18,6 +22,7 @@ import type {
   Task,
   ConversationNavigation,
 } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { toast, dismissToast, failedTaskToast, taskSucceeded } from "./toast";
 import { Pagination } from "./Pagination";
 import { EvidenceCard } from "./EvidenceCard";
@@ -139,8 +144,10 @@ export function JobResearch({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // 列表筛选记忆（批次 3 D10）：关键词不记（多半是一次性意图），其余条件与排序
   // 记 localStorage，回来自动恢复并重查；键带 v2，字段变更时不吃旧结构。
+  // hasReport 三态（2026-12-09 修正）：null=不过滤。旧存档里的 false 是「勾选后又
+  // 取消」写的，语义就是不过滤——迁移成 null，不把「默认藏掉已评估」的老缺陷带回来。
   const [archiveDraft, setArchiveDraft] = useState(() => {
-    const base = {
+    const base: JobFilters = {
       q: "",
       source: "",
       location: "",
@@ -149,16 +156,18 @@ export function JobResearch({
       starred: false,
       pipeline: "",
       jdComplete: false,
-      hasReport: false,
+      hasReport: null,
       order: "",
     };
     try {
+      const saved = JSON.parse(
+        localStorage.getItem("jobscope-jobs-filters-v2") || "null",
+      ) as Partial<JobFilters> | null;
       return {
         ...base,
-        ...(JSON.parse(
-          localStorage.getItem("jobscope-jobs-filters-v2") || "null",
-        ) as Partial<typeof base> | null),
+        ...saved,
         q: "",
+        hasReport: saved?.hasReport === true ? true : null,
       };
     } catch {
       return base;
@@ -194,6 +203,13 @@ export function JobResearch({
     ids: string[];
     label: string;
   } | null>(null);
+  // 全库回填（2026-12-09 决策队列 B2）：确认后起后台回填；活动状态轻量轮询
+  // （活动期 5s、闲时 30s）， chip 常驻期间可一键取消，进度明细走任务列表。
+  const [backfillConfirm, setBackfillConfirm] = useState<
+    "reliability" | "analyze" | null
+  >(null);
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillActive, setBackfillActive] = useState<string[]>([]);
   // 跟进编辑弹窗目标（2026-11-18）：岗位详情的「跟进」按钮打开。
   const [followJob, setFollowJob] = useState<Job | null>(null);
   const [tab, setTab] = useState<"overview" | "analysis" | "evidence">(
@@ -642,10 +658,10 @@ export function JobResearch({
     archiveDraft.salaryMin || archiveDraft.salaryMax,
     archiveDraft.pipeline,
     archiveDraft.jdComplete ? "jd" : "",
-    archiveDraft.hasReport ? "report" : "",
+    archiveDraft.hasReport !== null ? "report" : "",
   ].filter(Boolean).length;
   function clearArchiveFilters() {
-    const cleared = {
+    const cleared: JobFilters = {
       q: "",
       source: "",
       location: "",
@@ -654,7 +670,7 @@ export function JobResearch({
       starred: false,
       pipeline: "",
       jdComplete: false,
-      hasReport: false,
+      hasReport: null,
       order: "",
     };
     setArchiveDraft(cleared);
@@ -666,6 +682,52 @@ export function JobResearch({
     void perform("filter", async () => {
       await loadJobs(cleared, 1);
     });
+  }
+  // 回填活动状态轻量轮询：活动期 5s 追进度，闲时 30s 低频（接口只回一个 kind 数组）。
+  useEffect(() => {
+    let stopped = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const status = await getBackfillStatus();
+        if (stopped) return;
+        setBackfillActive(status.kinds);
+        timer = window.setTimeout(tick, status.kinds.length ? 5000 : 30000);
+      } catch {
+        // 状态接口失败不打扰用户，退避重试。
+        if (!stopped) timer = window.setTimeout(tick, 30000);
+      }
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
+  async function startBackfillRun(kind: "reliability" | "analyze") {
+    setBackfillBusy(true);
+    try {
+      if (kind === "reliability") await startReliabilityBackfill();
+      else await startAnalyzeBackfill();
+      toast(
+        kind === "reliability"
+          ? "求职参考回填已开始，卡片会陆续出现可靠度带；进度见任务列表。"
+          : "评估回填已开始（串行慢层），进度见任务列表，可随时在列表上方取消。",
+      );
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBackfillBusy(false);
+      setBackfillConfirm(null);
+    }
+  }
+  async function cancelBackfillRun(kind: "reliability" | "analyze") {
+    try {
+      await cancelBackfill(kind);
+      toast("已请求取消：回填在当前条目收尾后停止。");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
   }
   // 星标切换：本地先改列表/详情状态再刷角标，PATCH 很快，无需整页重载。
   async function toggleStar(item: Job) {
@@ -1066,6 +1128,68 @@ export function JobResearch({
                   />
                   只看收藏
                 </label>
+                <button
+                  type="button"
+                  className="text-button small"
+                  title="待决策队列：未收藏 + 完整 JD，按最新适配分排序——从最有把握的开始过一遍（S 键收藏即进管线）"
+                  onClick={() => {
+                    const next: JobFilters = {
+                      ...archiveDraft,
+                      q: "",
+                      source: "",
+                      location: "",
+                      salaryMin: "",
+                      salaryMax: "",
+                      starred: false,
+                      pipeline: "",
+                      jdComplete: true,
+                      hasReport: false,
+                      order: "score",
+                    };
+                    setArchiveDraft(next);
+                    void perform("filter", async () => {
+                      await loadJobs(next, 1);
+                    });
+                  }}
+                >
+                  待决策队列
+                </button>
+                {backfillActive.includes("reliability") ? (
+                  <button
+                    type="button"
+                    className="text-button small"
+                    onClick={() => void cancelBackfillRun("reliability")}
+                  >
+                    参考回填中·取消
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="text-button small"
+                    title="全库逐公司重算求职参考（纯本地免费层）：让所有岗位卡片都有可靠度带"
+                    onClick={() => setBackfillConfirm("reliability")}
+                  >
+                    补齐参考
+                  </button>
+                )}
+                {backfillActive.includes("analyze") ? (
+                  <button
+                    type="button"
+                    className="text-button small"
+                    onClick={() => void cancelBackfillRun("analyze")}
+                  >
+                    评估回填中·取消
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="text-button small"
+                    title="全库逐岗位评估适配（LLM 串行慢层）：已有报告的自动跳过，可随时取消"
+                    onClick={() => setBackfillConfirm("analyze")}
+                  >
+                    回填评估
+                  </button>
+                )}
                 <details className="archive-filter-options">
                   <summary>
                     <Icon name="filter" size={16} />
@@ -1129,13 +1253,18 @@ export function JobResearch({
                     <label className="agent-checkbox archive-field">
                       <input
                         type="checkbox"
-                        checked={archiveDraft.hasReport}
-                        onChange={(event) =>
-                          setArchiveDraft({
+                        checked={archiveDraft.hasReport === true}
+                        onChange={(event) => {
+                          const next = {
                             ...archiveDraft,
-                            hasReport: event.target.checked,
-                          })
-                        }
+                            // 三态：勾上=只看已评估；取消=null（不过滤）。只看未评估走「待决策队列」。
+                            hasReport: event.target.checked ? true : null,
+                          };
+                          setArchiveDraft(next);
+                          void perform("filter", async () => {
+                            await loadJobs(next, 1);
+                          });
+                        }}
                       />
                       只看已评估
                     </label>
@@ -1935,6 +2064,21 @@ export function JobResearch({
           </div>
         )}
       </div>{" "}
+      {backfillConfirm && (
+        <ConfirmDialog
+          title={backfillConfirm === "reliability" ? "补齐全库求职参考？" : "全库回填评估适配？"}
+          message={
+            backfillConfirm === "reliability"
+              ? "全库逐公司重算求职参考：纯本地统计→规则打分，不联网、不用模型；已是最新的公司自动跳过，幂等不产生重复历史快照。几百公司约几分钟。"
+              : "全库逐岗位评估适配：串行慢层，每岗 2~4 次模型调用，几百岗会跑数小时并消耗模型额度；一次只有一条管线在跑、不撞渠道限流，列表上方可随时取消。已有报告的岗位自动跳过。"
+          }
+          confirmLabel={backfillConfirm === "reliability" ? "开始回填" : "开始回填（消耗额度）"}
+          danger={backfillConfirm === "analyze"}
+          busy={backfillBusy}
+          onConfirm={() => void startBackfillRun(backfillConfirm)}
+          onCancel={() => setBackfillConfirm(null)}
+        />
+      )}
       <JobResearchDialogs
         modal={modal}
         setModal={setModal}

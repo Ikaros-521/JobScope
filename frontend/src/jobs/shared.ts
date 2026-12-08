@@ -12,7 +12,9 @@ export function jobQuery(filters: {
   starred?: boolean;
   pipeline?: string;
   jdComplete?: boolean;
-  hasReport?: boolean;
+  /** 三态（2026-12-09 修正）：null=不过滤；true=只看已评估；false=只看未评估（待决策队列用）。
+   * 此前 false 会随默认草稿一直发出去，把已评估岗位从默认列表里藏掉。 */
+  hasReport?: boolean | null;
   order?: string;
 }) {
   const params = new URLSearchParams({
@@ -33,8 +35,8 @@ export function jobQuery(filters: {
   if (filters.starred) params.set("starred", "true");
   if (filters.pipeline) params.set("pipeline_status", filters.pipeline);
   if (filters.jdComplete) params.set("jd_complete", "true");
-  if (filters.hasReport !== undefined && filters.hasReport !== null)
-    params.set("has_report", String(filters.hasReport));
+  if (filters.hasReport === true) params.set("has_report", "true");
+  else if (filters.hasReport === false) params.set("has_report", "false");
   if (filters.order) params.set("order", filters.order);
   return params;
 }

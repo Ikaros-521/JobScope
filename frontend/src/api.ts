@@ -1993,6 +1993,23 @@ export function saveBinding(
   });
 }
 
+// 全库回填（2026-12-09 决策队列 B2）：可靠度免费层 + 评估 LLM 慢层，进度走任务表。
+export type BackfillKind = "reliability" | "analyze";
+export function startReliabilityBackfill() {
+  return post<{ task_id: string; kind: BackfillKind }>("/backfill/reliability");
+}
+export function startAnalyzeBackfill(limit = 0) {
+  return post<{ task_id: string; kind: BackfillKind }>("/backfill/analyze", {
+    limit,
+  });
+}
+export function getBackfillStatus() {
+  return api<{ kinds: BackfillKind[] }>("/backfill");
+}
+export function cancelBackfill(kind: BackfillKind) {
+  return post<{ ok: boolean }>(`/backfill/${kind}/cancel`);
+}
+
 // SSE 订阅：URL + 事件名集合 → 每帧回调 (事件名, JSON 数据)；无法解析的帧静默跳过。
 export function openStream(
   url: string,

@@ -166,6 +166,9 @@ export function JobCard({
                 {relativeDays(item.updated_at, date(item.updated_at))}
               </time>
             </div>
+            {/* 决策信号 compact 也渲染（2026-12-09 决策队列 B2）：收藏页是决策主场，
+                适配分/可靠度/词项不该只有展开卡才看得到；无信号的卡不占行。 */}
+            <DecisionSignals item={item} />
           </>
         ) : (
           <>

@@ -16,7 +16,8 @@ export type JobFilters = {
   // 决策信息筛选与排序（2026-12-06 批次 2）：管线状态/JD 完整/已评估 + 排序键。
   pipeline: string;
   jdComplete: boolean;
-  hasReport: boolean;
+  /** 三态：null=不过滤；true=只看已评估；false=只看未评估（待决策队列用）。 */
+  hasReport: boolean | null;
   order: string;
 };
 
@@ -37,7 +38,7 @@ export function useJobList(options: {
     starred: false,
     pipeline: "",
     jdComplete: false,
-    hasReport: false,
+    hasReport: null,
     order: "",
   });
   const jobsRequest = useRef(0);
