@@ -41,7 +41,6 @@ export function ReviewDrillAction({ onClick }: { onClick: () => void }) {
 export function ReportPanel({
   report,
   persona,
-  segments,
   onRegenerate,
   busy,
   onDrillQuestion,
@@ -49,7 +48,6 @@ export function ReportPanel({
 }: {
   report: InterviewSession["report"];
   persona: InterviewSession["persona"];
-  segments: InterviewSession["progress"]["segments"];
   onRegenerate: () => void;
   busy: boolean;
   onDrillQuestion?: (index: number) => void;
@@ -64,12 +62,6 @@ export function ReportPanel({
   const weakCount = report.questions.filter(
     (item) => item.missing?.length,
   ).length;
-  // 过程中参考答案留档（2026-12-09）：题号 → 当时生成过的参考答案，与复盘自产的高分示范分开呈现。
-  const referenceByIndex = new Map<number, string>();
-  for (const seg of segments) {
-    const text = (seg.reference ?? "").trim();
-    if (seg.index >= 0 && text) referenceByIndex.set(seg.index, text);
-  }
   return (
     <div className="interview-report">
       <section className="paper-panel">
@@ -138,10 +130,10 @@ export function ReportPanel({
                   缺失要素：{item.missing.join("、")}
                 </p>
               )}
-              {referenceByIndex.get(index) && (
+              {item.reference && (
                 <div className="iv-ref-body archived">
                   <strong>过程中参考的答案</strong>
-                  <Markdown content={referenceByIndex.get(index) ?? ""} />
+                  <Markdown content={item.reference} />
                 </div>
               )}
               {item.model_answer && (

@@ -2677,6 +2677,7 @@ export type InterviewPersonaCard = {
 };
 export type InterviewStyle = { id: string; label: string };
 // drill：错题强化场次里本题对应 material.drills 的下标（常规场次没有这个键）。
+// reference：过程中生成并查看过的参考答案（面试官上下文看不到；题单页/面试间/复盘三处展示）。
 export type InterviewPlanQuestion = {
   topic: string;
   question: string;
@@ -2684,6 +2685,7 @@ export type InterviewPlanQuestion = {
   followups: string[];
   source: string;
   drill?: number;
+  reference?: string;
 };
 export type InterviewPlan = {
   opening: string;
@@ -2691,7 +2693,6 @@ export type InterviewPlan = {
   fallback?: boolean;
 };
 // 进度片段：按题归档的回答/弱点信号/面试官内心评价；index=-1 是反问环节的 wrap 片段（不复盘）。
-// reference：面试中用户主动生成并查看过的参考答案（面试官上下文看不到，复盘留档展示）。
 export type InterviewSegment = {
   index: number;
   question: {
@@ -2704,7 +2705,6 @@ export type InterviewSegment = {
   notes: string[];
   signals: string[];
   reviewable: boolean;
-  reference?: string;
 };
 export type InterviewProgress = {
   phase: "opening" | "questioning" | "wrapup";
@@ -2719,6 +2719,7 @@ export type InterviewDimension = {
 };
 // previous_problems：错题强化场次带上——这道题上次被点出的失分要素（复盘逐题对照上次）；
 // drill_ref：这道题重练的原错题引用（再练一轮要指回原题，而不是上次的变式题）。
+// reference：过程中生成过的参考答案（报告生成时按题干从题单回填，复盘页留档展示）。
 export type InterviewReview = {
   topic: string;
   question: string;
@@ -2728,6 +2729,7 @@ export type InterviewReview = {
   bad_answer_note: string;
   previous_problems?: string[];
   drill_ref?: InterviewDrillRef;
+  reference?: string;
 };
 // 错题强化的纯计数对照：重练几道、几道本次没再被点出缺失要素、缺失要素 上次→本次 条数。
 export type InterviewDrillStats = {
@@ -2907,11 +2909,12 @@ export function sendInterviewTurn(id: string, answer: string) {
     { answer },
   );
 }
-// 过程中参考答案：run_id 为 null 表示本题已有存档（幂等快路径），reference 直接可用。
-export function requestInterviewReference(id: string, questionIndex: number) {
+// 过程中参考答案：questionIndex=单题；null=一键全部（题单页批量）。
+// run_id 为 null 表示目标已全部有存档（幂等快路径），刷新场次即可拿到。
+export function requestInterviewReference(id: string, questionIndex: number | null) {
   return post<{
     run_id: string | null;
-    question_index: number;
+    question_index: number | null;
     reference?: string;
   }>(`/interview/sessions/${encodeURIComponent(id)}/reference`, {
     question_index: questionIndex,

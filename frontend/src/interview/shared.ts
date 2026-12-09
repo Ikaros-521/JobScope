@@ -30,13 +30,15 @@ import type {
 // 复盘等后台 run 的实时进度（SSE progress 事件）：stage=review 逐题点评 done/total，summary=汇总中。
 export type StreamState = { runId: string; answer: string } | null;
 
-// 过程中参考答案（2026-12-09）：面试间里独立的第二条 SSE 流，不占主对话流。
-// status=done 即文本定稿（幂等快路径直接回存档，或 run done 后的成品）；runId 仅 generating 时可取消。
-export type ReferenceState = {
-  questionIndex: number;
-  runId: string;
-  text: string;
-  status: "generating" | "done";
+// 过程中参考答案（2026-12-09 单题 / 2026-12-10 一键全部）：面试间里独立的第二条 SSE 流。
+// 事件驱动：progress(generating/done) 建条目翻状态，delta 按题号累加；定稿后由题单存档接管展示。
+export type ReferenceEntry = { text: string; status: "generating" | "done" };
+export type ReferenceMap = Record<number, ReferenceEntry>;
+// 一键全部的批次进度（current=正在生成的题号，-1=题间空隙；null=无活动批次）。
+export type ReferenceBatch = {
+  total: number;
+  done: number;
+  current: number;
 } | null;
 
 // 面试间的当前题号：以片段归档为准（segments[-1].index），无片段回退 current_index；

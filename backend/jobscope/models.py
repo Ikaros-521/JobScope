@@ -177,8 +177,9 @@ class InterviewTurnInput(RequestModel):
 
 
 class InterviewReferenceInput(RequestModel):
-    """过程中参考答案：对当前题（题单下标）按需生成，题目越界在端点判（要区分反问环节文案）。"""
-    question_index: int = Field(ge=0, le=500)
+    """过程中参考答案：question_index=单题（题单下标，越界/反问环节在端点判）；null=一键全部。
+    已有存档的题自动跳过（端点快路径 + worker 逐题兜底），重跑即断点续生成。"""
+    question_index: int | None = Field(default=None, ge=0, le=500)
 
 
 class PrepPlanGenerateInput(RequestModel):

@@ -1790,17 +1790,24 @@ def create_app(data_dir=None):
 
     @app.post('/api/interview/sessions/{session_id}/reference')
     def start_interview_reference(data: InterviewReferenceInput, session_id: str = PathParam(max_length=100)):
-        """过程中参考答案：按题生成、流式（复用既有 run 流端点）。幂等快路径：本题已
-        生成过直接回存档不起 run；生成中与对话轮互斥（worker 整包落库，并行会互相覆盖）。"""
+        """过程中参考答案：单题（question_index）或一键全部（null=题单全量逐题流式，
+        复用既有 run 流端点）。幂等快路径：目标题已有存档直接回 run_id=null 不起 run；
+        生成中与对话轮互斥（worker 整包落库，并行会互相覆盖）。"""
         session = get_session_or_404(session_id)
         if session['status'] not in ('ready', 'live') or not session.get('question_plan'):
             raise HTTPException(409, '该场次未在进行中，参考答案只在面试进行时提供')
         questions = (session['question_plan'] or {}).get('questions') or []
-        if not (0 <= data.question_index < len(questions)):
-            raise HTTPException(409, '当前没有可生成参考答案的题目（反问环节或题号越界）')
-        for segment in reversed(session['progress'].get('segments', [])):
-            if segment.get('index') == data.question_index and (segment.get('reference') or '').strip():
-                return dict(run_id=None, question_index=data.question_index, reference=segment['reference'])
+        if data.question_index is None:
+            # 一键全部：全部已存档才算快路径命中，缺哪道补哪道（worker 逐题再兜底跳过）
+            if all((item.get('reference') or '').strip() for item in questions):
+                return dict(run_id=None, question_index=None)
+        else:
+            if not (0 <= data.question_index < len(questions)):
+                raise HTTPException(409, '当前没有可生成参考答案的题目（反问环节或题号越界）')
+            stored = (questions[data.question_index].get('reference') or '').strip()
+            if stored:
+                return dict(run_id=None, question_index=data.question_index,
+                            reference=questions[data.question_index]['reference'])
         try:
             handle = interview_runs.start_reference(session, data.question_index)
         except ValueError as exc:

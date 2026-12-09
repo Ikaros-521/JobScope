@@ -12422,6 +12422,28 @@ mark.search-hit {
   gap: 10px;
   flex-wrap: wrap;
 }
+/* 题单页（ready）一键批量条与逐题入口：题单 li 内的紧凑参考答案块随题排布。 */
+.iv-plan-refbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.iv-ref-batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.iv-plan .iv-ref-card {
+  margin-top: 8px;
+}
+.iv-ref-li-btn {
+  min-height: 24px;
+  margin-top: 4px;
+}
 .iv-error {
   display: flex;
   align-items: center;

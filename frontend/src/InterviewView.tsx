@@ -36,7 +36,8 @@ import type {
 } from "./api";
 import type {
   StreamState,
-  ReferenceState,
+  ReferenceMap,
+  ReferenceBatch,
   RunProgress,
   ReportFeed,
   ReportFeedItem,
@@ -165,10 +166,13 @@ export default function InterviewView({
   const [experiences, setExperiences] = useState<ExperienceSummary[]>([]);
   const [selectedExperience, setSelectedExperience] = useState("");
   const [asrInstalled, setAsrInstalled] = useState(true);
-  // 过程中参考答案（2026-12-09）：独立的第二条 SSE 流，只挂当前题；不占 streamRef/awaitingReply，
-  // 不触发面试官「正在生成」气泡——这是候选人自己的学习动作，面试官看不见。
-  const [reference, setReference] = useState<ReferenceState>(null);
+  // 过程中参考答案（2026-12-09 单题 / 2026-12-10 一键全部）：独立的第二条 SSE 流；
+  // 不占 streamRef/awaitingReply，不触发面试官「正在生成」气泡——候选人自己的学习动作，面试官看不见。
+  // 状态完全由事件驱动（progress 建条目翻状态、delta 按题号累加），refMap 只承载流式中的条目。
+  const [reference, setReference] = useState<ReferenceMap>({});
+  const [refBatch, setRefBatch] = useState<ReferenceBatch>(null);
   const refStreamRef = useRef<EventSource | null>(null);
+  const refRunIdRef = useRef("");
   const streamRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   selectedRef.current = selected;
@@ -246,10 +250,11 @@ export default function InterviewView({
     setAwaitingReply(false);
   }, []);
 
-  // 参考答案流只关连接不清状态：定稿文本留在 reference 里供卡片展示（done 后由场次快照接管）。
+  // 参考答案流只关连接不清状态：定稿文本留在 refMap 里供卡片展示（done 后由题单存档接管）。
   const closeReferenceStream = useCallback(() => {
     refStreamRef.current?.close();
     refStreamRef.current = null;
+    refRunIdRef.current = "";
   }, []);
 
   // 待首装场次的 id：新建后先拉 planning 态场次当等待区；若 SSE done 抢先换装了题单，
@@ -268,15 +273,14 @@ export default function InterviewView({
         setMessages([]);
       }
       // 后台仍在跑（切走再回来）：重连事件流续播，无需用户操作。
-      // 参考答案 run（kind 分流）续接进参考答案卡，不进主对话流。
+      // 参考答案 run（kind 分流）续接进参考答案流，不进主对话流；进度全由重放事件重建。
       if (
         detail.active_run &&
         !detail.active_run.done &&
         streamRef.current === null
       ) {
         if (detail.active_run.kind === "reference") {
-          const index = currentQuestionIndex(detail.session);
-          if (index >= 0) attachReference(detail.active_run.run_id, index);
+          attachReference(detail.active_run.run_id);
         } else {
           attach(detail.active_run.run_id);
         }
@@ -417,55 +421,86 @@ export default function InterviewView({
     [closeStream, refreshSessions],
   );
 
-  // 参考答案流（2026-12-09）：事件骨架同主 attach，但状态只进 reference 卡——
-  // delta 累加当前题文本，done 换场次快照（segment 落了存档）并把卡置为定稿，
-  // error/cancelled/end 解锁并以服务端状态为准。重放幂等：delta 按 runId+题号折叠。
+  // 参考答案流（单题 / 一键全部同一套）：状态全由重放事件重建——progress(generating/done)
+  // 按题建条目翻状态并推进批次进度，delta 按题号累加；done 换场次快照（题单存档落定）。
+  // error/cancelled/end 清掉流式条目并以服务端状态为准（已落库的存档在 refMap 之外，不丢）。
   const attachReference = useCallback(
-    (runId: string, questionIndex: number) => {
+    (runId: string) => {
       closeReferenceStream();
-      setReference({
-        questionIndex,
-        runId,
-        text: "",
-        status: "generating",
-      });
+      refRunIdRef.current = runId;
       const source = openInterviewStream(runId, (event, data) => {
-        if (event === "delta") {
-          setReference((current) =>
-            current && current.questionIndex === questionIndex
-              ? { ...current, text: current.text + String(data.text ?? "") }
-              : current,
-          );
+        const index = Number(data.index ?? -1);
+        if (event === "progress" && data.stage === "reference") {
+          if (data.phase === "generating") {
+            setReference((current) =>
+              current[index]
+                ? current
+                : { ...current, [index]: { text: "", status: "generating" } },
+            );
+            setRefBatch({
+              total: Number(data.total ?? 0),
+              done: Number(data.done ?? 0),
+              current: index,
+            });
+          } else if (data.phase === "done") {
+            setReference((current) => {
+              const entry = current[index];
+              return entry
+                ? { ...current, [index]: { ...entry, status: "done" } }
+                : current;
+            });
+            setRefBatch((current) =>
+              current
+                ? {
+                    ...current,
+                    done: Number(data.done ?? current.done),
+                    current: -1,
+                  }
+                : current,
+            );
+          }
+          return;
+        }
+        if (event === "delta" && index >= 0) {
+          setReference((current) => {
+            const entry = current[index];
+            return entry
+              ? {
+                  ...current,
+                  [index]: { ...entry, text: entry.text + String(data.text ?? "") },
+                }
+              : current;
+          });
           return;
         }
         if (event === "done") {
           closeReferenceStream();
           const next = data.session as InterviewSession | undefined;
           if (next && next.id === selectedRef.current) setSession(next);
-          setReference((current) =>
-            current && current.questionIndex === questionIndex
-              ? { ...current, status: "done" }
-              : current,
-          );
+          setRefBatch(null);
           void refreshSessions();
           return;
         }
         if (event === "error") {
           closeReferenceStream();
-          setReference(null);
+          setReference({});
+          setRefBatch(null);
           setError(String(data.message ?? "参考答案生成失败"));
+          if (selectedRef.current) void loadSession(selectedRef.current);
           return;
         }
         if (event === "cancelled") {
           closeReferenceStream();
-          setReference(null);
+          setReference({});
+          setRefBatch(null);
           if (selectedRef.current) void loadSession(selectedRef.current);
           return;
         }
         if (event === "end") {
           // done 未达而流终止（服务重启等）：以服务端状态为准解锁。
           closeReferenceStream();
-          setReference(null);
+          setReference({});
+          setRefBatch(null);
           if (selectedRef.current) void loadSession(selectedRef.current);
         }
       });
@@ -473,7 +508,8 @@ export default function InterviewView({
         // 短暂网络故障由 EventSource 自动重连续播事件日志；致命断流（后端重启）就地解锁。
         if (source.readyState !== EventSource.CLOSED) return;
         closeReferenceStream();
-        setReference(null);
+        setReference({});
+        setRefBatch(null);
         setError("参考答案连接已中断，请重试");
         if (selectedRef.current) void loadSession(selectedRef.current);
       };
@@ -561,7 +597,8 @@ export default function InterviewView({
     (id: string) => {
       closeStream();
       closeReferenceStream();
-      setReference(null);
+      setReference({});
+      setRefBatch(null);
       tts.stop();
       pendingSpeakIdRef.current = "";
       setError("");
@@ -735,35 +772,32 @@ export default function InterviewView({
     }
   }
 
-  // ---- 过程中参考答案（2026-12-09）：按需生成当前题的参考答案，边生成边展示 ----
-  async function requestReference() {
-    if (!session || reference) return;
-    const index = currentQuestionIndex(session);
-    if (index < 0) return;
+  // ---- 过程中参考答案（2026-12-09 单题 / 2026-12-10 一键全部）----
+  // index 缺省=题单全量批量（考前备课）；单题用于面试中的当前题与题单逐题入口。
+  async function requestReference(index?: number) {
+    if (!session || refBatch) return;
+    if (index != null && index < 0) return;
     setError("");
     try {
-      const started = await requestInterviewReference(session.id, index);
+      const started = await requestInterviewReference(
+        session.id,
+        index ?? null,
+      );
       if (started.run_id === null) {
-        // 幂等快路径：本题已有存档，直接展示不起 run。
-        setReference({
-          questionIndex: index,
-          runId: "",
-          text: started.reference ?? "",
-          status: "done",
-        });
+        // 幂等快路径：目标已全部有存档，刷新场次让存档接管展示。
+        if (selectedRef.current) void loadSession(selectedRef.current);
         return;
       }
-      attachReference(started.run_id, index);
+      attachReference(started.run_id);
     } catch (err) {
       setError((err as Error).message);
     }
   }
 
   async function cancelReference() {
-    if (!reference || reference.status !== "generating" || !reference.runId)
-      return;
+    if (!refRunIdRef.current) return;
     try {
-      await cancelInterviewRun(reference.runId);
+      await cancelInterviewRun(refRunIdRef.current);
     } catch {
       /* 等服务端 cancelled 事件兜底 */
     }
@@ -1319,16 +1353,13 @@ export default function InterviewView({
                     onFinish={() => void finish()}
                     onStop={() => void stop()}
                     reference={reference}
+                    refBatch={refBatch}
                     storedReference={
                       refIndex >= 0
-                        ? (progress?.segments ?? []).find(
-                            (item) =>
-                              item.index === refIndex &&
-                              (item.reference ?? "").trim(),
-                          )?.reference ?? ""
+                        ? (plan?.questions[refIndex]?.reference ?? "")
                         : ""
                     }
-                    onGenerateReference={() => void requestReference()}
+                    onGenerateReference={(index) => void requestReference(index)}
                     onCancelReference={() => void cancelReference()}
                     threadRef={threadRef}
                     reportProgress={runProgress}
@@ -1360,7 +1391,6 @@ export default function InterviewView({
                   <ReportPanel
                     report={report ?? null}
                     persona={session.persona}
-                    segments={progress?.segments ?? []}
                     onRegenerate={() => void finish()}
                     busy={busy}
                     onDrillQuestion={

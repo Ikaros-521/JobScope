@@ -135,9 +135,10 @@ class InterviewManager:
             raise ValueError('当前场次正在生成，请等待完成或先停止')
         return handle
 
-    def start_reference(self, session, question_index):
-        """过程中按题生成参考答案。与对话轮/复盘同一互斥：worker 各持 session 快照
-        整包落库，并行跑会互相覆盖（慢写覆盖快写），不做并发放行。"""
+    def start_reference(self, session, question_index=None):
+        """过程中生成参考答案：question_index=None 为一键全部（考前题单页批量备课）。
+        与对话轮/复盘同一互斥：worker 各持 session 快照整包落库，并行跑会互相
+        覆盖（慢写覆盖快写），不做并发放行。"""
         handle, reused = self._start(session, kind='reference', target=self._reference_execute,
                                      args=(session, question_index))
         if reused:
@@ -306,31 +307,56 @@ class InterviewManager:
             segments.append(self._new_segment(progress.get('current_index', 0), questions))
         segments[-1].setdefault('answers', []).append(answer[:4000])
 
-    # ---- worker：参考答案 ----
+    # ---- worker：参考答案（单题 / 一键全部） ----
 
-    def _reference_execute(self, handle, session, question_index):
+    def _reference_execute(self, handle, session, question_index=None):
+        """question_index=None 表示一键全部：逐题顺序生成，progress 事件按题推进，
+        取消在题间边界生效（流中的取消丢弃半截文本，不落档）。
+
+        参考答案写进题单题目（question_plan.questions[i].reference），不碰复盘片段——
+        片段由对话轮按 verdict 逐个创建，_record_answer 固定归档到 segments[-1]，
+        预建片段会把开考后的回答全部串到最后一题的片段上。逐题完成即落库：中途取消/失败
+        保留已生成部分，重跑时已存档的题直接跳过（端点快路径同样按题跳过）。
+        """
         started = time.time()
         try:
             questions = (session.get('question_plan') or {}).get('questions') or []
-            question = questions[question_index]
-            segment = self._reference_segment(session, question_index)
-            # 同出题：线程级配置必须显式挂到当前 worker（含「分析」绑定与对话模型回落）。
-            with use_config(ModelSettings(self.repo).effective()):
-                text = generate_reference_answer(
-                    session['persona'], session['material'], question,
-                    answers=segment.get('answers'),
-                    previous_advice=self._drill_advice(session, segment),
-                    on_delta=lambda piece: handle.push('delta', dict(text=piece)),
-                    should_stop=handle.cancel.is_set, register_abort=handle.add_abort)
-            if not text.strip():
-                raise ValueError('参考答案生成结果为空')
-            segment['reference'] = text[:6000]
-            # 先落库再推送：done 带完整场次快照，断线/刷新重连即得最终态。
+            indices = list(range(len(questions))) if question_index is None else [question_index]
+            total = len(indices)
+            done = 0
+            for index in indices:
+                if handle.cancel.is_set():
+                    raise RunCancelled()
+                if (questions[index].get('reference') or '').strip():
+                    done += 1  # 重跑跳过已存档（端点快路径没拦住的并发窗口兜底）
+                    continue
+                question = questions[index]
+                handle.push('progress', dict(stage='reference', phase='generating', index=index,
+                                             done=done, total=total))
+                segment = self._segment_of(session, index)
+                # 同出题：线程级配置必须显式挂到当前 worker（含「分析」绑定与对话模型回落）。
+                with use_config(ModelSettings(self.repo).effective()):
+                    text = generate_reference_answer(
+                        session['persona'], session['material'], question,
+                        answers=(segment or {}).get('answers'),
+                        previous_advice=self._drill_advice(session, question),
+                        on_delta=lambda piece: handle.push('delta', dict(index=index, text=piece)),
+                        should_stop=handle.cancel.is_set, register_abort=handle.add_abort)
+                if handle.cancel.is_set():
+                    raise RunCancelled()  # 流中取消：半截文本不落档
+                if not text.strip():
+                    raise ValueError('参考答案生成结果为空')
+                question['reference'] = text[:6000]
+                done += 1
+                session = self.repo.save_interview_session(session)  # 逐题落库：已完成部分不因后续失败丢失
+                handle.push('progress', dict(stage='reference', phase='done', index=index,
+                                             done=done, total=total))
             session = self.repo.save_interview_session(session)
-            logger.info('模拟面试参考答案完成 session=%s 题号=%s 用时=%.0fs',
-                        session['id'], question_index, time.time() - started)
-            handle.push('done', dict(kind='reference', question_index=question_index,
-                                     reference=segment['reference'], session=session))
+            logger.info('模拟面试参考答案完成 session=%s 范围=%s 题数=%s 用时=%.0fs',
+                        session['id'], '全部' if question_index is None else f'第{question_index}题',
+                        total, time.time() - started)
+            # 先落库再推送：done 带完整场次快照，断线/刷新重连即得最终态。
+            handle.push('done', dict(kind='reference', question_index=question_index, session=session))
         except RunCancelled:
             handle.push('cancelled', dict(run_id=handle.id))
         except ValueError as exc:
@@ -348,22 +374,17 @@ class InterviewManager:
         finally:
             handle.finish()
 
-    def _reference_segment(self, session, question_index):
-        """定位（或补建）该题的复盘片段：参考答案与作答同片段归档，复盘据此展示留档。"""
-        progress = session['progress']
-        segments = progress.setdefault('segments', [])
-        for item in reversed(segments):
-            if item.get('index') == question_index and item.get('reviewable', False):
+    def _segment_of(self, session, index):
+        """该题已有的复盘片段（只读，不创建）：已答过的题带 answers 让参考答案补强而非重复。"""
+        for item in reversed(session['progress'].get('segments', [])):
+            if item.get('index') == index and item.get('reviewable', False):
                 return item
-        questions = (session.get('question_plan') or {}).get('questions') or []
-        segment = self._new_segment(question_index, questions)
-        segments.append(segment)
-        return segment
+        return None
 
     @staticmethod
-    def _drill_advice(session, segment):
-        """错题强化场：该题对应的上次失分档案建议（material.drills 按 segment.drill 下标）。"""
-        index = segment.get('drill')
+    def _drill_advice(session, question):
+        """错题强化场：该题对应的上次失分档案建议（题单题目带 drill → material.drills 下标）。"""
+        index = question.get('drill')
         if index is None:
             return ''
         drills = (session.get('material') or {}).get('drills') or []
@@ -389,6 +410,14 @@ class InterviewManager:
                                          should_stop=handle.cancel.is_set,
                                          on_progress=lambda data: handle.push('progress', data))
             stats = drill.compare_stats(report)  # 错题强化的纯计数对照；常规场次为 None 不落键
+            # 过程中参考答案留档：按题干文本回填进报告题目（报告题目与题单题目同源同文，
+            # 回填后前端复盘页直接读 item.reference，不依赖片段/题号对位）。
+            plan_refs = {(item.get('question') or ''): item.get('reference')
+                         for item in (session.get('question_plan') or {}).get('questions') or []}
+            for entry in report.get('questions') or []:
+                ref = plan_refs.get(entry.get('question', ''))
+                if ref:
+                    entry['reference'] = ref
             session['report'] = dict(report, reviewed=len(segments), generated_at=now(),
                                      **(dict(drill_stats=stats) if stats else {}))
             session['status'] = 'done'

@@ -600,7 +600,7 @@ def test_interview_respects_channel_output_budget(client, monkeypatch):
     assert session['status'] == 'ready'
     assert budgets == [5000]  # 渠道自定义生效，而非默认 PLAN_MAX_TOKENS=32000
 
-# ---- 过程中参考答案（2026-12-09）：按题生成 / 流式 / 落片段留档 / 与对话轮互斥 ----
+# ---- 过程中参考答案（2026-12-09 单题 / 2026-12-10 一键全部）：流式 / 落题单存档 / 与对话轮互斥 ----
 
 def patch_reference(monkeypatch, text='**答题思路**：先讲结果再讲路径。\n\n**示范回答**：我在会员项目里把转化提升了 12%。'):
     def fake_generate(persona, material, question, *, answers=None, previous_advice='',
@@ -637,9 +637,8 @@ def test_reference_run_streams_and_archives(client, monkeypatch):
     assert kinds[0] == 'start' and 'delta' in kinds and kinds[-1] == 'done'
     done = handle.events[-1][1]
     assert done['kind'] == 'reference' and done['question_index'] == 0
-    assert '示范回答' in done['reference']
-    # 先落库再推送：done 带的场次快照里片段已有存档
-    assert '示范回答' in done['session']['progress']['segments'][-1]['reference']
+    # 先落库再推送：done 带的场次快照里题单已有存档（存题单不碰片段，_record_answer 归档不受影响）
+    assert '示范回答' in done['session']['question_plan']['questions'][0]['reference']
     # 幂等快路径：已生成过直接回存档，不再起 run
     again = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
     assert again.status_code == 200
@@ -726,3 +725,103 @@ def test_reference_rejected_after_finish(client, monkeypatch):
     assert client.post(
         f"/api/interview/sessions/{data['session_id']}/reference", json=dict(question_index=0)
     ).status_code == 409
+
+
+def test_reference_batch_generates_all(client, monkeypatch):
+    """一键全部（question_index=null）：ready 态即可批量（考前题单页备课）。
+    逐题顺序生成，progress 事件按题推进（generating/done 各一次），全部落题单存档；
+    全部已存档后批量快路径命中，不再起 run。"""
+    data = create_session(client, monkeypatch)
+    calls = {'n': 0}
+
+    def fake_generate(persona, material, question, *, answers=None, previous_advice='',
+                      on_delta=None, should_stop=None, register_abort=None):
+        calls['n'] += 1
+        text = f'**示范回答**：第 {calls["n"]} 题参考。'
+        if on_delta:
+            on_delta(text)
+        return text
+
+    monkeypatch.setattr('jobscope.interview_runs.generate_reference_answer', fake_generate)
+    started = client.post(f"/api/interview/sessions/{data['session_id']}/reference",
+                          json=dict(question_index=None))
+    assert started.status_code == 200, started.text
+    run_id = started.json()['run_id']
+    assert run_id
+    join_run(client, run_id)
+    handle = client.app.state.interview_runs.get(run_id)
+    phases = [(payload.get('phase'), payload.get('index')) for kind, payload in handle.events
+              if kind == 'progress']
+    assert phases == [('generating', 0), ('done', 0), ('generating', 1), ('done', 1)]
+    assert calls['n'] == 2
+    questions = client.get(f"/api/interview/sessions/{data['session_id']}").json()['session']['question_plan']['questions']
+    assert '第 1 题参考' in questions[0]['reference']
+    assert '第 2 题参考' in questions[1]['reference']
+    again = client.post(f"/api/interview/sessions/{data['session_id']}/reference",
+                        json=dict(question_index=None))
+    assert again.status_code == 200
+    assert again.json()['run_id'] is None
+
+
+def test_reference_batch_skips_archived(client, monkeypatch):
+    """批量重跑=断点续生成：已有存档的题跳过（不重复调模型、不覆盖原存档），只补缺失的。"""
+    data = create_session(client, monkeypatch)
+    patch_reference(monkeypatch)
+    first = client.post(f"/api/interview/sessions/{data['session_id']}/reference",
+                        json=dict(question_index=0))
+    join_run(client, first.json()['run_id'])
+    calls = {'n': 0}
+
+    def fake_generate(persona, material, question, *, answers=None, previous_advice='',
+                      on_delta=None, should_stop=None, register_abort=None):
+        calls['n'] += 1
+        return f'补充答案 {calls["n"]}'
+
+    monkeypatch.setattr('jobscope.interview_runs.generate_reference_answer', fake_generate)
+    batch = client.post(f"/api/interview/sessions/{data['session_id']}/reference",
+                        json=dict(question_index=None))
+    join_run(client, batch.json()['run_id'])
+    assert calls['n'] == 1  # 只补了第 1 题
+    questions = client.get(f"/api/interview/sessions/{data['session_id']}").json()['session']['question_plan']['questions']
+    assert '示范回答' in questions[0]['reference']  # 原存档未被覆盖
+    assert '补充答案' in questions[1]['reference']
+
+
+def test_reference_batch_conflicts_with_turn(client, monkeypatch):
+    """批量进行中提交回答 409（互斥同单题：worker 整包落库，并行会互相覆盖）。"""
+    import threading
+    data = create_session(client, monkeypatch)
+    gate = threading.Event()
+
+    def slow_generate(persona, material, question, *, answers=None, previous_advice='',
+                      on_delta=None, should_stop=None, register_abort=None):
+        gate.wait(5)
+        return '正文'
+
+    monkeypatch.setattr('jobscope.interview_runs.generate_reference_answer', slow_generate)
+    started = client.post(f"/api/interview/sessions/{data['session_id']}/reference",
+                          json=dict(question_index=None))
+    assert started.status_code == 200
+    time.sleep(0.2)  # 等 worker 进入阻塞
+    assert client.post(f"/api/interview/sessions/{data['session_id']}/runs",
+                       json=dict(answer='我的回答')).status_code == 409
+    gate.set()
+    join_run(client, started.json()['run_id'])
+
+
+def test_report_carries_reference_archive(client, monkeypatch):
+    """报告生成时按题干把参考答案留档回填进报告题目（复盘页直接读 item.reference，不依赖题号对位）。"""
+    data = open_live_session(client, monkeypatch)
+    patch_reference(monkeypatch)
+    session_id = data['session_id']
+    ref = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
+    join_run(client, ref.json()['run_id'])
+    turn = client.post(f"/api/interview/sessions/{session_id}/runs",
+                       json=dict(answer='我做过会员项目，提升了 12%'))
+    join_run(client, turn.json()['run_id'])
+    patch_report(monkeypatch)
+    finished = client.post(f"/api/interview/sessions/{session_id}/finish", json={})
+    join_run(client, finished.json()['run_id'])
+    report = client.get(f"/api/interview/sessions/{session_id}").json()['session']['report']
+    assert report['questions'], report
+    assert report['questions'][0]['reference'].startswith('**答题思路**')

@@ -2,8 +2,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { Markdown } from "../chat/Markdown";
-import type { InterviewMessage, InterviewSession } from "../api";
-import type { ReferenceState, RunProgress, ReportFeed } from "./shared";
+import type {
+  InterviewMessage,
+  InterviewPlanQuestion,
+  InterviewSession,
+} from "../api";
+import type {
+  ReferenceBatch,
+  ReferenceEntry,
+  ReferenceMap,
+  RunProgress,
+  ReportFeed,
+} from "./shared";
 import {
   STATUS_NAMES,
   SOURCE_NAMES,
@@ -89,27 +99,24 @@ export function PlanningWait({ session }: { session: InterviewSession }) {
     </div>
   );
 }
-// 过程中参考答案卡（2026-12-09）：挂在当前题（最后一条面试官气泡）下方。
-// 生成中流式展开可停止；定稿常驻展开；有存档（切题回来/刷新后）折叠可回看。
+// 过程中参考答案块（2026-12-09 单题 / 2026-12-10 一键全部共用）：details 折叠卡。
+// 生成中自动展开流式文本（可停止）；定稿/存档折叠可回看。挂当前题气泡下方与题单逐题两处。
 // 面试官上下文不含这份内容（后端不进对话消息），「只给自己看」是真实承诺不是话术。
-function ReferenceCard({
-  reference,
+function ReferenceBlock({
+  entry,
   stored,
   onGenerate,
   onCancel,
 }: {
-  reference: ReferenceState;
+  entry: ReferenceEntry | undefined;
   stored: string;
-  onGenerate: () => void;
-  onCancel: () => void;
+  onGenerate?: () => void;
+  onCancel?: () => void;
 }) {
-  const generating = reference?.status === "generating";
-  const text = reference?.text || stored;
+  const generating = entry?.status === "generating";
+  const text = entry?.text || stored;
   return (
-    <details
-      className="iv-ref-card"
-      open={generating || reference?.status === "done"}
-    >
+    <details className="iv-ref-card" open={generating}>
       <summary>
         <span className="iv-topic">参考答案</span>
         <span className="tiny-label">只给自己看 · 面试官看不到</span>
@@ -124,34 +131,75 @@ function ReferenceCard({
               </div>
             )}
             {text && <Markdown content={text} />}
-            <button
-              type="button"
-              className="button secondary small"
-              onClick={onCancel}
-            >
-              <Icon name="stop" size={14} />
-              停止生成
-            </button>
+            {onCancel && (
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={onCancel}
+              >
+                <Icon name="stop" size={14} />
+                停止生成
+              </button>
+            )}
           </div>
         ) : text ? (
           <Markdown content={text} />
         ) : (
-          <div className="iv-ref-empty">
-            <span className="tiny-label">
-              这道题不会？生成一份可照着学的参考答案（答题思路 + 示范回答 + 追问预案）。
-            </span>
-            <button
-              type="button"
-              className="button secondary small"
-              onClick={onGenerate}
-            >
-              <Icon name="book" size={14} />
-              生成本题参考答案
-            </button>
-          </div>
+          onGenerate && (
+            <div className="iv-ref-empty">
+              <span className="tiny-label">
+                这道题不会？生成一份可照着学的参考答案（答题思路 + 示范回答 + 追问预案）。
+              </span>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={onGenerate}
+              >
+                <Icon name="book" size={14} />
+                生成本题参考答案
+              </button>
+            </div>
+          )
         )}
       </div>
     </details>
+  );
+}
+// 题单逐题入口（ready 态题单页）：有存档或在生成 → 折叠卡；都没有 → 紧凑生成入口（批量中禁用）。
+function PlanItemReference({
+  index,
+  question,
+  entry,
+  batch,
+  onGenerate,
+  onCancel,
+}: {
+  index: number;
+  question: InterviewPlanQuestion;
+  entry: ReferenceEntry | undefined;
+  batch: ReferenceBatch;
+  onGenerate: (index?: number) => void;
+  onCancel: () => void;
+}) {
+  if (!entry && !(question.reference ?? "").trim()) {
+    return (
+      <button
+        type="button"
+        className="text-button iv-ref-li-btn"
+        disabled={Boolean(batch)}
+        onClick={() => onGenerate(index)}
+      >
+        <Icon name="book" size={13} />
+        参考答案
+      </button>
+    );
+  }
+  return (
+    <ReferenceBlock
+      entry={entry}
+      stored={question.reference ?? ""}
+      onCancel={entry?.status === "generating" ? onCancel : undefined}
+    />
   );
 }
 
@@ -170,6 +218,7 @@ export function RoomPanel({
   onFinish,
   onStop,
   reference,
+  refBatch,
   storedReference,
   onGenerateReference,
   onCancelReference,
@@ -198,9 +247,10 @@ export function RoomPanel({
   onSend: (override?: string) => void;
   onFinish: () => void;
   onStop: () => void;
-  reference: ReferenceState;
+  reference: ReferenceMap;
+  refBatch: ReferenceBatch;
   storedReference: string;
-  onGenerateReference: () => void;
+  onGenerateReference: (index?: number) => void;
   onCancelReference: () => void;
   threadRef: React.RefObject<HTMLDivElement | null>;
   reportProgress: RunProgress;
@@ -218,9 +268,9 @@ export function RoomPanel({
   answerRef.current = answer;
   const autoSendRef = useRef(autoSendVoice);
   autoSendRef.current = autoSendVoice;
-  // 参考答案生成中同样挡「自动提交/提交回答」（后端互斥，提前拦住少一次 409）；
+  // 参考答案生成中（单题或批量）同样挡「自动提交/提交回答/开始面试」（后端互斥，提前拦住少一次 409）；
   // 打字与语音录入不挡——边读参考答案边拟自己的回答正是这个功能的使用姿势。
-  const referenceBusy = reference?.status === "generating";
+  const referenceBusy = refBatch !== null;
   const busyRef = useRef(busy || awaitingReply || referenceBusy);
   busyRef.current = busy || awaitingReply || referenceBusy;
 
@@ -253,8 +303,10 @@ export function RoomPanel({
     (ready || session.status === "live");
   // 参考答案卡只挂面试进行中的当前题（未开考/反问环节不出现）。
   const refIndex = session.status === "live" ? currentQuestionIndex(session) : -1;
-  const currentReference =
-    reference && reference.questionIndex === refIndex ? reference : null;
+  // 题单页（ready）一键批量的存档计数：全部就绪不再露出批量按钮。
+  const storedCount = plan
+    ? plan.questions.filter((item) => (item.reference ?? "").trim()).length
+    : 0;
   return (
     <div className="interview-room">
       <div className="interview-room-head">
@@ -319,9 +371,56 @@ export function RoomPanel({
                   <span className="iv-topic">{item.topic}</span>
                   <span className="iv-source">{sourceName(item)}</span>
                   <p>{item.question}</p>
+                  <PlanItemReference
+                    index={index}
+                    question={item}
+                    entry={reference[index]}
+                    batch={refBatch}
+                    onGenerate={onGenerateReference}
+                    onCancel={onCancelReference}
+                  />
                 </li>
               ))}
             </ol>
+            <div className="iv-plan-refbar">
+              {refBatch ? (
+                <span className="iv-ref-batch" role="status" aria-live="polite">
+                  <span className="spinner" />
+                  参考答案 {refBatch.done}/{refBatch.total}
+                  {refBatch.current >= 0
+                    ? ` · 正在生成第 ${refBatch.current + 1} 题`
+                    : " · 准备下一题"}
+                  …
+                </span>
+              ) : (
+                <span className="tiny-label">
+                  {storedCount > 0 && storedCount >= total
+                    ? `全部 ${storedCount} 题已备好参考答案，展开即可预读`
+                    : "不会的题可先让教练备好参考答案，开考前当场学"}
+                </span>
+              )}
+              {refBatch ? (
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={onCancelReference}
+                >
+                  <Icon name="stop" size={14} />
+                  停止生成
+                </button>
+              ) : storedCount < total ? (
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => onGenerateReference()}
+                  title="逐题流式生成全套参考答案（已生成的自动跳过），生成中可停止"
+                >
+                  <Icon name="book" size={14} />
+                  一键生成全部参考答案
+                  {storedCount > 0 ? `（已生成 ${storedCount}）` : ""}
+                </button>
+              ) : null}
+            </div>
             <div className="iv-plan-note">
               {drilling
                 ? "错题强化：每道题是一道错题的变式题，面试官会盯住你上次没答到位的地方追问（面试中不提示）；复盘时逐题对照上次。"
@@ -332,7 +431,14 @@ export function RoomPanel({
                 出题模型暂时不可用，本场按原题重问——追问仍会对准上次失分点。
               </p>
             )}
-            <button className="button primary" onClick={() => onSend()}>
+            <button
+              className="button primary"
+              disabled={referenceBusy}
+              onClick={() => onSend()}
+              title={
+                referenceBusy ? "参考答案生成中，等它完成或先停止" : undefined
+              }
+            >
               <Icon name="mic" size={16} />
               开始面试
             </button>
@@ -416,10 +522,10 @@ export function RoomPanel({
           </div>
         )}
         {refIndex >= 0 && (
-          <ReferenceCard
-            reference={currentReference}
+          <ReferenceBlock
+            entry={reference[refIndex]}
             stored={storedReference}
-            onGenerate={onGenerateReference}
+            onGenerate={() => onGenerateReference(refIndex)}
             onCancel={onCancelReference}
           />
         )}
