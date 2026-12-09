@@ -147,3 +147,45 @@ def test_asr_transcribe_endpoint(client, tmp_path, monkeypatch):
                             headers={'Content-Length': str(25 * 1024 * 1024 + 1)},
                             content=b'0')
     assert too_large.status_code == 413 and '25 MB' in too_large.json()['detail']
+
+
+def test_transcribe_lazy_limits_stop_tail_and_keep_prefix(monkeypatch):
+    """转写达量即停（2026-12-09 B3）：生成器消费计数证明尾部不再转写；
+    保留前缀与「全部转完再截」逐字一致；on_segment 逐段回调带累计字数。"""
+    from types import SimpleNamespace
+
+    from jobscope import asr
+
+    yielded = []
+
+    class _Info:
+        duration = 61.5
+
+    def fake_transcribe(path, language, vad_filter, initial_prompt):
+        def gen():
+            for index in range(600):
+                yielded.append(index)
+                yield SimpleNamespace(start=float(index), end=index + 1.0,
+                                      text=f'第{index}段内容')
+        return gen(), _Info()
+
+    monkeypatch.setattr(asr, 'get_model', lambda size=None: SimpleNamespace(transcribe=fake_transcribe))
+
+    seen = []
+
+    def on_segment(item, total_chars):
+        seen.append((item['start'], total_chars))
+
+    limited_segments, limited_text, duration = asr.transcribe(
+        'x.mp4', on_segment=on_segment, max_chars=40, max_segments=5)
+    assert len(yielded) == 5, f'达量后仍在转写尾部：消费了 {len(yielded)} 段'
+    assert len(limited_segments) == 5 and duration == 61.5
+    assert limited_text == ''.join(f'第{i}段内容' for i in range(5))
+    assert seen[0] == (0.0, 5) and len(seen) == 5
+
+    # 与不设限的完整转写比对：前缀逐字一致（截停只省尾部，不改口径）。
+    yielded.clear()
+    full_segments, full_text, _ = asr.transcribe('x.mp4')
+    assert len(yielded) == 600
+    assert full_text.startswith(limited_text)
+    assert full_segments[:5] == limited_segments

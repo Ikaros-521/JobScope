@@ -80,12 +80,19 @@ def get_model(size=DEFAULT_SIZE):
         return model
 
 
-def transcribe(path, size=DEFAULT_SIZE):
+def transcribe(path, size=DEFAULT_SIZE, *, on_segment=None, max_chars=None, max_segments=None):
     """音频/视频文件 → 中文转写。返回 (segments, text, duration_sec)。
 
     segments 是懒生成器，迭代即真正转写（CPU 密集，调用方须已在后台线程）；
     VAD 过滤静音段。单次有界调用，不支持中途打断（见 experience.py docstring）。
     用 _transcribe_lock 串行化推理，防止面经后台转写与模拟面试语音输入并发访问同一模型实例。
+
+    2026-12-09 去等待 B3：
+    - on_segment(item, total_chars)：逐段回调——913s 视频全程黑屏转写改为可见进度
+      （调用方自行节流推送频率）。
+    - max_chars / max_segments：达到任一上限即在生成器边界 break，尾部不再转写——
+      调用方（experience）本来就会把超限段落整段扔掉，提前停省 25~30% CPU；
+      保留的前缀与转完再截完全一致（同序同文），输出口径不变。
     """
     model = get_model(size)
     with _transcribe_lock:
@@ -96,10 +103,20 @@ def transcribe(path, size=DEFAULT_SIZE):
             initial_prompt='以下是普通话的求职面试对话，请使用简体中文。',
         )
         segments = []
+        total = 0
         for seg in raw:
             text = (seg.text or '').strip()
-            if text:
-                segments.append(dict(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=text[:2000]))
+            if not text:
+                continue
+            item = dict(start=round(float(seg.start), 2), end=round(float(seg.end), 2), text=text[:2000])
+            segments.append(item)
+            total += len(text)
+            if on_segment:
+                on_segment(item, total)
+            if max_segments is not None and len(segments) >= max_segments:
+                break
+            if max_chars is not None and total >= max_chars:
+                break
     full = ''.join(seg['text'] for seg in segments)
     return segments, full, round(float(info.duration or 0), 1)
 

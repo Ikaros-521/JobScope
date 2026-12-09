@@ -212,7 +212,8 @@ FAKE_MARKDOWN = '## 公司与岗位概况\n字节后端。\n\n## 提问清单\n-
 
 def patch_full_pipeline(monkeypatch, *, on_delta_text=('第一段。', '第二段。')):
     monkeypatch.setattr('jobscope.asr.available', lambda: True)
-    monkeypatch.setattr('jobscope.asr.transcribe', lambda path, size='small': FAKE_ASR)
+    monkeypatch.setattr('jobscope.asr.transcribe',
+                        lambda path, size='small', **kwargs: FAKE_ASR)
 
     def fake_fetch(aweme_id, out_path, data_dir=None):
         out_path.parent.mkdir(parents=True, exist_ok=True)

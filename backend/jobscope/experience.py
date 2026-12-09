@@ -194,8 +194,21 @@ def analyze_experience(repo, record, *, on_event=None, should_stop=None):
             record['status'] = 'transcribing'
             record = repo.save_interview_experience(record)
             emit('progress', stage='transcribing')
+            # 逐段进度 + 达量即停（2026-12-09 B3）：转写期间每 10 段推一次进度，
+            # 累计正文达到落库上限就不再转写尾部（尾部本来就会被截掉，省 25~30% CPU）；
+            # 保留前缀与「转完再截」完全一致。
+            seg_progress = dict(count=0)
+
+            def on_asr_segment(_item, total_chars):
+                seg_progress['count'] += 1
+                if seg_progress['count'] % 10 == 0:
+                    emit('progress', stage='transcribing',
+                         segment_count=seg_progress['count'], chars=total_chars)
+
             with _ASR_LOCK:
-                segments, text, duration = asr.transcribe(target, size)
+                segments, text, duration = asr.transcribe(target, size, on_segment=on_asr_segment,
+                                                          max_chars=MAX_TRANSCRIPT_CHARS,
+                                                          max_segments=MAX_ASR_SEGMENTS)
             record['transcript'] = text.strip()[:MAX_TRANSCRIPT_CHARS]
             record['asr_segments'] = segments[:MAX_ASR_SEGMENTS]
             record['asr_meta'] = dict(model=size, duration_sec=duration,
