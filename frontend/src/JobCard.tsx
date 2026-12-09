@@ -14,20 +14,14 @@ export const sourceNames: Record<string, string> = {
   cninfo: "巨潮资讯",
 };
 
-const PIPELINE_NAMES: Record<string, string> = {
-  interested: "意向",
-  applied: "已投递",
-  interviewing: "面试中",
-  offer: "Offer",
-  archived: "归档",
-};
+// 管线状态名走共享元数据（2026-12-09 B4）：此前与 FavoritesView/TodayView 各持一份复制。
+import { PIPELINE_NAMES, isDueOverdue } from "./jobs/pipelineMeta";
 
 // 决策信息行（2026-12-06 批次 2 + 尾项）：适配分/可靠度来自最新报告（有才显示，「没出分」
 // 不伪装）；完整 JD 无报告时给规则版「词项 命中/总数」预览；仅列表摘要显示「待补JD」；
 // 管线状态来自岗位自身字段。分数是主观参考——title 里写明，不是录用概率。
 function DecisionSignals({ item }: { item: Job }) {
-  const dueOverdue =
-    item.pipeline_due && item.pipeline_due < new Date().toISOString().slice(0, 10);
+  const dueOverdue = isDueOverdue(item.pipeline_due);
   const any =
     item.analysis_score != null ||
     item.reliability_score != null ||

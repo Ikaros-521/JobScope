@@ -45,30 +45,9 @@ const taskStatusNames: Record<string, string> = {
   identity_pending: "待确认主体",
 };
 
-// 机会管线（2026-11-17）：收藏篮子上的投递跟进状态，顺序即推进方向。
-// 与收藏共用一个篮子：给未收藏岗位设状态会自动收藏；取消收藏即移出管线（后端语义）。
-// 岗位详情页（App.tsx）与今日概览共用这套状态字典。
-export const PIPELINE_ORDER = [
-  "interested",
-  "applied",
-  "interviewing",
-  "offer",
-  "archived",
-] as const;
-export const PIPELINE_NAMES: Record<string, string> = {
-  interested: "意向",
-  applied: "已投递",
-  interviewing: "面试中",
-  offer: "Offer",
-  archived: "归档",
-};
-// 截止日逾期按本地日历日判断（用户视角的「今天」），与后端 UTC 口径只在跨日零点附近有差异。
-export function isDueOverdue(due: string | null | undefined) {
-  if (!due) return false;
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  return due < today;
-}
+// 机会管线元数据已抽到 jobs/pipelineMeta（2026-12-09 B4）：JobResearch 值导入这里
+// 曾把整个视图拖进首包，现在各视图直接从常量模块取，不再经过本视图转发。
+import { PIPELINE_ORDER, PIPELINE_NAMES, isDueOverdue } from "./jobs/pipelineMeta";
 type PipelineFilter = "" | "tracked" | (typeof PIPELINE_ORDER)[number];
 const PIPELINE_FILTERS: { id: PipelineFilter; label: string }[] = [
   { id: "", label: "全部收藏" },

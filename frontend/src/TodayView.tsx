@@ -24,13 +24,8 @@ import type { BasicModeTarget } from "./AgentQuickEntry";
 // 这一页把每天真正要做的事拉到眼前：到期/逾期的投递待办、超期未跟进、近 7 天新岗位、
 // 采集近况与备份提醒。全部只读本机数据，不发起联网采集；具体操作仍落回对应工作区。
 
-const PIPELINE_NAMES: Record<string, string> = {
-  interested: "意向",
-  applied: "已投递",
-  interviewing: "面试中",
-  offer: "Offer",
-  archived: "归档",
-};
+// 管线状态名走共享元数据（2026-12-09 B4）：此前与 FavoritesView/JobCard 各持一份复制。
+import { PIPELINE_NAMES } from "./jobs/pipelineMeta";
 const TASK_STATUS_NAMES: Record<string, string> = {
   running: "进行中",
   pending: "等待中",

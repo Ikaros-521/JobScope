@@ -42,7 +42,7 @@ import { useJobDetail } from "./jobs/useJobDetail";
 import { jobQuery, needsFullJd, transportNames } from "./jobs/shared";
 import { quickAnalyzeJob } from "./jobs/quickAnalyze";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
-import { PIPELINE_NAMES, PIPELINE_ORDER, isDueOverdue } from "./FavoritesView";
+import { PIPELINE_NAMES, PIPELINE_ORDER, isDueOverdue } from "./jobs/pipelineMeta";
 import { AnalysisView, AnalyzeProgress } from "./AnalysisView";
 import { navigateTabs } from "./tabNavigation";
 import { Icon } from "./Icon";
@@ -348,7 +348,7 @@ export function JobResearch({
   // 筛选记忆恢复（批次 3 D10）：首查用记忆条件；无记忆时条件为空即等同默认首查。
   useEffect(() => {
     if (!active) return;
-    let stored: Partial<JobFilters> | null = null;
+    let stored: Partial<JobFilters> | null;
     try {
       stored = JSON.parse(
         localStorage.getItem("jobscope-jobs-filters-v2") || "null",
