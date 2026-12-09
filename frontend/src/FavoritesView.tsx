@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   api,
   date,
@@ -695,6 +701,45 @@ export function FavoritesView({
       await load();
       onChange();
     });
+  // 键盘流（2026-12-09 B4 补齐，与岗位档案列表同款）：列表容器获焦后 ↑↓ 高亮、
+  // Enter 打开岗位、S 切换收藏（收藏夹里 S=移出管线）。只在事件目标为容器自身时生效。
+  const favListRef = useRef<HTMLDivElement | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState(-1);
+  useEffect(() => {
+    setKeyboardIndex(-1);
+  }, [jobs]);
+  useEffect(() => {
+    if (keyboardIndex < 0) return;
+    favListRef.current?.children[keyboardIndex]?.scrollIntoView({
+      block: "nearest",
+    });
+  }, [keyboardIndex]);
+  function handleListKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget || jobs.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setKeyboardIndex((current) => {
+        if (event.key === "ArrowDown")
+          return Math.min(current + 1, jobs.length - 1);
+        return current <= 0 ? 0 : current - 1;
+      });
+      return;
+    }
+    if (keyboardIndex < 0 || keyboardIndex >= jobs.length) return;
+    const item = jobs[keyboardIndex];
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onOpenJob(item.id);
+    } else if (
+      (event.key === "s" || event.key === "S") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      toggleStar(item);
+    }
+  }
   const toggleStar = (item: Job) =>
     run(`star-${item.id}`, async () => {
       const result = await patchJobs([item.id], { starred: !item.starred });
@@ -954,13 +999,20 @@ export function FavoritesView({
             </p>
           </div>
         ) : (
-          <div className={`job-list${busy === "filter" ? " refreshing" : ""}`}>
-            {jobs.map((item) => (
+          <div
+            ref={favListRef}
+            className={`job-list${busy === "filter" ? " refreshing" : ""}`}
+            tabIndex={0}
+            aria-label="收藏列表（↑↓ 选择，Enter 打开岗位，S 切换收藏；方向键在列表获得焦点后生效）"
+            onKeyDown={(event) => handleListKeyDown(event)}
+          >
+            {jobs.map((item, index) => (
               <JobCard
                 key={item.id}
                 item={item}
                 compact
                 selected={false}
+                keyboardFocus={index === keyboardIndex}
                 checked={selectedIds.has(item.id)}
                 busy={
                   busy.startsWith(`star-${item.id}`) ||
