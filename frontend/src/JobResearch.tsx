@@ -9,6 +9,7 @@ import {
   relativeDays,
   patchJobs,
   startCompanyResearch,
+  getTask,
   getBackfillStatus,
   startReliabilityBackfill,
   startAnalyzeBackfill,
@@ -650,6 +651,30 @@ export function JobResearch({
       event.preventDefault();
       onStar();
     }
+  }
+
+  // 完整JD后台读取的任务收尾轮询（2026-12-09 B5）：最长约 2 分钟；终态提示后
+  // 原位刷新详情与列表（代次守卫防换岗串台）。
+  async function pollDetailTask(taskId: string, jobId: string, generation: number) {
+    for (let round = 0; round < 80; round += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const wrapped = await getTask(taskId).catch(() => null);
+      const task = wrapped?.task;
+      if (!task) continue;
+      if (task.status !== "running" && task.status !== "pending") {
+        if (taskSucceeded(task)) toast(task.message);
+        else failedTaskToast(task, "完整职责读取");
+        break;
+      }
+    }
+    await Promise.all([
+      generation === jobGeneration.current
+        ? loadDetail(jobId)
+        : Promise.resolve(),
+      loadJobs(),
+      refreshMetadata(),
+    ]);
+    if (generation === jobGeneration.current) setAnalysis(null);
   }
 
   const extraFilterCount = [
@@ -1693,18 +1718,10 @@ export function JobResearch({
                             const result = await post<{ task: Task; job: Job }>(
                               `/jobs/${encodeURIComponent(id)}/detail`,
                             );
-                            if (taskSucceeded(result.task))
-                              toast(result.task.message);
-                            else failedTaskToast(result.task, "完整职责读取");
-                            await Promise.all([
-                              generation === jobGeneration.current
-                                ? loadDetail(id)
-                                : Promise.resolve(),
-                              loadJobs(),
-                              refreshMetadata(),
-                            ]);
-                            if (generation === jobGeneration.current)
-                              setAnalysis(null);
+                            // 后台读取（2026-12-09 B5）：响应立即返回 running 任务，
+                            // 按钮不再卡 3~30s；轮询收尾（与收藏页反查同款管线）后原位刷新。
+                            toast("已开始后台读取完整职责，完成后档案自动更新");
+                            void pollDetailTask(result.task.id, id, generation);
                           })
                         }
                       >

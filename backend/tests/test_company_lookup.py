@@ -1,5 +1,6 @@
 """Company web lookup tests driven by a fake tab: no socket, no Chrome, no DrissionPage import."""
 import json
+import time
 import sys
 from pathlib import Path
 
@@ -231,12 +232,26 @@ def test_endpoint_persists_snapshots_and_dedupes_repeats(tmp_path, monkeypatch):
     monkeypatch.setattr(company_lookup, 'collect',
                         lambda channel, company, *, browser_module, data_dir=None: completed(cards))
     with TestClient(create_app(tmp_path)) as client:
+        repo = client.app.state.repo
+        # 后台快查（2026-12-09 B5）：响应立即返回 running 任务，轮询到终态后从任务
+        # 载荷取卡片；证据在 execute_lookup 内按 identity 去重落库。
+        def awaited(response):
+            task_id = response['task']['id']
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                task = repo.task(task_id)
+                if task['status'] not in ('running', 'pending'):
+                    return task
+                time.sleep(0.02)
+            raise AssertionError(f'快查任务未收尾：{repo.task(task_id)}')
+
         first = client.post('/api/company/lookup', json={'channel': 'tyc', 'company': '甲科技'}).json()
-        assert first['task']['status'] == 'completed' and first['task']['count'] == 1
-        assert first['cards'][0]['name'] == '甲科技有限公司'
+        first_task = awaited(first)
+        assert first_task['status'] == 'completed' and first_task['count'] == 1
+        assert first_task['cards'][0]['name'] == '甲科技有限公司'
         # 第二次查询走同一条 identity 去重，不产生重复证据。
         second = client.post('/api/company/lookup', json={'channel': 'tyc', 'company': ' 甲科技 '}).json()
-        assert second['task']['count'] == 1
+        assert awaited(second)['count'] == 1
     with Repository(tmp_path).connection() as conn:
         rows = conn.execute("SELECT payload FROM evidence WHERE company='甲科技有限公司'").fetchall()
     assert len(rows) == 1
@@ -250,9 +265,16 @@ def test_endpoint_keeps_failed_statuses_in_the_task_record(tmp_path, monkeypatch
     monkeypatch.setattr(company_lookup, 'collect',
                         lambda channel, company, *, browser_module, data_dir=None: outcome)
     with TestClient(create_app(tmp_path)) as client:
-        data = client.post('/api/company/lookup', json={'channel': 'qcc', 'company': '甲科技'}).json()
-    assert data['task']['status'] == 'needs_verification' and data['task']['count'] == 0
-    assert data['cards'] == []
+        repo = client.app.state.repo
+        started = client.post('/api/company/lookup', json={'channel': 'qcc', 'company': '甲科技'}).json()
+        deadline = time.time() + 10
+        while True:
+            task = repo.task(started['task']['id'])
+            if task['status'] not in ('running', 'pending') or time.time() > deadline:
+                break
+            time.sleep(0.02)
+    assert task['status'] == 'needs_verification' and task['count'] == 0
+    assert task.get('cards') == []
 
 
 def test_endpoint_rejects_unknown_channel(tmp_path):

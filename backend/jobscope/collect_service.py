@@ -30,8 +30,10 @@ def execute_lookup(repo, data_dir, channel, company, task=None):
     for card in outcome.get('cards', []):
         saved.append(repo.save_evidence(dict(title=card['name'], company=card['name'], kind='web_company_profile',
                                              text=card['text'], url=card.get('url', '')), channel))
+    # 卡片并入终态更新（2026-12-09 B5）：单次原子写，消费方轮询到终态即可取卡片，
+    # 不存在「状态已终态、卡片还没挂上」的读穿窗口。
     task.update(status=outcome.get('status', 'failed'), message=outcome.get('message', '快查未完成'),
-                count=len(saved))
+                count=len(saved), cards=outcome.get('cards', []))
     repo.update_task(task)
     logger.info('公司快查结束：%s「%s」状态=%s 卡片=%s', channel, company, outcome.get('status'), len(saved))
     return outcome, saved

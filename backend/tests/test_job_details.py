@@ -67,15 +67,29 @@ def test_incomplete_boss_cannot_be_analyzed(tmp_path):
 
 
 def test_single_detail_endpoint_uses_saved_job_and_evidence(tmp_path, monkeypatch):
+    """端点立即返回 running 任务、后台线程读取（2026-12-09 B5 去等待）：
+    轮询任务到终态后，岗位档案已按同一份 save_detail 落库更新。"""
+    import time
+
     from jobscope import job_details
     from jobscope.main import create_app
     with TestClient(create_app(tmp_path)) as client:
-        job = listing(client.app.state.repo)
+        repo = client.app.state.repo
+        job = listing(repo)
         monkeypatch.setattr(job_details, 'collect_detail', lambda target, data_dir: job_details.normalize_detail(target, snapshot(target)))
         result = client.post(f"/api/jobs/{job['id']}/detail")
         assert result.status_code == 200
-        assert result.json()['job']['description_status'] == 'complete'
-        assert result.json()['task']['status'] == 'completed'
+        assert result.json()['task']['status'] == 'running'
+        assert result.json()['job']['id'] == job['id']
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            task = repo.task(result.json()['task']['id'])
+            if task['status'] not in ('running', 'pending'):
+                break
+            time.sleep(0.05)
+        assert task['status'] == 'completed', task
+        saved = repo.job(job['id'])
+        assert saved['description_status'] == 'complete'
         assert client.post('/api/jobs/not-found/detail').status_code == 404
 
 

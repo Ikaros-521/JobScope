@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { api, post, safeUrl, openBossSearch } from "./api";
 import { toast, failedTaskToast, taskSucceeded } from "./toast";
+import { getTask } from "./api";
 import type { BrowserStatus, Task } from "./api";
 import { CompanyIdentityPicker } from "./CompanyIdentityPicker";
 import type { IdentityCandidate } from "./CompanyIdentityPicker";
@@ -90,6 +91,37 @@ export function CompanyLookup({
       setBossBusy(false);
     }
   }
+  // 快查已改后台任务（2026-12-09 B5）：响应立即返回 running 任务，这里轮询收尾后
+  // 从任务载荷取卡片（服务端把卡片随任务带回并归档成证据）。面板的 busy 旋转即
+  // 「正在查询」反馈；请求线程不再被 10~30s 的浏览器操作占住。
+  async function pollLookup(taskId: string): Promise<LookupResult> {
+    let latest: LookupResult = { task: { status: "running", message: "" } as Task, cards: [] };
+    for (let round = 0; round < 60; round += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const wrapped = await getTask(taskId).catch(() => null);
+      const task = wrapped?.task;
+      if (!task) continue;
+      latest = {
+        task,
+        cards: ((task as unknown as { cards?: LookupResult["cards"] }).cards ?? []) as LookupResult["cards"],
+      };
+      if (task.status !== "running" && task.status !== "pending") break;
+    }
+    return latest;
+  }
+
+  function applyResult(data: LookupResult) {
+    setResult(data);
+    // 未登录/需验证的结果同样要红色长提示，快查失败静悄悄会让用户以为查过了没这公司。
+    if (taskSucceeded(data.task)) toast(data.task.message);
+    else
+      failedTaskToast(
+        data.task,
+        CHANNELS.find((item) => item.id === channel)?.name || channel,
+      );
+    if (data.cards.length) void refreshMetadata();
+  }
+
   async function lookup(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -99,15 +131,7 @@ export function CompanyLookup({
         channel,
         company,
       });
-      setResult(data);
-      // 未登录/需验证的结果同样要红色长提示，快查失败静悄悄会让用户以为查过了没这公司。
-      if (taskSucceeded(data.task)) toast(data.task.message);
-      else
-        failedTaskToast(
-          data.task,
-          CHANNELS.find((item) => item.id === channel)?.name || channel,
-        );
-      if (data.cards.length) await refreshMetadata();
+      applyResult(await pollLookup(data.task.id));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -129,10 +153,7 @@ export function CompanyLookup({
           channel,
           company: name,
         });
-        setResult(data);
-        if (taskSucceeded(data.task)) toast(data.task.message);
-        else failedTaskToast(data.task, CHANNELS.find((item) => item.id === channel)?.name || channel);
-        if (data.cards.length) await refreshMetadata();
+        applyResult(await pollLookup(data.task.id));
       } catch (err) {
         setError((err as Error).message);
       } finally {

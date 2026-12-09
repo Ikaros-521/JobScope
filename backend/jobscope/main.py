@@ -617,10 +617,23 @@ def create_app(data_dir=None):
 
     @app.post("/api/company/lookup")
     def company_lookup(data: CompanyLookupInput):
-        # 公开网页快查：单页同步执行（FastAPI 线程池承载，页加载 + 渲染等待约半分钟内）。
+        # 后台线程快查（2026-12-09 B5 去等待）：页加载+渲染等待 10~30s，原先在请求
+        # 线程里同步跑——多次快查会把线程池占满、拖累全部 /api 请求。卡片照旧按
+        # 主体归档成证据（幂等），并随任务载荷带回给快查面板轮询取用。
         task = repo.create_task(data.channel, data.company)
-        outcome = execute_lookup(data.channel, data.company, task)
-        return {"task": task, "cards": outcome.get('cards', [])}
+
+        def worker():
+            try:
+                outcome = execute_lookup(data.channel, data.company, task)
+                task.update(cards=outcome.get('cards', []))
+                repo.update_task(task)
+            except Exception:
+                logger.exception('公司快查失败：%s「%s」', data.channel, data.company)
+                task.update(status='failed', message='快查失败，请重试', count=0)
+                repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"task": task, "cards": []}
 
     @app.get("/api/tasks")
     def tasks(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
@@ -2902,16 +2915,29 @@ def create_app(data_dir=None):
 
     @app.post('/api/jobs/{job_id}/detail')
     def read_job_detail(job_id: str):
+        # 后台线程读取（2026-12-09 B5 去等待）：单次浏览器读取 3~30s，原先在请求线程
+        # 里同步跑完——点「读取完整职责」整段卡死。响应立即返回 running 任务，前端
+        # 轮询 GET /api/tasks/{id} 收尾后刷新详情（与收藏页反查同款管线）。
         job = get_job(job_id)
         details = load_module('job_details')
         if details.batch_lock.locked():
             raise HTTPException(409, '批量JD补采正在运行，请等待完成')
         task = repo.create_task(job['source'], job['title'] + ' · 完整JD')
-        output = details.collect_detail(job, data_dir=data_dir)
-        saved = details.save_detail(repo, output) if output['status'] == 'completed' else job
-        task.update(kind='job_details', status=output['status'], message=output['message'], count=int(output['status'] == 'completed'))
-        repo.update_task(task)
-        return dict(task=task, job=saved)
+
+        def worker():
+            try:
+                output = details.collect_detail(job, data_dir=data_dir)
+                saved = details.save_detail(repo, output) if output['status'] == 'completed' else job
+                task.update(kind='job_details', status=output['status'], message=output['message'],
+                            count=int(output['status'] == 'completed'))
+                repo.update_task(task)
+            except Exception:
+                logger.exception('完整JD读取失败 job=%s「%s」', job_id, job.get('title'))
+                task.update(kind='job_details', status='failed', message='完整职责读取失败，可重试', count=0)
+                repo.update_task(task)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(task=task, job=job)
 
     @app.get('/api/browser/details/status')
     def details_status():
