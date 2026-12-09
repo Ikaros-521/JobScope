@@ -207,7 +207,12 @@ class GeneralAgent:
         run = state['run']
         event = dict(step=len(run['events']) + 1, tool=name, duration_ms=round((time.perf_counter() - started) * 1000, 2), **details)
         run['events'].append(event)
-        self._save(run)
+        # 落库降频（2026-12-09 B3.7）：整份 run JSON 每事件全量重写是 O(n²) 字节写——
+        # 11~20 步的长 run 后期每步几十 ms 且挤 SQLite 写锁。SSE 从内存事件流重放，
+        # 不受影响；落库保留三类必存点：开始（start 处）、审批暂停（tool_approval 必存，
+        # resume 链依赖）与终态（_loop 收尾处），其余每 10 步存一次作崩溃检查点。
+        if name == 'tool_approval' or len(run['events']) % 10 == 0:
+            self._save(run)
         # 顺序显示模式的分段日志：step 类事件与思维链/正文按发生顺序穿插落库。
         state.setdefault('timeline', []).append(dict(kind='step', event=event))
         if hooks and hooks.on_event:
