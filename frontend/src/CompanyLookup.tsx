@@ -38,6 +38,9 @@ export function CompanyLookup({
 }) {
   const [channel, setChannel] = useState<"qcc" | "tyc" | "aiqicha">("qcc");
   const [company, setCompany] = useState("");
+  // 本次结果对应的搜索词（发起检索时定格）：轮询期间用户改输入框也不会张冠李戴，
+  // 主体确认靠它把搜索词登记成已绑码实体的别名（2026-12-09 修确认断链）。
+  const [searchedFor, setSearchedFor] = useState("");
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
   const [result, setResult] = useState<LookupResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -126,6 +129,7 @@ export function CompanyLookup({
     event.preventDefault();
     setBusy(true);
     setError("");
+    setSearchedFor(company);
     try {
       const data = await post<LookupResult>("/company/lookup", {
         channel,
@@ -148,6 +152,7 @@ export function CompanyLookup({
     void (async () => {
       setBusy(true);
       setError("");
+      setSearchedFor(name);
       try {
         const data = await post<LookupResult>("/company/lookup", {
           channel,
@@ -296,7 +301,8 @@ export function CompanyLookup({
       )}
       {picking && result && (
         <CompanyIdentityPicker
-          company={result.cards.some((card) => card.credit_code) ? result.cards[0]?.name || company : company}
+          company={searchedFor || company}
+          searchKeyword={searchedFor || company}
           candidates={result.cards as IdentityCandidate[]}
           onClose={() => setPicking(false)}
           onConfirmed={() => setPicking(false)}

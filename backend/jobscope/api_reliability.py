@@ -229,9 +229,10 @@ def register(app, repo, data_dir):
 
         名字只是搜索词，信用代码才是身份——绑定后实体进入 confirmed 态，信号采集按码选卡、
         归并扫描按码互斥，同名不同城的两家公司从此各自独立。绑定只写强键实体，绝不合并同名
-        不同码的实体（错合并比漏合并更糟）。"""
+        不同码的实体（错合并比漏合并更糟）。search_keyword 是发起检索的原始搜索词（岗位侧
+        公司名常是简称），一并登记为别名，岗位侧按短名采集/读报告都解析到这家实体。"""
         try:
-            entity = repo.confirm_identity(company, data.credit_code)
+            entity = repo.confirm_identity(company, data.credit_code, data.search_keyword)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return {'entity': entity, 'state': 'confirmed',

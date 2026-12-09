@@ -19,11 +19,15 @@ export type IdentityCandidate = {
 
 export function CompanyIdentityPicker({
   company,
+  searchKeyword,
   candidates,
   onClose,
   onConfirmed,
 }: {
+  // company 是发起检索的原始搜索词（岗位侧常是简称）：只用于文案与随确认登记为
+  // 已选主体实体的别名（2026-12-09 修确认断链）；绑定路径参数用所选卡片的工商名。
   company: string;
+  searchKeyword?: string;
   candidates: IdentityCandidate[];
   onClose: () => void;
   onConfirmed: (message: string) => void;
@@ -47,7 +51,11 @@ export function CompanyIdentityPicker({
     if (!chosen) return;
     setBusy(true);
     try {
-      const result = await confirmCompanyIdentity(company, chosen.credit_code);
+      const result = await confirmCompanyIdentity(
+        chosen.name,
+        chosen.credit_code,
+        searchKeyword || company,
+      );
       toast(result.message);
       onConfirmed(result.message);
       onClose();

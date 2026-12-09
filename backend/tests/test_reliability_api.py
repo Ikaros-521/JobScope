@@ -895,3 +895,50 @@ def test_confirm_identity_refuses_different_existing_code(client):
     # 原绑定不被覆盖。
     state = client.get('/api/companies/甲公司/identity').json()
     assert state['entity']['credit_code'] == IDENTITY_CODE
+
+
+# ── 确认断链修复（2026-12-09）：确认时登记搜索词别名，解析按名/别名命中已绑码实体 ──
+# 实测踩过：快查确认绑在工商全名实体上，岗位侧公司字段是简称（「浙江优尼家杭州分公司」），
+# resolve/find 都按名另开裸名实体——采集闸门永远报「主体尚未确认」，报告也读不到已采信号。
+
+BRANCH_FULL = '浙江优尼家智能科技有限公司杭州分公司'
+BRANCH_SHORT = '浙江优尼家杭州分公司'
+BRANCH_CODE = '91' + '330100' + 'MAEJ' + '1PYC' + '8E'
+
+
+def test_confirm_identity_records_search_keyword_and_short_name_resolves(client, tmp_path):
+    ok = client.post(f'/api/companies/{BRANCH_FULL}/identity',
+                     json=dict(credit_code=BRANCH_CODE, search_keyword=BRANCH_SHORT))
+    assert ok.status_code == 200
+    # 状态查询（identity_state 本就按名/别名全库匹配）确认别名可查。
+    state = client.get(f'/api/companies/{BRANCH_SHORT}/identity').json()
+    assert state['state'] == 'confirmed' and state['entity']['credit_code'] == BRANCH_CODE
+    repo = Repository(tmp_path)
+    with repo.connection() as conn:
+        before = conn.execute('SELECT count(*) FROM companies').fetchone()[0]
+    entity = repo.resolve_company(BRANCH_SHORT)  # 岗位采集的写路径：不再另开裸名实体
+    assert entity['credit_code'] == BRANCH_CODE and entity['name'] == BRANCH_FULL
+    assert repo.find_company(BRANCH_SHORT)['id'] == entity['id']  # 读报告同口径
+    with repo.connection() as conn:
+        assert conn.execute('SELECT count(*) FROM companies').fetchone()[0] == before
+
+
+def test_resolve_prefers_confirmed_entity_when_bare_row_shadows_it(tmp_path):
+    """确认前按搜索词落过的裸名行不能抢走解析：已绑码实体优先，读写两侧同一实体。"""
+    repo = Repository(tmp_path)
+    repo.resolve_company(BRANCH_SHORT)  # 确认前岗位采集落的裸名实体
+    repo.confirm_identity(BRANCH_FULL, BRANCH_CODE, search_keyword=BRANCH_SHORT)
+    entity = repo.resolve_company(BRANCH_SHORT)
+    assert entity['credit_code'] == BRANCH_CODE and entity['name'] == BRANCH_FULL
+    assert repo.find_company(BRANCH_SHORT)['id'] == entity['id']
+
+
+def test_confirm_identity_refuses_other_code_via_keyword_alias(client):
+    """搜索词别名也受同名不同码保护：已解析到已绑码实体的名字不能再绑另一个码。"""
+    client.post(f'/api/companies/{BRANCH_FULL}/identity',
+                json=dict(credit_code=BRANCH_CODE, search_keyword=BRANCH_SHORT))
+    other = '91' + '420100' + 'MA5F' + '3B3B' + 'XD'
+    again = client.post(f'/api/companies/{BRANCH_SHORT}/identity', json=dict(credit_code=other))
+    assert again.status_code == 422 and '不同' in again.json()['detail']
+    state = client.get(f'/api/companies/{BRANCH_SHORT}/identity').json()
+    assert state['entity']['credit_code'] == BRANCH_CODE

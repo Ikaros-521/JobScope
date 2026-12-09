@@ -1569,10 +1569,14 @@ export type CompanyIdentity = {
   state: "confirmed" | "unconfirmed";
   message: string;
 };
-export function confirmCompanyIdentity(company: string, creditCode: string) {
+export function confirmCompanyIdentity(
+  company: string,
+  creditCode: string,
+  searchKeyword = "",
+) {
   return post<CompanyIdentity>(
     `/companies/${encodeURIComponent(company)}/identity`,
-    { credit_code: creditCode },
+    { credit_code: creditCode, search_keyword: searchKeyword },
   );
 }
 export function readCompanyIdentity(company: string) {

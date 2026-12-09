@@ -2521,11 +2521,20 @@ class Repository:
 
         读路径写实体等于让一次拼错的查询在库里留下永久记录，所以这里只 SELECT：找不到就返回 None。
         身份键的算法必须和 `resolve_company` 保持一致，否则同一个名字在读写两侧会指向两个实体。
+        与 resolve 同口径（2026-12-09）：强键没命中且未带码时，按名/别名找已绑码实体——
+        岗位侧按短名读报告才能读到确认主体实体名下的计算结果，否则采集落了 A 实体、
+        读取还在查裸名实体，报告永远空白。
         """
         cleaned = self.normalise_name(name)
         if not cleaned:
             raise ValueError('公司名称不能为空')
         code = str(credit_code or '').strip().upper()
+        if not code:
+            # 与 resolve 同序：先按名/别名找已绑码实体，裸名强键行不能抢走确认过的身份。
+            with self.connection() as conn:
+                bound = self._find_entity_by_name(conn, cleaned)
+            if bound and str(bound.get('credit_code') or '').strip():
+                return bound
         company_id = 'CO-' + digest(code or cleaned)[:24]
         with self.connection() as conn:
             row = conn.execute('SELECT payload FROM companies WHERE id=?', (company_id,)).fetchone()
@@ -2550,17 +2559,36 @@ class Repository:
         return known
 
     def resolve_company(self, name, credit_code='', aliases=()):
-        """Exact normalised match or credit code only; a wrong merge is worse than a miss."""
+        """Exact normalised match or credit code only; a wrong merge is worse than a miss.
+
+        未带码时先按名/别名找已绑码实体（2026-12-09 修主体确认断链）：用户在快查页确认过
+        主体的搜索词/别名必须解析到同一个实体，否则岗位侧按短名采集会另开一个裸名实体，
+        主体确认闸门永远过不去。已绑码实体命中即原样返回（不写行）；没命中才按规范化名
+        登记裸名实体（行为同旧）。
+        """
+        cleaned = self.normalise_name(name)
+        if not cleaned:
+            raise ValueError('公司名称不能为空')
+        code = str(credit_code or '').strip().upper()
+        if not code:
+            with self.connection() as conn:
+                bound = self._find_entity_by_name(conn, cleaned)
+            if bound and str(bound.get('credit_code') or '').strip():
+                return bound
         with self.connection() as conn:
             return self._upsert_company(conn, name, credit_code, aliases)
 
-    def confirm_identity(self, name, credit_code):
+    def confirm_identity(self, name, credit_code, search_keyword=''):
         """主体确认（2026-12-04）：把用户从候选中选定的信用代码绑定到该规范化名实体上。
 
         名字只是搜索词，信用代码才是身份——绑定后实体进入 confirmed 态，后续采集/归并全走强键。
         该名已绑定**不同**码（同名不同主体的另一家）时拒绝并提示核对，绝不覆盖——错绑与错合并
         同样不可逆。绑定按「信用代码身份键」落库，旧裸名实体（若有）的别名并入强键实体，本体
         名下的既有证据/岗位保持原样（存量不追溯，只保证新采集走对实体）。
+
+        search_keyword（2026-12-09）：发起这次检索的原始搜索词（岗位侧公司名常是简称），
+        一并登记为别名——否则确认绑在工商全名实体上，岗位侧按短名采集解析不到它，
+        闸门依旧报「主体尚未确认」（实测踩过：杭州分公司简称对不上全名实体）。
         """
         cleaned = self.normalise_name(name)
         code = str(credit_code or '').strip().upper()
@@ -2578,11 +2606,19 @@ class Repository:
             legacy_id = 'CO-' + digest(cleaned)[:24]
             legacy = conn.execute('SELECT aliases FROM companies WHERE id=?', (legacy_id,)).fetchone()
             aliases = json.loads(legacy['aliases']) if legacy else []
+            keyword = self.normalise_name(search_keyword)
+            if keyword and keyword != cleaned:
+                aliases = [*aliases, keyword]
             entity = self._upsert_company(conn, cleaned, credit_code, aliases)
         return entity
 
     def _find_entity_by_name(self, conn, cleaned):
-        """按规范化名/别名找已登记实体（连接内复用）；找不到返回 None。"""
+        """按规范化名/别名找已登记实体（连接内复用）；找不到返回 None。
+
+        同一名/别名可能同时命中裸名实体与已绑码实体（确认主体前按搜索词落过裸名行）：
+        已绑码实体优先返回——用户确认过的身份强于搜索词裸名，采集与读取才能全链对准一家。
+        """
+        fallback = None
         for row in conn.execute('SELECT id, payload FROM companies').fetchall():
             try:
                 entity = json.loads(row['payload'])
@@ -2590,9 +2626,12 @@ class Repository:
                 continue
             names = {self.normalise_name(entity.get('name') or ''),
                      *(self.normalise_name(a) for a in entity.get('aliases') or [])}
-            if cleaned in names:
+            if cleaned not in names:
+                continue
+            if str(entity.get('credit_code') or '').strip():
                 return entity
-        return None
+            fallback = fallback or entity
+        return fallback
 
     def identity_state(self, name, credit_code=''):
         """实体当前的身份确认态（只读）：confirmed=已绑信用代码；unconfirmed=只有名字。

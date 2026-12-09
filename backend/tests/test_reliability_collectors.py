@@ -539,6 +539,32 @@ def test_commercial_web_with_bound_code_selects_by_code(monkeypatch, tmp_path):
     assert outcome['signals'][0]['url'] == CARD_HREF  # 深圳那张（绑码对应的卡），不是武汉
 
 
+def test_commercial_web_keyword_alias_resolves_to_confirmed_entity(monkeypatch, tmp_path):
+    """确认断链修复（2026-12-09）：岗位侧按搜索短名采集，别名解析到已绑码实体后按码选卡。
+
+    实测踩过：确认绑在工商全名实体上，岗位侧公司字段是简称，闸门拿不到 expected_code
+    落回精确同名分支 → 永远 identity_pending。修复后搜索词随确认登记为别名，
+    collection.py 的 resolve_company 按别名命中已绑码实体，采集全链对准一家。"""
+    full_name = '浙江优尼家智能科技有限公司杭州分公司'
+    keyword = '浙江优尼家杭州分公司'
+    card = {'href': CARD_HREF, 'title': full_name,
+            'text': f'法定代表人：张三\n统一社会信用代码：{CODE_A}\n成立日期：2015-04-01'}
+    registry, tab = commercial_replay('qcc_web', [card], {CARD_HREF: DETAIL_HTML})
+    tab, browser, slept = drive(monkeypatch, tab)
+    quiet_lookup(monkeypatch)
+    repo = Repository(tmp_path)
+    repo.confirm_identity(full_name, CODE_A, search_keyword=keyword)
+    identity = repo.resolve_company(keyword)  # collection.py 同款解析：短名 → 已绑码实体
+    assert identity['credit_code'] == CODE_A
+    repo.save_signal(SignalInput(company_id=identity['id'], dimension='stability', rule='insured_headcount_trend',
+                                 value={'before': 5000, 'after': 6000}, unit='人', source_class='official',
+                                 evidence_id='E-1', observed_at='', collected_at=now()))
+    outcome = collectors.collect('qcc_web', keyword, browser_module=browser, repo=repo,
+                                 identity=identity, data_dir=tmp_path)
+    assert outcome['status'] == 'completed', outcome['message']
+    assert outcome['signals'][0]['url'] == CARD_HREF
+
+
 def test_commercial_web_code_not_in_results_stops_as_identity_pending(monkeypatch, tmp_path):
     """已绑码但结果卡片都没给出该码：停下来，不按名字猜。"""
     registry, tab = commercial_replay('qcc_web', [CARD])  # CARD 无信用代码字段

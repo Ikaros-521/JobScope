@@ -378,8 +378,10 @@ class ConfirmIdentityInput(RequestModel):
     """主体确认（2026-12-04）：把用户从候选中选定的信用代码绑定到规范化名实体。
 
     绑定可逆（后续可在快查页重绑），所以确认交互不走 danger 二次确认；不同码的同名实体
-    各自独立，仓库层 confirm_identity 拒绝覆盖已绑定的其他码。"""
+    各自独立，仓库层 confirm_identity 拒绝覆盖已绑定的其他码。search_keyword（2026-12-09）
+    是发起检索的原始搜索词，随确认一并登记为别名，岗位侧按短名采集才能解析到已绑码实体。"""
     credit_code: str = Field(min_length=18, max_length=18, pattern=r'^[0-9A-Z]{18}$')
+    search_keyword: str = Field('', max_length=300)
 
 
 class SignalCollectInput(RequestModel):
