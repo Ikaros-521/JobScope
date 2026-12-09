@@ -186,10 +186,18 @@ export function ChatWorkspace({
     onPrefillConsumed?.();
   }, [prefill]);
   // 挂起的预填在工作区空闲（不在打开会话）时应用；声明在草稿恢复之后，同一次提交里后跑、覆盖空草稿。
+  // 任务 origin 的预填即发（2026-12-09 B4）：今日页 Agent 入口/协同补齐等产品语义是「直接发送」
+  // （AgentQuickEntry 头注释早已如此声称）；模型未配置时留在输入框，配好后用户自己发。
   useEffect(() => {
     if (!pendingPrompt || opening) return;
-    setInput(pendingPrompt);
+    const text = pendingPrompt;
     setPendingPrompt("");
+    setInput(text);
+    void (async () => {
+      const ok = await sendText(text);
+      if (ok) setInput("");
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt, opening]);
   const [editing, setEditing] = useState<EditingTarget>(null);
   const [sessionsCollapsed, setSessionsCollapsed] = useState(isJob);
@@ -558,17 +566,18 @@ export function ChatWorkspace({
     setEditing(null);
   }
 
-  async function submit() {
-    const text = input.trim();
-    if (!text || !effectiveConfigured) return;
+  // 发送共路（2026-12-09 B4 抽出）：手动 submit 与任务预填即发共用；返回 false 表示
+  // 未发出（空文本或模型未配置），调用方据此决定是否清空输入框。
+  async function sendText(value: string): Promise<boolean> {
+    const text = value.trim();
+    if (!text || !effectiveConfigured) return false;
     // 生成中（或本轮正在启动）发送 = 排队：不打断当前生成，本轮完成后自动发送。
     if (running || starting) {
       enqueue(text);
-      setInput("");
       stickRef.current = true;
       setShowJump(false);
       toast("已加入队列，本轮完成后自动发送");
-      return;
+      return true;
     }
     stickRef.current = true;
     setShowJump(false);
@@ -578,9 +587,16 @@ export function ChatWorkspace({
     const ok = await send(text, { origin });
     if (ok) {
       sessionStorage.removeItem(sendingDraftKey);
-      setInput("");
       setEditing(null);
     }
+    return ok;
+  }
+
+  async function submit() {
+    const text = input.trim();
+    if (!text) return;
+    const ok = await sendText(text);
+    if (ok) setInput("");
   }
 
   function resend(message: StoredMessage) {

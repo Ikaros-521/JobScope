@@ -474,16 +474,17 @@ export default function App() {
     let active = true;
     async function init() {
       try {
-        await Promise.all([refreshMetadata(), refreshFavCount()]);
-        const resume = await api<{
-          text: string;
-          format: string;
-          revision?: number;
-        }>("/resume");
+        // /resume 与元数据并行（2026-12-09 去等待 B4）：简历正文只有简历视图消费，
+        // 此前串行在元数据之后卡住全局 loading 一整个往返；并行后首屏提前一轮 RTT。
+        // resume 未到时 resumeText 为空，脏守卫天然不拦，无初值误拦风险。
+        const [, resume] = await Promise.all([
+          Promise.all([refreshMetadata(), refreshFavCount()]),
+          api<{ text: string; format: string; revision?: number }>("/resume"),
+        ]);
         if (active) {
           setResumeText(resume.text || "");
           setResumeFormat(resume.format || "text");
-          setResumeRevision(resume.revision || null);
+          setResumeRevision(resume.revision ?? null);
           setResumeSaved(Boolean(resume.text));
         }
       } catch (err) {
