@@ -115,9 +115,12 @@ export function EvidenceWorkspace({
   const [busy, setBusy] = useState("");
   const [itemsLoading, setItemsLoading] = useState(true);
   const request = useRef(0);
+  // 当前页记忆（2026-12-09 B4）：切走再回来原位刷新，不再被打回第 1 页。
+  const pageRef = useRef(1);
   const filtersRef = useRef(filter);
   filtersRef.current = filter;
   async function load(page = 1, values = filtersRef.current) {
+    pageRef.current = page;
     const token = ++request.current;
     setItemsLoading(true);
     try {
@@ -158,7 +161,9 @@ export function EvidenceWorkspace({
   }
   useEffect(() => {
     if (active)
-      void load().catch((err) => toast((err as Error).message, "error"));
+      void load(pageRef.current).catch((err) =>
+        toast((err as Error).message, "error"),
+      );
     return () => {
       request.current++;
     };
