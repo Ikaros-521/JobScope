@@ -3,8 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { Markdown } from "../chat/Markdown";
 import type { InterviewMessage, InterviewSession } from "../api";
-import type { RunProgress, ReportFeed } from "./shared";
-import { STATUS_NAMES, SOURCE_NAMES } from "./shared";
+import type { ReferenceState, RunProgress, ReportFeed } from "./shared";
+import {
+  STATUS_NAMES,
+  SOURCE_NAMES,
+  currentQuestionIndex,
+} from "./shared";
 import { useVoiceRecorder } from "./useInterviewVoice";
 
 function formatClock(sec: number) {
@@ -85,6 +89,72 @@ export function PlanningWait({ session }: { session: InterviewSession }) {
     </div>
   );
 }
+// 过程中参考答案卡（2026-12-09）：挂在当前题（最后一条面试官气泡）下方。
+// 生成中流式展开可停止；定稿常驻展开；有存档（切题回来/刷新后）折叠可回看。
+// 面试官上下文不含这份内容（后端不进对话消息），「只给自己看」是真实承诺不是话术。
+function ReferenceCard({
+  reference,
+  stored,
+  onGenerate,
+  onCancel,
+}: {
+  reference: ReferenceState;
+  stored: string;
+  onGenerate: () => void;
+  onCancel: () => void;
+}) {
+  const generating = reference?.status === "generating";
+  const text = reference?.text || stored;
+  return (
+    <details
+      className="iv-ref-card"
+      open={generating || reference?.status === "done"}
+    >
+      <summary>
+        <span className="iv-topic">参考答案</span>
+        <span className="tiny-label">只给自己看 · 面试官看不到</span>
+      </summary>
+      <div className="iv-ref-body">
+        {generating ? (
+          <div className="iv-ref-generating">
+            {!text && (
+              <div className="iv-ref-wait" role="status" aria-live="polite">
+                <span className="spinner" />
+                <span>正在生成本题参考答案…</span>
+              </div>
+            )}
+            {text && <Markdown content={text} />}
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={onCancel}
+            >
+              <Icon name="stop" size={14} />
+              停止生成
+            </button>
+          </div>
+        ) : text ? (
+          <Markdown content={text} />
+        ) : (
+          <div className="iv-ref-empty">
+            <span className="tiny-label">
+              这道题不会？生成一份可照着学的参考答案（答题思路 + 示范回答 + 追问预案）。
+            </span>
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={onGenerate}
+            >
+              <Icon name="book" size={14} />
+              生成本题参考答案
+            </button>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function RoomPanel({
   session,
   plan,
@@ -99,6 +169,10 @@ export function RoomPanel({
   onSend,
   onFinish,
   onStop,
+  reference,
+  storedReference,
+  onGenerateReference,
+  onCancelReference,
   threadRef,
   reportProgress,
   voiceMode,
@@ -124,6 +198,10 @@ export function RoomPanel({
   onSend: (override?: string) => void;
   onFinish: () => void;
   onStop: () => void;
+  reference: ReferenceState;
+  storedReference: string;
+  onGenerateReference: () => void;
+  onCancelReference: () => void;
   threadRef: React.RefObject<HTMLDivElement | null>;
   reportProgress: RunProgress;
   voiceMode: boolean;
@@ -140,8 +218,11 @@ export function RoomPanel({
   answerRef.current = answer;
   const autoSendRef = useRef(autoSendVoice);
   autoSendRef.current = autoSendVoice;
-  const busyRef = useRef(busy || awaitingReply);
-  busyRef.current = busy || awaitingReply;
+  // 参考答案生成中同样挡「自动提交/提交回答」（后端互斥，提前拦住少一次 409）；
+  // 打字与语音录入不挡——边读参考答案边拟自己的回答正是这个功能的使用姿势。
+  const referenceBusy = reference?.status === "generating";
+  const busyRef = useRef(busy || awaitingReply || referenceBusy);
+  busyRef.current = busy || awaitingReply || referenceBusy;
 
   const recorder = useVoiceRecorder({
     onBeforeStart: onStopTts,
@@ -170,6 +251,10 @@ export function RoomPanel({
     !streamAnswer &&
     (awaitingReply || busy) &&
     (ready || session.status === "live");
+  // 参考答案卡只挂面试进行中的当前题（未开考/反问环节不出现）。
+  const refIndex = session.status === "live" ? currentQuestionIndex(session) : -1;
+  const currentReference =
+    reference && reference.questionIndex === refIndex ? reference : null;
   return (
     <div className="interview-room">
       <div className="interview-room-head">
@@ -330,6 +415,14 @@ export function RoomPanel({
             </div>
           </div>
         )}
+        {refIndex >= 0 && (
+          <ReferenceCard
+            reference={currentReference}
+            stored={storedReference}
+            onGenerate={onGenerateReference}
+            onCancel={onCancelReference}
+          />
+        )}
       </div>
       {progress?.phase === "wrapup" && session.status === "live" && (
         <div className="iv-wrapup-bar">
@@ -396,7 +489,9 @@ export function RoomPanel({
           )}
           <div className="iv-composer-actions">
             <div className="iv-composer-hints">
-              <span className="tiny-label">面试中不剧透不点评 · 评价看复盘</span>
+              <span className="tiny-label">
+                参考答案按需生成、仅自己可见（面试官看不到）· 评价看复盘
+              </span>
               <label className="iv-autosend-toggle">
                 <input
                   type="checkbox"
@@ -422,10 +517,14 @@ export function RoomPanel({
                 disabled={
                   busy ||
                   awaitingReply ||
+                  referenceBusy ||
                   recorder.status !== "idle" ||
                   !answer.trim()
                 }
                 onClick={() => onSend()}
+                title={
+                  referenceBusy ? "参考答案生成中，等它完成或先停止" : undefined
+                }
               >
                 提交回答
               </button>

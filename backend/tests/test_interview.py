@@ -599,3 +599,130 @@ def test_interview_respects_channel_output_budget(client, monkeypatch):
     session = client.get(f"/api/interview/sessions/{response.json()['session_id']}").json()['session']
     assert session['status'] == 'ready'
     assert budgets == [5000]  # 渠道自定义生效，而非默认 PLAN_MAX_TOKENS=32000
+
+# ---- 过程中参考答案（2026-12-09）：按题生成 / 流式 / 落片段留档 / 与对话轮互斥 ----
+
+def patch_reference(monkeypatch, text='**答题思路**：先讲结果再讲路径。\n\n**示范回答**：我在会员项目里把转化提升了 12%。'):
+    def fake_generate(persona, material, question, *, answers=None, previous_advice='',
+                      on_delta=None, should_stop=None, register_abort=None):
+        if on_delta:
+            on_delta(text[:10])
+            on_delta(text[10:])
+        return text
+    monkeypatch.setattr('jobscope.interview_runs.generate_reference_answer', fake_generate)
+    return fake_generate
+
+
+def open_live_session(client, monkeypatch):
+    """建场 + 开场轮（verdict=followup：还停在第一题、无片段），进入 live。"""
+    data = create_session(client, monkeypatch)
+    patch_stream(monkeypatch, [dict(content='先讲讲你最有代表性的项目。', advance=advance_args('followup', 0))])
+    opened = client.post(f"/api/interview/sessions/{data['session_id']}/runs", json=dict(answer=''))
+    assert opened.status_code == 200
+    join_run(client, opened.json()['run_id'])
+    return data
+
+
+def test_reference_run_streams_and_archives(client, monkeypatch):
+    data = open_live_session(client, monkeypatch)
+    patch_reference(monkeypatch)
+    session_id = data['session_id']
+    started = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
+    assert started.status_code == 200, started.text
+    run_id = started.json()['run_id']
+    assert run_id
+    join_run(client, run_id)
+    handle = client.app.state.interview_runs.get(run_id)
+    kinds = [kind for kind, _payload in handle.events]
+    assert kinds[0] == 'start' and 'delta' in kinds and kinds[-1] == 'done'
+    done = handle.events[-1][1]
+    assert done['kind'] == 'reference' and done['question_index'] == 0
+    assert '示范回答' in done['reference']
+    # 先落库再推送：done 带的场次快照里片段已有存档
+    assert '示范回答' in done['session']['progress']['segments'][-1]['reference']
+    # 幂等快路径：已生成过直接回存档，不再起 run
+    again = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
+    assert again.status_code == 200
+    assert again.json()['run_id'] is None
+    assert '示范回答' in again.json()['reference']
+
+
+def test_reference_not_in_conversation_messages(client, monkeypatch):
+    """参考答案只进场次片段不进对话消息——对话历史是面试官上下文，混入等于面试官看到了答案。"""
+    data = open_live_session(client, monkeypatch)
+    patch_reference(monkeypatch)
+    session_id = data['session_id']
+    started = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
+    join_run(client, started.json()['run_id'])
+    messages = client.get(f"/api/interview/sessions/{session_id}/messages").json()['messages']
+    assert [item['role'] for item in messages] == ['assistant']
+    assert all('示范回答' not in item['content'] for item in messages)
+
+
+def test_reference_conflicts_with_turn_and_vice_versa(client, monkeypatch):
+    """互斥双向：参考答案生成中提交回答 409；对话轮生成中请求参考答案 409。
+    （worker 各持 session 快照整包落库，并行跑会互相覆盖——不做并发放行。）"""
+    import threading
+    data = open_live_session(client, monkeypatch)
+    session_id = data['session_id']
+    gate = threading.Event()
+
+    def slow_generate(persona, material, question, *, answers=None, previous_advice='',
+                      on_delta=None, should_stop=None, register_abort=None):
+        gate.wait(5)
+        return '参考答案正文'
+
+    monkeypatch.setattr('jobscope.interview_runs.generate_reference_answer', slow_generate)
+    started = client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=0))
+    assert started.status_code == 200
+    time.sleep(0.2)  # 等 worker 进入阻塞
+    # 参考答案进行中：提交回答 / 再发起参考答案 / 结束复盘，全部 409
+    assert client.post(f"/api/interview/sessions/{session_id}/runs", json=dict(answer='我的回答')).status_code == 409
+    assert client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=1)).status_code == 409
+    assert client.post(f"/api/interview/sessions/{session_id}/finish", json={}).status_code == 409
+    # 生成中 GET 场次：active_run.kind == 'reference'（前端刷新续接分流的依据）
+    detail = client.get(f"/api/interview/sessions/{session_id}").json()
+    assert detail['active_run']['kind'] == 'reference'
+    gate.set()
+    join_run(client, started.json()['run_id'])
+
+    # 对话轮进行中：参考答案 409（question_index=1 无存档，走 start_reference 的互斥分支）
+    gate2 = threading.Event()
+
+    def slow_stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None,
+                         should_stop=None, register_abort=None, timeout=60, max_tokens=None):
+        gate2.wait(5)
+        return dict(role='assistant', content='下一题。', tool_calls=[dict(
+            id='c1', type='function', function=dict(name='advance', arguments=advance_args('followup', 0)))])
+
+    monkeypatch.setattr('jobscope.interview_runs.stream_turn', slow_stream_turn)
+    turn = client.post(f"/api/interview/sessions/{session_id}/runs", json=dict(answer='我的回答'))
+    assert turn.status_code == 200
+    time.sleep(0.2)
+    assert client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=1)).status_code == 409
+    gate2.set()
+    join_run(client, turn.json()['run_id'])
+
+
+def test_reference_rejects_out_of_range_question(client, monkeypatch):
+    data = open_live_session(client, monkeypatch)
+    session_id = data['session_id']
+    assert client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=99)).status_code == 409
+    # 题单下标之外的反问环节（index=-1）由 pydantic ge=0 拦下
+    assert client.post(f"/api/interview/sessions/{session_id}/reference", json=dict(question_index=-1)).status_code == 422
+
+
+def test_reference_rejected_after_finish(client, monkeypatch):
+    """已结束的场次不再提供参考答案（面试进行时的学习材料，复盘看高分示范即可）。"""
+    data = create_session(client, monkeypatch)
+    patch_stream(monkeypatch, [dict(content='讲讲你的项目。', advance=advance_args('followup', 0))])
+    opened = client.post(f"/api/interview/sessions/{data['session_id']}/runs", json=dict(answer=''))
+    join_run(client, opened.json()['run_id'])
+    turn = client.post(f"/api/interview/sessions/{data['session_id']}/runs", json=dict(answer='我做过会员项目，提升了 12%'))
+    join_run(client, turn.json()['run_id'])
+    patch_report(monkeypatch)
+    finished = client.post(f"/api/interview/sessions/{data['session_id']}/finish", json={})
+    join_run(client, finished.json()['run_id'])
+    assert client.post(
+        f"/api/interview/sessions/{data['session_id']}/reference", json=dict(question_index=0)
+    ).status_code == 409

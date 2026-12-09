@@ -1,9 +1,12 @@
-"""模拟面试的运行管理：出题/对话/复盘三类后台 run 共用一个注册表，一场次同时一个。
+"""模拟面试的运行管理：出题/对话/复盘/参考答案四类后台 run 共用一个注册表，一场次同时一个。
 
 与 analyze_runs 同一套模式：RunHandle 事件日志 + SSE 重放（断线重连从头重建状态），
 取消是合作式——流式对话在 chunk 间退出（register_abort 关底层连接即时打断），
 复盘的逐题调用在题间边界退出。事件序列 start → delta/reasoning_delta… → done|error|cancelled → end；
 done 携带完整场次快照（worker 先落库再推送）。
+
+参考答案（2026-12-09）：面试进行中按题生成、只进场次片段不进对话消息（面试官上下文
+看不到）。与对话轮沿用同一互斥：worker 各持 session 快照整包落库，并行跑会互相覆盖。
 """
 import json
 import logging
@@ -13,7 +16,8 @@ import uuid
 
 from .chat_runs import RunHandle
 from . import drill
-from .interview import ADVANCE_TOOL, build_interviewer_system, build_persona, build_question_plan, generate_report
+from .interview import (ADVANCE_TOOL, build_interviewer_system, build_persona, build_question_plan,
+                        generate_reference_answer, generate_report)
 from .model_transport import output_budget
 from .repository import now
 from .run_registry import RunRegistry
@@ -96,7 +100,7 @@ class InterviewManager:
         """查重+登记走 run_registry 基座（同一把锁，并发双击不再起两份）；同场次已有活动
         run 时返回 reused=True，由调用方按各自语义抛忙碌错。"""
         return self._registry.start(
-            build=lambda: self._new_handle(session),
+            build=lambda: self._new_handle(session, kind),
             conflict=lambda handle: getattr(handle, 'session_id', '') == session['id'] and not handle.done,
             start_payload=lambda handle: dict(run_id=handle.id, session_id=session['id'], kind=kind),
             after_register=after_register, target=target, args=args)
@@ -131,9 +135,19 @@ class InterviewManager:
             raise ValueError('当前场次正在生成，请等待完成或先停止')
         return handle
 
-    def _new_handle(self, session):
+    def start_reference(self, session, question_index):
+        """过程中按题生成参考答案。与对话轮/复盘同一互斥：worker 各持 session 快照
+        整包落库，并行跑会互相覆盖（慢写覆盖快写），不做并发放行。"""
+        handle, reused = self._start(session, kind='reference', target=self._reference_execute,
+                                     args=(session, question_index))
+        if reused:
+            raise ValueError('当前场次正在生成，请等待完成或先停止')
+        return handle
+
+    def _new_handle(self, session, kind):
         handle = RunHandle(uuid.uuid4().hex, '', None)
         handle.session_id = session['id']
+        handle.kind = kind  # 快照端点据此区分 run 类别（前端刷新续接分流用）
         handle.error = None
         return handle
 
@@ -291,6 +305,71 @@ class InterviewManager:
         if not segments:
             segments.append(self._new_segment(progress.get('current_index', 0), questions))
         segments[-1].setdefault('answers', []).append(answer[:4000])
+
+    # ---- worker：参考答案 ----
+
+    def _reference_execute(self, handle, session, question_index):
+        started = time.time()
+        try:
+            questions = (session.get('question_plan') or {}).get('questions') or []
+            question = questions[question_index]
+            segment = self._reference_segment(session, question_index)
+            # 同出题：线程级配置必须显式挂到当前 worker（含「分析」绑定与对话模型回落）。
+            with use_config(ModelSettings(self.repo).effective()):
+                text = generate_reference_answer(
+                    session['persona'], session['material'], question,
+                    answers=segment.get('answers'),
+                    previous_advice=self._drill_advice(session, segment),
+                    on_delta=lambda piece: handle.push('delta', dict(text=piece)),
+                    should_stop=handle.cancel.is_set, register_abort=handle.add_abort)
+            if not text.strip():
+                raise ValueError('参考答案生成结果为空')
+            segment['reference'] = text[:6000]
+            # 先落库再推送：done 带完整场次快照，断线/刷新重连即得最终态。
+            session = self.repo.save_interview_session(session)
+            logger.info('模拟面试参考答案完成 session=%s 题号=%s 用时=%.0fs',
+                        session['id'], question_index, time.time() - started)
+            handle.push('done', dict(kind='reference', question_index=question_index,
+                                     reference=segment['reference'], session=session))
+        except RunCancelled:
+            handle.push('cancelled', dict(run_id=handle.id))
+        except ValueError as exc:
+            if handle.cancel.is_set():
+                return
+            logger.warning('模拟面试参考答案失败 session=%s：%s', session['id'], exc)
+            handle.error = str(exc)
+            handle.push('error', dict(message=str(exc)))
+        except Exception:
+            if handle.cancel.is_set():
+                return
+            logger.exception('模拟面试参考答案异常 session=%s', session['id'])
+            handle.error = '参考答案生成失败，请稍后重试'
+            handle.push('error', dict(message=handle.error))
+        finally:
+            handle.finish()
+
+    def _reference_segment(self, session, question_index):
+        """定位（或补建）该题的复盘片段：参考答案与作答同片段归档，复盘据此展示留档。"""
+        progress = session['progress']
+        segments = progress.setdefault('segments', [])
+        for item in reversed(segments):
+            if item.get('index') == question_index and item.get('reviewable', False):
+                return item
+        questions = (session.get('question_plan') or {}).get('questions') or []
+        segment = self._new_segment(question_index, questions)
+        segments.append(segment)
+        return segment
+
+    @staticmethod
+    def _drill_advice(session, segment):
+        """错题强化场：该题对应的上次失分档案建议（material.drills 按 segment.drill 下标）。"""
+        index = segment.get('drill')
+        if index is None:
+            return ''
+        drills = (session.get('material') or {}).get('drills') or []
+        if not isinstance(index, int) or not (0 <= index < len(drills)):
+            return ''
+        return str(drills[index].get('advice') or '')
 
     # ---- worker：复盘 ----
 

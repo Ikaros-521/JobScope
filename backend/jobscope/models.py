@@ -176,6 +176,11 @@ class InterviewTurnInput(RequestModel):
     answer: str = Field(default='', max_length=8000)  # 空=开场（面试官自我介绍+第一题）
 
 
+class InterviewReferenceInput(RequestModel):
+    """过程中参考答案：对当前题（题单下标）按需生成，题目越界在端点判（要区分反问环节文案）。"""
+    question_index: int = Field(ge=0, le=500)
+
+
 class PrepPlanGenerateInput(RequestModel):
     """面试备战计划：周期 + 自定义重点。同日同数据同参数幂等返回原计划。"""
     days: int = Field(default=14, ge=7, le=28)

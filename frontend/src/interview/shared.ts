@@ -29,6 +29,29 @@ import type {
 // 渐进式复盘 feed：start 事件铺全部题卡骨架，review 事件按题号原位填充内容，done 换终版报告。
 // 复盘等后台 run 的实时进度（SSE progress 事件）：stage=review 逐题点评 done/total，summary=汇总中。
 export type StreamState = { runId: string; answer: string } | null;
+
+// 过程中参考答案（2026-12-09）：面试间里独立的第二条 SSE 流，不占主对话流。
+// status=done 即文本定稿（幂等快路径直接回存档，或 run done 后的成品）；runId 仅 generating 时可取消。
+export type ReferenceState = {
+  questionIndex: number;
+  runId: string;
+  text: string;
+  status: "generating" | "done";
+} | null;
+
+// 面试间的当前题号：以片段归档为准（segments[-1].index），无片段回退 current_index；
+// 反问环节（index=-1 或越界）返回 -1，参考答案卡不出现。
+export function currentQuestionIndex(session: InterviewSession): number {
+  const questions = session.question_plan?.questions ?? [];
+  const segments = session.progress?.segments ?? [];
+  if (segments.length) {
+    const last = segments[segments.length - 1];
+    if (last.index >= 0 && last.index < questions.length) return last.index;
+  }
+  const index = session.progress?.current_index ?? 0;
+  return index >= 0 && index < questions.length ? index : -1;
+}
+
 export type RunProgress = {
   stage: "review" | "summary";
   done: number;

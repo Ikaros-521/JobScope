@@ -32,6 +32,7 @@ TURN_MAX_TOKENS = 16000
 PLAN_MAX_TOKENS = 32000
 REVIEW_MAX_TOKENS = 16000
 SUMMARY_MAX_TOKENS = 12000
+REFERENCE_MAX_TOKENS = 8000
 
 # ---- 面试官画像：三层叠加（公司风格 × 岗位类型 × 轮次）编译成三段式人设 ----
 # 借鉴 WorkBuddy「专家」与 interview-skills 的公司画像思路，但内容由本仓库沉淀：
@@ -504,6 +505,15 @@ summary 给总评（整体表现、最突出的 1-2 个优点、最致命的问�
 _SUMMARY_DRILL_RULE = ('\nreviews 里有题目带 previous_problems（错题强化：该题此前的失分档案）时，'
                        'summary 末尾用一句话说明重练效果：哪些上次失分点这次补上了、哪些仍要再练。')
 
+# 过程中参考答案（2026-12-09）：面试进行中候选人主动查看的当场学习材料。
+# 与复盘的 model_answer 分工：这个在答题前给（先思路后示范），复盘的在答完后给（对照实际回答点评）。
+REFERENCE_SYSTEM = '''你是面试教练。候选人正在模拟面试，刚收到下面这道题，主动查看参考答案来学习（面试官看不到这份内容，不影响面试进行）。
+用 Markdown 输出三段，段首用加粗小标题：
+**答题思路**：2-4 条要点框架，每条一句话，点出面试官这道题想听到什么；
+**示范回答**：一段结合候选人背景材料的高分回答，第一人称、口语化、可直接照着说，带具体做法与量化意识；
+**追问预案**：题目带追问路径时逐条列出追问点与应对要点，没有就省略这一段。
+只围绕本题，不展开无关知识；优先把核心讲透，不堆砌名词。'''
+
 
 def get_config():
     """面试官/出题/复盘统一走「分析」功能绑定（effective() 已含回落逻辑）。"""
@@ -555,6 +565,37 @@ def review_segment(persona, segment):
         except (json.JSONDecodeError, ValueError) as exc:
             logger.warning('逐题点评返回无效（第 %s 次，%s…）：%s', attempt, segment['question'].get('topic', '')[:20], exc)
     return dict(critique='本条点评生成失败，跳过。', missing=[], model_answer='', bad_answer_note='')
+
+
+def generate_reference_answer(persona, material, question, *, answers=None, previous_advice='',
+                              on_delta=None, should_stop=None, register_abort=None):
+    """过程中参考答案：单次流式模型调用，SSE 边生成边展示（后台 run + SSE 实施规范第 2 条）。
+
+    question 是题单元 dict（topic/question/focus/followups）；answers 是该题已有的作答
+    （有则让参考答案补强而非重复）；previous_advice 是错题强化场上次的失分档案建议
+    （学习场景正该带上，与面试官 prompt 刻意排除 advice 相反）。取消在 chunk 间生效
+    （should_stop + register_abort，同对话轮）。整条管线只有一次有超时上限的模型调用。
+    """
+    from .model_transport import stream_turn
+    payload = dict(persona=dict(company=persona['company'], round=persona['round_label'], role=persona['role']['label']),
+                   topic=question.get('topic', ''), question=question.get('question', ''),
+                   focus=question.get('focus', ''), followups=question.get('followups', []),
+                   jd_summary=(material or {}).get('jd_summary', ''),
+                   resume_digest=(material or {}).get('resume_digest', ''),
+                   gaps=(material or {}).get('gaps', []))
+    answered = [str(item) for item in (answers or []) if str(item).strip()]
+    if answered:
+        payload['answered'] = answered
+    if previous_advice:
+        payload['previous_advice'] = str(previous_advice)[:2000]
+    config = get_config()
+    assistant, _usage, _reasoning = stream_turn(
+        config,
+        [dict(role='system', content=REFERENCE_SYSTEM),
+         dict(role='user', content=json.dumps(payload, ensure_ascii=False))],
+        [], on_delta=on_delta, should_stop=should_stop, register_abort=register_abort,
+        timeout=120, max_tokens=output_budget(config, REFERENCE_MAX_TOKENS))
+    return assistant.get('content') or ''
 
 
 def _coerce_summary(raw):

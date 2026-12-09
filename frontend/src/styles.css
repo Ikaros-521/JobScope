@@ -12365,6 +12365,63 @@ mark.search-hit {
   background: #fbf3f2;
   border-radius: 0 8px 8px 0;
 }
+/* 过程中参考答案（2026-12-09）：面试中生成/查看的学习材料。琥珀色（--accent）与
+   复盘自产的高分示范（绿）区分——面试间挂当前题下方（iv-ref-card），复盘页留档块
+   复用 iv-ref-body 的 archived 变体。 */
+.iv-ref-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-top: 10px;
+  background: var(--chip);
+}
+.iv-ref-card summary {
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 8px 12px;
+}
+.iv-ref-card summary .tiny-label {
+  margin-left: 8px;
+}
+.iv-ref-body {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 10px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.iv-ref-body.archived {
+  border-left: 3px solid var(--accent);
+  background: var(--chip);
+  border-radius: 0 8px 8px 0;
+  margin-top: 6px;
+  padding: 6px 10px;
+}
+.iv-ref-body.archived strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.iv-ref-generating {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.iv-ref-generating .button {
+  align-self: flex-start;
+}
+.iv-ref-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.iv-ref-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .iv-error {
   display: flex;
   align-items: center;

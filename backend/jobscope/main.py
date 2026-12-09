@@ -51,7 +51,7 @@ from .transcript_runs import TranscriptManager, new_transcript
 from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
 from .logs import setup_file_logging
-from .models import AnalysisStatusInput, AnalyzeBatchInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
+from .models import AnalysisStatusInput, AnalyzeBatchInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewReferenceInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
 from .repository import Repository, business_today, now
 from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_options
 from .scope_expansion import ScopeExpansionStore
@@ -1764,7 +1764,10 @@ def create_app(data_dir=None):
     def read_interview_session(session_id: str = PathParam(max_length=100)):
         session = get_session_or_404(session_id)
         handle = interview_runs.active_for_session(session_id)
-        return dict(session=session, active_run=handle.snapshot() if handle else None)
+        snapshot = handle.snapshot() if handle else None
+        if snapshot is not None:
+            snapshot['kind'] = getattr(handle, 'kind', '')  # 前端刷新续接据此分流（参考答案流独立于对话流）
+        return dict(session=session, active_run=snapshot)
 
     @app.get('/api/interview/sessions/{session_id}/messages')
     def interview_session_messages(session_id: str = PathParam(max_length=100)):
@@ -1785,13 +1788,36 @@ def create_app(data_dir=None):
             raise HTTPException(409, str(exc)) from None
         return dict(run_id=handle.id, session_id=session_id)
 
+    @app.post('/api/interview/sessions/{session_id}/reference')
+    def start_interview_reference(data: InterviewReferenceInput, session_id: str = PathParam(max_length=100)):
+        """过程中参考答案：按题生成、流式（复用既有 run 流端点）。幂等快路径：本题已
+        生成过直接回存档不起 run；生成中与对话轮互斥（worker 整包落库，并行会互相覆盖）。"""
+        session = get_session_or_404(session_id)
+        if session['status'] not in ('ready', 'live') or not session.get('question_plan'):
+            raise HTTPException(409, '该场次未在进行中，参考答案只在面试进行时提供')
+        questions = (session['question_plan'] or {}).get('questions') or []
+        if not (0 <= data.question_index < len(questions)):
+            raise HTTPException(409, '当前没有可生成参考答案的题目（反问环节或题号越界）')
+        for segment in reversed(session['progress'].get('segments', [])):
+            if segment.get('index') == data.question_index and (segment.get('reference') or '').strip():
+                return dict(run_id=None, question_index=data.question_index, reference=segment['reference'])
+        try:
+            handle = interview_runs.start_reference(session, data.question_index)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return dict(run_id=handle.id, question_index=data.question_index)
+
     @app.post('/api/interview/sessions/{session_id}/finish')
     def finish_interview_session(session_id: str = PathParam(max_length=100)):
         session = get_session_or_404(session_id)
         # done 也放行：从既有片段重跑复盘（重新生成）。占位点评/弱总评不满意时无需重开一场。
         if session['status'] not in ('ready', 'live', 'done'):
             raise HTTPException(409, '当前状态不能生成复盘（出题中或已在复盘）')
-        handle = interview_runs.start_report(session)
+        try:
+            handle = interview_runs.start_report(session)
+        except ValueError as exc:
+            # 同场次的对话轮/参考答案还在生成时，start_report 抛忙碌——回 409 而不是裸 500。
+            raise HTTPException(409, str(exc)) from None
         return dict(run_id=handle.id)
 
     @app.delete('/api/interview/sessions/{session_id}')

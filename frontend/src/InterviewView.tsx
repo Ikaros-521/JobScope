@@ -19,6 +19,7 @@ import {
   listInterviewSessions,
   listInterviewTranscripts,
   openInterviewStream,
+  requestInterviewReference,
   sendInterviewTurn,
 } from "./api";
 import type {
@@ -35,6 +36,7 @@ import type {
 } from "./api";
 import type {
   StreamState,
+  ReferenceState,
   RunProgress,
   ReportFeed,
   ReportFeedItem,
@@ -44,6 +46,7 @@ import {
   TRANSCRIPT_STATUS_NAMES,
   EXPERIENCE_STATUS_NAMES,
   MAX_DRILLS,
+  currentQuestionIndex,
   loadAttributionBundle,
   copyText,
   interviewFileName,
@@ -162,6 +165,10 @@ export default function InterviewView({
   const [experiences, setExperiences] = useState<ExperienceSummary[]>([]);
   const [selectedExperience, setSelectedExperience] = useState("");
   const [asrInstalled, setAsrInstalled] = useState(true);
+  // 过程中参考答案（2026-12-09）：独立的第二条 SSE 流，只挂当前题；不占 streamRef/awaitingReply，
+  // 不触发面试官「正在生成」气泡——这是候选人自己的学习动作，面试官看不见。
+  const [reference, setReference] = useState<ReferenceState>(null);
+  const refStreamRef = useRef<EventSource | null>(null);
   const streamRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   selectedRef.current = selected;
@@ -239,6 +246,12 @@ export default function InterviewView({
     setAwaitingReply(false);
   }, []);
 
+  // 参考答案流只关连接不清状态：定稿文本留在 reference 里供卡片展示（done 后由场次快照接管）。
+  const closeReferenceStream = useCallback(() => {
+    refStreamRef.current?.close();
+    refStreamRef.current = null;
+  }, []);
+
   // 待首装场次的 id：新建后先拉 planning 态场次当等待区；若 SSE done 抢先换装了题单，
   // 迟到的 GET 结果不得拿旧 planning 态把就绪场覆盖回去（否则等待区永远卡住）。
   const planningRef = useRef("");
@@ -255,12 +268,18 @@ export default function InterviewView({
         setMessages([]);
       }
       // 后台仍在跑（切走再回来）：重连事件流续播，无需用户操作。
+      // 参考答案 run（kind 分流）续接进参考答案卡，不进主对话流。
       if (
         detail.active_run &&
         !detail.active_run.done &&
         streamRef.current === null
       ) {
-        attach(detail.active_run.run_id);
+        if (detail.active_run.kind === "reference") {
+          const index = currentQuestionIndex(detail.session);
+          if (index >= 0) attachReference(detail.active_run.run_id, index);
+        } else {
+          attach(detail.active_run.run_id);
+        }
       }
       return detail.session;
     } catch (err) {
@@ -398,6 +417,72 @@ export default function InterviewView({
     [closeStream, refreshSessions],
   );
 
+  // 参考答案流（2026-12-09）：事件骨架同主 attach，但状态只进 reference 卡——
+  // delta 累加当前题文本，done 换场次快照（segment 落了存档）并把卡置为定稿，
+  // error/cancelled/end 解锁并以服务端状态为准。重放幂等：delta 按 runId+题号折叠。
+  const attachReference = useCallback(
+    (runId: string, questionIndex: number) => {
+      closeReferenceStream();
+      setReference({
+        questionIndex,
+        runId,
+        text: "",
+        status: "generating",
+      });
+      const source = openInterviewStream(runId, (event, data) => {
+        if (event === "delta") {
+          setReference((current) =>
+            current && current.questionIndex === questionIndex
+              ? { ...current, text: current.text + String(data.text ?? "") }
+              : current,
+          );
+          return;
+        }
+        if (event === "done") {
+          closeReferenceStream();
+          const next = data.session as InterviewSession | undefined;
+          if (next && next.id === selectedRef.current) setSession(next);
+          setReference((current) =>
+            current && current.questionIndex === questionIndex
+              ? { ...current, status: "done" }
+              : current,
+          );
+          void refreshSessions();
+          return;
+        }
+        if (event === "error") {
+          closeReferenceStream();
+          setReference(null);
+          setError(String(data.message ?? "参考答案生成失败"));
+          return;
+        }
+        if (event === "cancelled") {
+          closeReferenceStream();
+          setReference(null);
+          if (selectedRef.current) void loadSession(selectedRef.current);
+          return;
+        }
+        if (event === "end") {
+          // done 未达而流终止（服务重启等）：以服务端状态为准解锁。
+          closeReferenceStream();
+          setReference(null);
+          if (selectedRef.current) void loadSession(selectedRef.current);
+        }
+      });
+      source.onerror = () => {
+        // 短暂网络故障由 EventSource 自动重连续播事件日志；致命断流（后端重启）就地解锁。
+        if (source.readyState !== EventSource.CLOSED) return;
+        closeReferenceStream();
+        setReference(null);
+        setError("参考答案连接已中断，请重试");
+        if (selectedRef.current) void loadSession(selectedRef.current);
+      };
+      refStreamRef.current = source;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [closeReferenceStream, refreshSessions],
+  );
+
   useEffect(() => {
     void listInterviewPersonas()
       .then((data) => {
@@ -475,6 +560,8 @@ export default function InterviewView({
   const selectSession = useCallback(
     (id: string) => {
       closeStream();
+      closeReferenceStream();
+      setReference(null);
       tts.stop();
       pendingSpeakIdRef.current = "";
       setError("");
@@ -487,7 +574,7 @@ export default function InterviewView({
       setMessages([]);
       void loadSession(id);
     },
-    [closeStream, loadSession, tts.stop],
+    [closeStream, closeReferenceStream, loadSession, tts.stop],
   );
 
   // 失败博物馆「查看复盘」直达（2026-12-06）：sessionId 单独成支——选中该场次即可，
@@ -648,6 +735,40 @@ export default function InterviewView({
     }
   }
 
+  // ---- 过程中参考答案（2026-12-09）：按需生成当前题的参考答案，边生成边展示 ----
+  async function requestReference() {
+    if (!session || reference) return;
+    const index = currentQuestionIndex(session);
+    if (index < 0) return;
+    setError("");
+    try {
+      const started = await requestInterviewReference(session.id, index);
+      if (started.run_id === null) {
+        // 幂等快路径：本题已有存档，直接展示不起 run。
+        setReference({
+          questionIndex: index,
+          runId: "",
+          text: started.reference ?? "",
+          status: "done",
+        });
+        return;
+      }
+      attachReference(started.run_id, index);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function cancelReference() {
+    if (!reference || reference.status !== "generating" || !reference.runId)
+      return;
+    try {
+      await cancelInterviewRun(reference.runId);
+    } catch {
+      /* 等服务端 cancelled 事件兜底 */
+    }
+  }
+
   async function removeSession(id: string) {
     try {
       await deleteInterviewSession(id);
@@ -736,6 +857,9 @@ export default function InterviewView({
     ? Math.min(progress.current_index + 1, plan?.questions.length ?? 0)
     : 0;
   const busy = streamRef.current !== null;
+  // 参考答案卡只挂面试进行中的当前题：refIndex<0（反问环节/非 live）整卡不出现。
+  const refIndex =
+    session && session.status === "live" ? currentQuestionIndex(session) : -1;
   const report = session?.report;
   // 错题强化入口只在后端支持时出现：dist 重建后前端先于后端生效（8765 后端要重启才换代码），
   // 旧后端没有「错题强化官」，露出按钮只会点了报错。
@@ -1194,6 +1318,18 @@ export default function InterviewView({
                     onSend={(override) => void send(override)}
                     onFinish={() => void finish()}
                     onStop={() => void stop()}
+                    reference={reference}
+                    storedReference={
+                      refIndex >= 0
+                        ? (progress?.segments ?? []).find(
+                            (item) =>
+                              item.index === refIndex &&
+                              (item.reference ?? "").trim(),
+                          )?.reference ?? ""
+                        : ""
+                    }
+                    onGenerateReference={() => void requestReference()}
+                    onCancelReference={() => void cancelReference()}
                     threadRef={threadRef}
                     reportProgress={runProgress}
                     voiceMode={voiceMode}
@@ -1224,6 +1360,7 @@ export default function InterviewView({
                   <ReportPanel
                     report={report ?? null}
                     persona={session.persona}
+                    segments={progress?.segments ?? []}
                     onRegenerate={() => void finish()}
                     busy={busy}
                     onDrillQuestion={

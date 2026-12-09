@@ -2687,6 +2687,7 @@ export type InterviewPlan = {
   fallback?: boolean;
 };
 // 进度片段：按题归档的回答/弱点信号/面试官内心评价；index=-1 是反问环节的 wrap 片段（不复盘）。
+// reference：面试中用户主动生成并查看过的参考答案（面试官上下文看不到，复盘留档展示）。
 export type InterviewSegment = {
   index: number;
   question: {
@@ -2699,6 +2700,7 @@ export type InterviewSegment = {
   notes: string[];
   signals: string[];
   reviewable: boolean;
+  reference?: string;
 };
 export type InterviewProgress = {
   phase: "opening" | "questioning" | "wrapup";
@@ -2819,6 +2821,7 @@ export type InterviewRunStatus = {
   session_id: string;
   done: boolean;
   cancelled: boolean;
+  kind?: string; // run 类别（plan/turn/report/reference）：刷新续接时前端据此分流到对应的事件流
 };
 export function listInterviewPersonas() {
   return api<{ cards: InterviewPersonaCard[]; styles: InterviewStyle[] }>(
@@ -2899,6 +2902,16 @@ export function sendInterviewTurn(id: string, answer: string) {
     `/interview/sessions/${encodeURIComponent(id)}/runs`,
     { answer },
   );
+}
+// 过程中参考答案：run_id 为 null 表示本题已有存档（幂等快路径），reference 直接可用。
+export function requestInterviewReference(id: string, questionIndex: number) {
+  return post<{
+    run_id: string | null;
+    question_index: number;
+    reference?: string;
+  }>(`/interview/sessions/${encodeURIComponent(id)}/reference`, {
+    question_index: questionIndex,
+  });
 }
 export function finishInterview(id: string) {
   return post<{ run_id: string }>(
