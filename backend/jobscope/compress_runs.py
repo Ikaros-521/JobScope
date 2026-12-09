@@ -4,17 +4,24 @@
 start → done(result) → end，done 携带 repo.compress_conversation 的落库结果。
 不做取消与流式 delta：摘要由若干次 120s 上限的 complete 调用组成，中断只会
 整轮作废（repo 层 expected_ids 闸兜住历史漂移），分段流式对用户没有增益。
+分段摘要彼此独立、并行提炼（2026-12-09 去等待 B3）：压缩期间会话禁言，
+并行后总时长 ≈ 最慢单段 + 合并，原先 N 段串行最长 11×120s。
 
 压缩锁跨 worker 生命周期：start() 里 begin_compression（顺带挡同会话活动
 chat run），worker finally 里 end_compression——并发双压被锁挡在入口。
 """
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from .chat_runs import RunHandle
 from .run_registry import RunRegistry
 
 logger = logging.getLogger(__name__)
+
+# 分段提炼的并行宽度的上限（2026-12-09 B3）：段数通常 2~11，4 个 worker 把
+# 最长情形从 11×120s 压到 3 波；再多会给渠道制造并发突发，429 退避得不偿失。
+SUMMARY_SEGMENT_WORKERS = 4
 
 SUMMARY_SYSTEM = ('你是求职情报工作台的对话上下文压缩引擎，把早期对话提炼为高密度结构化摘要。'
                   '要求：1.保留用户意图、涉及的公司/岗位/薪资等关键事实与已得出的结论；'
@@ -70,11 +77,20 @@ def summarise_messages(config, messages):
         summary, _ = complete(config, SUMMARY_SYSTEM, '请压缩以下历史对话：\n\n' + chunks[0],
                               temperature=0.3, max_tokens=2048, timeout=120)
         return summary.strip()
-    partials = []
-    for index, chunk in enumerate(chunks, 1):
-        part, _ = complete(config, SUMMARY_SYSTEM, f'这是同一段历史对话的第 {index}/{len(chunks)} 段，先提炼本段：\n\n{chunk}',
+    # 分段并行提炼（B3）：段与段无依赖；future 按提交序取结果即段序，拼装口径与
+    # 串行版逐字一致。任一段失败按原口径整轮失败（ValueError 由 _execute 统一包装）。
+    def refine(index, chunk):
+        part, _ = complete(config, SUMMARY_SYSTEM,
+                           f'这是同一段历史对话的第 {index}/{len(chunks)} 段，先提炼本段：\n\n{chunk}',
                            temperature=0.3, max_tokens=2048, timeout=120)
-        partials.append(f'### 第 {index} 段\n{part.strip()}')
+        return index, part.strip()
+    workers = min(SUMMARY_SEGMENT_WORKERS, len(chunks))
+    partials = []
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='compress-seg') as pool:
+        futures = [pool.submit(refine, index, chunk) for index, chunk in enumerate(chunks, 1)]
+        for future in futures:
+            index, part = future.result()
+            partials.append(f'### 第 {index} 段\n{part}')
     merged, _ = complete(config, SUMMARY_SYSTEM,
                          '以下是同一段历史对话的分段摘要，请合并为一份不重复、不丢失关键事实的总摘要：\n\n' + '\n\n'.join(partials),
                          temperature=0.3, max_tokens=2048, timeout=120)

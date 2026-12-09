@@ -258,3 +258,47 @@ def test_auto_compress_guards_and_toggle(client, monkeypatch):
         'chat_auto_compress': False})
     assert saved.status_code == 200 and saved.json()['chat_auto_compress'] is False
     assert runs._maybe_auto_compress(handle, dict(answer='ok')) is None
+
+
+def test_summary_segments_refine_in_parallel(monkeypatch):
+    """分段摘要并行提炼（2026-12-09 B3）：Barrier 证明 3 段同时跑（串行实现会在
+    第二段处 Barrier 超时炸掉）；合并提示里段序保持，与串行版口径一致。"""
+    import threading
+    from jobscope.compress_runs import summarise_messages
+
+    barrier = threading.Barrier(3, timeout=5)
+    merge_prompts = []
+    original = httpx.Client.post
+
+    def post(self, url, **kwargs):
+        from fastapi.testclient import TestClient
+        if isinstance(self, TestClient):
+            return original(self, url, **kwargs)
+        prompt = kwargs['json']['messages'][-1]['content']
+
+        class _Response:
+            status_code = 200
+            content = b'{}'
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                if '分段摘要' in prompt:
+                    merge_prompts.append(prompt)
+                    return {'choices': [{'message': {'content': 'MERGED'}}]}
+                barrier.wait()  # 3 段并发到齐才放行；串行实现此处超时抛 BrokenBarrierError
+                index = prompt.split('第 ', 1)[1].split('/', 1)[0]
+                return {'choices': [{'message': {'content': f'P-{index}'}}]}
+
+        return _Response()
+
+    monkeypatch.setattr(httpx.Client, 'post', post)
+    config = dict(url='https://fixture.example/v1/chat/completions', model='m', key='k', protocol='openai')
+    messages = [dict(role='user', content='x' * 10000),
+                dict(role='assistant', content='y' * 10000),
+                dict(role='user', content='z' * 10000)]
+    assert summarise_messages(config, messages) == 'MERGED'
+    assert len(merge_prompts) == 1
+    merged_prompt = merge_prompts[0]
+    assert merged_prompt.index('P-1') < merged_prompt.index('P-2') < merged_prompt.index('P-3')
