@@ -90,6 +90,8 @@ export function JobResearch({
   onOpenInterview,
   openRequest,
   onOpenHandled,
+  bossImportRequest,
+  onBossImportHandled,
   favoritesTick,
   refreshTick,
 }: {
@@ -127,6 +129,9 @@ export function JobResearch({
   onWorkshopPrefill: (prefill: WorkshopPrefill) => void;
   openRequest: JobOpenRequest | null;
   onOpenHandled: () => void;
+  // 「从 Boss 导入」跨视图点名（2026-12-09）：收藏页同步完成后跳过来直接开弹窗看捕获篮。
+  bossImportRequest: { token: number } | null;
+  onBossImportHandled: () => void;
   favoritesTick: number;
   refreshTick: number;
 }) {
@@ -333,6 +338,13 @@ export function JobResearch({
     onOpenHandled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
+  // 其他视图（收藏页同步完成）请求打开「从 Boss 导入」弹窗看捕获篮：处理后清信号，可重复触发。
+  useEffect(() => {
+    if (!bossImportRequest) return;
+    openModal("boss-import");
+    onBossImportHandled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bossImportRequest]);
   // 刷新回到岗位研究时接续上次选中的岗位：先验证还在库里（被删则清掉记忆），再走 selectJob 全量复位。
   useEffect(() => {
     if (!active) return;

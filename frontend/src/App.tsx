@@ -319,6 +319,15 @@ export default function App() {
     setJobOpenRequest({ kind: "job", id, token: Date.now() });
     setView("jobs");
   }
+  // 「从 Boss 导入」弹窗跨视图点名（2026-12-09）：收藏页 Boss 同步完成后跳岗位页直接开弹窗看捕获篮；
+  // token 保证同一目标可重复触发。
+  const [bossImportRequest, setBossImportRequest] = useState<{
+    token: number;
+  } | null>(null);
+  function openBossImport() {
+    setBossImportRequest({ token: Date.now() });
+    setView("jobs");
+  }
   // 行动处方（2026-11-22）的跳转目标 → 视图切换：今日页与收藏页共用同一份映射。
   // favorites 兜底不再空操作（2026-12-06）：已在收藏页时点「筛选管线中」切页签并滚到列表，
   // 不再只是 setView 原地不动。
@@ -768,6 +777,8 @@ export default function App() {
           onWorkshopPrefill={openWorkshop}
           openRequest={jobOpenRequest}
           onOpenHandled={() => setJobOpenRequest(null)}
+          bossImportRequest={bossImportRequest}
+          onBossImportHandled={() => setBossImportRequest(null)}
           favoritesTick={favoritesTick}
           refreshTick={refreshTick}
         />
@@ -864,6 +875,7 @@ export default function App() {
             <FavoritesView
               onOpenJob={openJobFrom}
               onOpenCompare={() => setView("compare")}
+              onOpenBossImport={openBossImport}
               onPrescriptionNavigate={openPrescriptionTarget}
               onOpenRunway={() => setView("runway")}
               filterRequest={favoritesFilterRequest}
