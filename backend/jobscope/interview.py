@@ -625,7 +625,9 @@ def generate_report(persona, segments, material, should_stop=None, on_progress=N
                                      question=(seg.get('question') or {}).get('question', ''),
                                      **(dict(previous_problems=_previous_problems(seg)) if seg.get('previous') else {}))
                                 for index, seg in enumerate(segments)]))
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    # 并行宽 6（2026-12-09 去等待 B3）：逐题点评彼此独立，8 题=2 波而非 3 波；
+    # 宽度再大会给渠道制造并发突发（每题一次大输出模型调用），429 退避得不偿失。
+    with ThreadPoolExecutor(max_workers=6) as pool:
         # contextvar 不跨线程：逐题点评跑在池子线程，use_config 挂在复盘 worker 上取不到，
         # 必须把生效全典显式带进任务重新挂（挂单 purpose 会让池内 get_purpose_config KeyError）。
         def _review(segment):
