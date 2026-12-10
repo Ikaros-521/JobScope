@@ -1651,13 +1651,18 @@ class Repository:
             counts[evidence_kind_group(row['kind'])] += row['n']
         return counts
 
-    def evidence_group_counts(self):
+    def evidence_group_counts(self, company=''):
         """公司资料库「全部资料」的三组计数：岗位快照 / 公司证据 / 本机派生记录。
 
         与 overview_counts 的证据口径同一条注释：派生记录是计算副产物，单列展示不并入
-        公司证据，但也不隐藏——资料库里照常可检索、可展开。"""
+        公司证据，但也不隐藏——资料库里照常可检索、可展开。
+
+        company 非空时只数该公司（2026-12-10）：与列表、evidence_kind_counts 同一作用域——
+        此前公司筛选下页头仍是全库数字，与下方列表对不上。不传即全库口径，用来跟今日概览的
+        「公司证据」对账。"""
+        clause, params = (' WHERE company=?', [company]) if company else ('', [])
         with self.connection() as conn:
-            rows = conn.execute("SELECT kind, count(*) AS n FROM evidence GROUP BY kind").fetchall()
+            rows = conn.execute(f'SELECT kind, count(*) AS n FROM evidence{clause} GROUP BY kind', params).fetchall()
         counts = {'job_posting': 0, 'company': 0, 'derived': 0}
         for row in rows:
             kind = row['kind']

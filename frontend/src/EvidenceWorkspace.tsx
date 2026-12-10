@@ -800,7 +800,9 @@ export function EvidenceWorkspace({
               {filter.q
                 ? `「${filter.q}」命中 ${info.total} 条资料`
                 : groups
-                  ? `全部资料 ${groups.total.toLocaleString()} 条：岗位快照 ${groups.job_posting.toLocaleString()} · 公司证据 ${groups.company.toLocaleString()} · 本机派生 ${groups.derived.toLocaleString()}`
+                  ? // 页头数字与下方列表同一作用域（2026-12-10）：筛了公司 groups 就是该公司的
+                    // 三组分解（后端随 company 参数），不筛是全库口径——与今日概览对账。
+                    `${filter.company ? `「${filter.company}」资料` : "全部资料"} ${groups.total.toLocaleString()} 条：岗位快照 ${groups.job_posting.toLocaleString()} · 公司证据 ${groups.company.toLocaleString()} · 本机派生 ${groups.derived.toLocaleString()}`
                   : `共 ${info.total} 条资料 · 搜索覆盖标题与正文`}
             </p>
           </div>

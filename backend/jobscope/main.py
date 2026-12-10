@@ -1309,7 +1309,9 @@ def create_app(data_dir=None):
                  kind_group: str = Query(default="", max_length=20),
                  page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100)):
         # 公司资料库列表：正文裁剪 + 命中窗口，展开全文时前端按 id 走下面的详情端点。
-        # groups 是「全部资料」的三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示；
+        # groups 是三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示：不筛公司时是
+        # 全库口径（与今日概览的「公司证据」对账），筛了公司就只数该公司——页头数字必须与
+        # 下方列表同一作用域；
         # kind_counts 是来源类型 chips 的计数（公告/网页企业信息/平台自述/本机计算/其他），
         # 随 company/q 过滤但不随 kind_group 本身——点 chip 看得到其他组的余量。
         # 分组白名单与筛选、计数同出 repository.EVIDENCE_KIND_GROUPS，非法值回退全量。
@@ -1317,7 +1319,7 @@ def create_app(data_dir=None):
             kind_group = ''
         payload = repo.page('evidence', page, page_size, q=q, company=company, trim_text=600,
                             kind_group=kind_group)
-        payload['groups'] = repo.evidence_group_counts()
+        payload['groups'] = repo.evidence_group_counts(company or '')
         payload['kind_counts'] = repo.evidence_kind_counts(company or '', q)
         return payload
 

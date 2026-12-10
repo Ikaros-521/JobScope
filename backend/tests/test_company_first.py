@@ -91,6 +91,30 @@ def test_evidence_kind_counts_match_group_filter_totals(client, tmp_path):
     assert 'job_posting' in {item['kind'] for item in other['evidence']}
 
 
+def test_evidence_groups_scoped_by_company(client, tmp_path):
+    """回归：页头三组口径计数随公司筛选——此前选了公司仍显示全库数字，与下方列表对不上；
+    不筛公司时保持全库口径（与今日概览的「公司证据」对账）。"""
+    repo = Repository(tmp_path)
+    seed(repo)
+    repo.save_evidence(dict(title='甲 岗位快照', company='甲公司', kind='job_posting',
+                            text='岗位原文'), 'boss')
+
+    everything = client.get('/api/evidence?page_size=50').json()
+    assert everything['groups'] == {'job_posting': 1, 'company': 6, 'derived': 1, 'total': 8}
+    assert everything['groups']['total'] == everything['total']
+
+    # 甲：6 条公司证据类 + 1 本机派生 + 1 岗位快照；乙：1 条公告。
+    jia = client.get('/api/evidence?company=甲公司&page_size=50').json()
+    assert jia['groups'] == {'job_posting': 1, 'company': 5, 'derived': 1, 'total': 7}
+    assert jia['groups']['total'] == jia['total'] == sum(jia['kind_counts'].values())
+    yi = client.get('/api/evidence?company=乙公司&page_size=50').json()
+    assert yi['groups'] == {'job_posting': 0, 'company': 1, 'derived': 0, 'total': 1}
+
+    # 库里没有的公司：三组全 0，不能回落成全库数字。
+    none = client.get('/api/evidence?company=丙公司&page_size=50').json()
+    assert none['groups']['total'] == none['total'] == 0
+
+
 def test_companies_order_by_count_for_rail(client, tmp_path):
     seed(Repository(tmp_path))
     data = client.get('/api/companies?order=count&page_size=20').json()
