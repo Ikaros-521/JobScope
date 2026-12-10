@@ -6,14 +6,18 @@
 计数、判断三层分开，任何一层都不许把「读到的评价」直接变成「公司的分数」。
 
 纪律与 `collectors.py` 同源：一次有界检索、固定间隔、不重试、不绕验证；登录墙/风控页
-留在项目浏览器里交人工处理。诚实状态（2026-12-10 首版）：除抖音瀑布流复用已实测的面经
-解析外，**各站卡片选择器均未经真实页面校准**，`sources.py` 里对应来源保持
-`needs_verification`；首跑未解析到条目时把页面快照写进 `data_dir/debug/<source>-last.html`
-并如实报 partial，按快照校正后再摘掉该状态——与 qcc_web 上线时同一纪律。
+留在项目浏览器里交人工处理。
 
-软身份闸门：公司名录类（看准/职友集/高德）与讨论检索类（知乎/小红书/脉脉/抖音）的卡片
-都按「公司名（去空白）出现在标题或正文」过滤，对不上的卡片不落证据；检索词写进证据
-正文，AI 舆情提炼与人工溯源都能看出这批材料的口径是关键词检索，可能含同名主体。
+校准状态（2026-12-10 按项目浏览器真实页面逐站核对）：
+- 知乎/小红书/脉脉/高德：检索与解析已按当日真实 DOM 校准（回放样本见各 JS 注释）。
+  知乎走查加深拿回答摘要；小红书按 section 卡片收、排除非笔记链接；脉脉是文本块流
+  （作者·身份+正文+互动数，无逐条链接），渲染慢需轮询抽取；高德多为单 POI 面板，
+  只在有评分/评论内容时落材料。
+- 职友集：公司搜索路径已修正，但该路径有 IP 级风控（当日连续验证码页，tips/valid.php），
+  选择器仍未经结果页校准——撞验证码时按闸门顶前台交人工，过验证后再采。
+- 看准网：用户实测无法完成登录（官网登录入口不可达），来源已挂起（sources.py suspended），
+  采集流保留预置，登录可达后移除 suspended 即恢复。
+- 抖音瀑布流复用面经通道的已实测解析。
 """
 from __future__ import annotations
 
@@ -21,21 +25,22 @@ import logging
 import re
 from urllib.parse import quote
 
-from .collectors import _Blocked, _LoginWall, _activate, _capture, _gate, _sleep, _wait_ready
+from . import collectors
+from .collectors import _Blocked, _LoginWall, _activate, _capture, _gate, _wait_ready
 from .sources import SIGNAL_SOURCES
 
 logger = logging.getLogger(__name__)
 
 # 每源单次采集的条目上限：评价材料够提炼用即可，逐条都是整行证据，多而无益。
 MAX_REVIEWS = 10
+# 卡片抽取的轮询参数：SPA 站（尤其脉脉）内容迟渲染，按「抽到条目」轮询而不是傻等。
+EXTRACT_ATTEMPTS = 4
+EXTRACT_GAP = 2.0
 # 抖音瀑布流的小步滚动轮上限（同 douyin.search 口径但更保守：单页够用，不深翻）。
 DOUYIN_SCROLL_ROUNDS = 8
-# 卡片抽取前等 SPA 渲染的秒数。
-RENDER_WAIT = 2.5
 
 # 通用卡片抽取（company_lookup.CARDS_JS 同款锚点走查）：按各站链接特征匹配 a[href]，
-# 向上找文本足够的父容器，整卡 innerText 作为材料正文。不依赖 hash class，待校准的
-# 只有各站 link_re 与卡片文本的实际版式。
+# 向上找文本足够的父容器。职友集公司搜索结果用（公司卡带法人/行业/规模摘要，文本充足）。
 CARDS_JS = (
     "return (() => { const out = []; const seen = new Set();"
     " const pattern = new RegExp(%s, 'i');"
@@ -62,45 +67,109 @@ CARDS_JS = (
     " return out; })()"
 )
 
-# 高德地图：POI 搜索结果不是链接卡片，按「含评分/评论数特征的叶子文本块」抽取。
-AMAP_CARDS_JS = (
+# 知乎（2026-12-10 实测校准）：搜索卡是锚点即整卡（题图+标题+答主+摘要+赞同数都在
+# a 的父级容器里），从 a.parentElement 向上走 5 层凑 80 字；首屏约 5 条，小步滚动补懒渲染。
+ZHIHU_CARDS_JS = (
     "return (() => { const out = []; const seen = new Set();"
-    " const marker = /\\d(\\.\\d)?\\s*分|评论\\s*\\d+|评分/;"
-    " document.querySelectorAll('div,section,li').forEach(node => {"
+    " document.querySelectorAll('a[href]').forEach(a => {"
     "  try {"
-    "   const text = (node.innerText || '').trim();"
-    "   if (text.length < 30 || text.length > 600 || !marker.test(text)) return;"
-    "   let leaf = true;"
-    "   for (const child of node.children) {"
-    "    const inner = (child.innerText || '').trim();"
-    "    if (inner.length > 30 && marker.test(inner)) { leaf = false; break; }"
+    "   const href = a.href || '';"
+    "   if (!href.startsWith('http') || !/zhihu\\.com\\/(question|answer)/.test(href)) return;"
+    "   let node = a.parentElement;"
+    "   for (let i = 0; i < 5 && node; i++) {"
+    "    const text = (node.innerText || '').trim();"
+    "    if (text.length >= 80) break;"
+    "    node = node.parentElement;"
     "   }"
-    "   if (!leaf) return;"
-    "   if (seen.has(text)) return;"
+    "   const box = node || a.parentElement;"
+    "   const text = (box.innerText || '').trim();"
+    "   if (text.length < 80 || seen.has(text)) return;"
     "   seen.add(text);"
-    "   out.push({href: location.href,"
-    "    title: text.split('\\n')[0].slice(0, 120),"
-    "    text: text.slice(0, 1500)});"
+    "   out.push({href: href, title: (a.innerText || '').trim().slice(0, 200), text: text.slice(0, 2000)});"
     "  } catch (e) {}"
     " });"
     " return out; })()"
 )
 
-# 各站检索配置：link_re 只圈「站内内容/公司页」链接，query 给讨论类渠道追加口碑问法。
+# 小红书（2026-12-10 实测校准）：笔记卡是 section 容器（标题+作者+时间+赞数，文本偏短），
+# closest('section') 取整卡；带 query 的 /explore?channel_type 是频道链接不是笔记，按 id 形态排除。
+XHS_CARDS_JS = (
+    "return (() => { const out = []; const seen = new Set();"
+    " document.querySelectorAll('a[href]').forEach(a => {"
+    "  try {"
+    "   const href = a.href || '';"
+    "   if (!href.startsWith('http') || !/xiaohongshu\\.com\\/(explore|discovery\\/item)\\/[0-9a-f]+/.test(href)) return;"
+    "   const section = a.closest('section') || a.parentElement;"
+    "   const text = ((section && section.innerText) || '').trim();"
+    "   if (text.length < 20 || seen.has(text)) return;"
+    "   seen.add(text);"
+    "   out.push({href: href, title: (a.innerText || '').trim().slice(0, 200), text: text.slice(0, 1000)});"
+    "  } catch (e) {}"
+    " });"
+    " return out; })()"
+)
+
+# 脉脉（2026-12-10 实测校准）：职言搜索（/web/search_center?type=feed）结果是无逐条链接的
+# 文本块流——「作者·身份 + 正文 + N 赞/N 评论」；叶子块判定防父容器整栏重复合并。
+MAIMAI_CARDS_JS = (
+    "return (() => { const out = []; const seen = new Set();"
+    " document.querySelectorAll('div,article,li,section').forEach(node => {"
+    "  try {"
+    "   const text = (node.innerText || '').trim();"
+    "   if (text.length < 40 || text.length > 800) return;"
+    "   if (!text.includes('·') || !/\\d+\\s*(赞|评论)/.test(text)) return;"
+    "   let leaf = true;"
+    "   for (const child of node.children) {"
+    "    const inner = (child.innerText || '').trim();"
+    "    if (inner.length >= 40 && inner.includes('·')) { leaf = false; break; }"
+    "   }"
+    "   if (!leaf || seen.has(text)) return;"
+    "   seen.add(text);"
+    "   out.push({href: location.href, title: text.split('\\n')[0].slice(0, 120), text: text.slice(0, 1500)});"
+    "  } catch (e) {}"
+    " });"
+    " return out; })()"
+)
+
+# 高德（2026-12-10 实测校准）：公司检索多落单 POI 面板（名称+地址，有评分才显「N 分/评论 N」）。
+# 名称+地点标记抽面板；无评分内容属「该地点无评价」正常态，不算解析失败。
+AMAP_CARDS_JS = (
+    "return (() => { const out = []; const seen = new Set();"
+    " const poiMarker = /\\d(\\.\\d)?\\s*分|评论\\s*\\d+|地址|路|大道|大厦|中心|园区|座|层/;"
+    " document.querySelectorAll('div,section,li').forEach(node => {"
+    "  try {"
+    "   const text = (node.innerText || '').trim();"
+    "   if (text.length < 15 || text.length > 400 || !poiMarker.test(text)) return;"
+    "   let leaf = true;"
+    "   for (const child of node.children) {"
+    "    const inner = (child.innerText || '').trim();"
+    "    if (inner.length >= 15 && poiMarker.test(inner)) { leaf = false; break; }"
+    "   }"
+    "   if (!leaf || seen.has(text)) return;"
+    "   seen.add(text);"
+    "   out.push({href: location.href, title: text.split('\\n')[0].slice(0, 120), text: text.slice(0, 800)});"
+    "  } catch (e) {}"
+    " });"
+    " return out; })()"
+)
+
+# 各站检索配置：query 给讨论类渠道追加口碑问法；2026-12-10 按真实页面核对
+# （脉脉 search_fill 与职友集 /search 均为 404，已换成下方可用路径）。
 SITES = {
-    'kanzhun_web': dict(link_re=r'kanzhun\.com/firm/', query=lambda kw: kw),
-    'jobui_web': dict(link_re=r'jobui\.com/company/', query=lambda kw: kw),
-    'zhihu_web': dict(link_re=r'zhihu\.com/(question|answer|p)/', query=lambda kw: kw + ' 怎么样'),
-    'xiaohongshu_web': dict(link_re=r'/(explore|discovery/item)/', query=lambda kw: kw),
-    'maimai_web': dict(link_re=r'maimai\.cn/(company|web)/', query=lambda kw: kw),
-}
-SEARCH_URLS = {
-    'kanzhun_web': lambda kw: 'https://www.kanzhun.com/search/?keyword=' + quote(kw),
-    'jobui_web': lambda kw: 'https://www.jobui.com/search?keyword=' + quote(kw),
-    'zhihu_web': lambda kw: 'https://www.zhihu.com/search?type=content&q=' + quote(kw),
-    'xiaohongshu_web': lambda kw: 'https://www.xiaohongshu.com/search_result?keyword=' + quote(kw),
-    'maimai_web': lambda kw: 'https://maimai.cn/web/search_fill?keyword=' + quote(kw),
-    'amap_web': lambda kw: 'https://www.amap.com/search?query=' + quote(kw),
+    'kanzhun_web': dict(js=CARDS_JS, link_re=r'kanzhun\.com/firm/', query=lambda kw: kw,
+                        search=lambda kw: 'https://www.kanzhun.com/search/?keyword=' + quote(kw)),
+    'jobui_web': dict(js=CARDS_JS, link_re=r'jobui\.com/company/', query=lambda kw: kw,
+                      search=lambda kw: 'https://www.jobui.com/company/search/?keyword=' + quote(kw)),
+    'zhihu_web': dict(js=ZHIHU_CARDS_JS, query=lambda kw: kw + ' 怎么样',
+                      search=lambda kw: 'https://www.zhihu.com/search?type=content&q=' + quote(kw),
+                      scroll=2),
+    'xiaohongshu_web': dict(js=XHS_CARDS_JS, query=lambda kw: kw,
+                            search=lambda kw: 'https://www.xiaohongshu.com/search_result?keyword=' + quote(kw),
+                            scroll=1),
+    'maimai_web': dict(js=MAIMAI_CARDS_JS, query=lambda kw: kw,
+                       search=lambda kw: 'https://maimai.cn/web/search_center?type=feed&query=' + quote(kw)),
+    'amap_web': dict(js=AMAP_CARDS_JS, query=lambda kw: kw,
+                     search=lambda kw: 'https://www.amap.com/search?query=' + quote(kw)),
 }
 
 
@@ -125,11 +194,12 @@ def _review_row(source_id, keyword, title, url, body):
                       f'同名主体或无关内容。\n标题：{str(title or "")[:200]}\n{str(body or "").strip()[:2000]}'))
 
 
-def _gated(tab):
-    """统一闸门 + 前台顶起：检测到登录墙/风控就把页面顶到项目浏览器前台再抛，交人工处理。"""
+def _gated(tab, blocked_markers=None):
+    """统一闸门 + 前台顶起：检测到登录墙/风控就把页面顶到项目浏览器前台再抛，交人工处理。
+    blocked_markers 收窄风控标记表（SPA 框架载荷的 unauthorized/access denied 样板会误伤全表）。"""
     html = _wait_ready(tab)
     try:
-        _gate(html, tab.url)
+        _gate(html, tab.url, blocked_markers=blocked_markers)
     except (_LoginWall, _Blocked):
         _activate(tab)
         raise
@@ -147,47 +217,59 @@ def _calibration_partial(source_id, tab, data_dir, keyword, note=''):
     return [], 'partial', message, True
 
 
+def _extract_rows(tab, source_id, keyword):
+    """轮询抽取：SPA 站内容迟渲染（脉脉实测可达 20 秒+），按「抽到条目」轮询而不是傻等。
+    每轮之间按站点配置小步滚动补懒加载；高频连击的间隔由 EXTRACT_GAP 控制。"""
+    spec = SITES[source_id]
+    js = spec['js'] % repr(spec['link_re']) if '%s' in spec['js'] else spec['js']
+    rows = []
+    for attempt in range(EXTRACT_ATTEMPTS):
+        items = tab.run_js(js) or []
+        rows = [_review_row(source_id, keyword, item.get('title', ''), item.get('href', ''), item.get('text', ''))
+                for item in items if isinstance(item, dict)
+                and _name_in(keyword, f"{item.get('title', '')} {item.get('text', '')}")]
+        if rows:
+            break
+        if attempt + 1 < EXTRACT_ATTEMPTS:
+            collectors._sleep(EXTRACT_GAP)
+            if spec.get('scroll'):
+                try:
+                    tab.run_js(f'window.scrollBy(0, 1500)')
+                except Exception:
+                    pass
+    return rows
+
+
 def _collect_search_cards(source_id):
-    """看准/职友集/知乎/小红书/脉脉共用流的工厂：开检索页 → 闸门 → 抽卡片 → 按公司名过滤。"""
+    """看准/职友集/知乎/小红书/脉脉/高德共用流的工厂：开检索页 → 闸门 → 轮询抽取 → 公司名过滤。"""
 
     def flow(tab, keyword, on_status=None, data_dir=None):
         spec = SITES[source_id]
         name = SIGNAL_SOURCES[source_id]['name']
-        tab.get(SEARCH_URLS[source_id](spec['query'](keyword)), timeout=25)
-        _gated(tab)
-        _sleep(RENDER_WAIT)
-        items = tab.run_js(CARDS_JS % repr(spec['link_re'])) or []
-        rows = [_review_row(source_id, keyword, item.get('title', ''), item.get('href', ''), item.get('text', ''))
-                for item in items if isinstance(item, dict)
-                and _name_in(keyword, f"{item.get('title', '')} {item.get('text', '')}")]
+        tab.get(spec['search'](spec['query'](keyword)), timeout=25)
+        # 高德是地图应用：页面框架载荷带 unauthorized/access denied 样板字段（非风控），
+        # 只按真质询词判；其余站点维持登录墙+全表风控口径。
+        blocked = ('验证码', '滑块', '拖动', '安全校验', '请完成验证', '异常流量') if source_id == 'amap_web' else None
+        _gated(tab, blocked_markers=blocked)
+        rows = _extract_rows(tab, source_id, keyword)
+        if source_id == 'amap_web':
+            # 名称+地址的 POI 面板是地点身份不是评价：只有带「N 分/评论 N」的块才算材料，
+            # 且正文必须注明消费者/访客口径，不许冒充员工评价。
+            rows = [row for row in rows if re.search(r'\d(\.\d)?\s*分|评论\s*\d+', row['text'])]
+            for row in rows:
+                row['text'] = ('（高德地图 POI 口径：这是地点评分与到访者评论，不是员工评价。）\n'
+                               + row['text'])
         rows = rows[:MAX_REVIEWS]
         if not rows:
+            if source_id == 'amap_web':
+                # 高德零条目＝该地点没有评分/评论内容（多数纯办公场所如此），不是解析失败。
+                return [], 'completed', (f'{name}检索完成：该地点未见评分/评论条目'
+                                         '（多数公司无 POI 评价属正常，不构成任何结论）。'), False
             return _calibration_partial(source_id, tab, data_dir, keyword)
-        return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条评价材料（原文见证据库）。', False
+        note = '（POI 口径，非员工评价）' if source_id == 'amap_web' else '（原文见证据库）'
+        return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条评价材料{note}。', False
 
     return flow
-
-
-def _collect_amap(tab, keyword, on_status=None, data_dir=None):
-    """高德流：POI 评分与评论摘录。地图评论是消费者/访客口径不是员工评价，正文写明。"""
-    source_id = 'amap_web'
-    name = SIGNAL_SOURCES[source_id]['name']
-    tab.get(SEARCH_URLS[source_id](keyword), timeout=25)
-    _gated(tab)
-    _sleep(RENDER_WAIT)
-    items = tab.run_js(AMAP_CARDS_JS) or []
-    rows = []
-    for item in items:
-        if not isinstance(item, dict) or not _name_in(keyword, str(item.get('text', ''))):
-            continue
-        rows.append(_review_row(source_id, keyword, item.get('title', ''), item.get('href', ''),
-                                '（高德地图 POI 口径：这是地点评分与到访者评论，不是员工评价。）\n'
-                                + str(item.get('text', ''))))
-    rows = rows[:MAX_REVIEWS]
-    if not rows:
-        return _calibration_partial(source_id, tab, data_dir, keyword,
-                                    note='多数公司（尤其纯办公场所）在高德没有评价条目，检索不到属正常。')
-    return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条地点评分/评论材料（POI 口径，非员工评价）。', False
 
 
 def _collect_douyin(tab, keyword, on_status=None, data_dir=None):
@@ -221,7 +303,7 @@ def _collect_douyin(tab, keyword, on_status=None, data_dir=None):
             if idle >= 4:
                 break
         tab.run_js('window.scrollBy(0, 1600)')
-        _sleep(1.0)
+        collectors._sleep(1.0)
     if not rows:
         # 零卡片 = 登录墙/验证页（douyin.search 同口径）；有卡片但都对不上公司名按待校准上报。
         if not seen:
@@ -231,14 +313,12 @@ def _collect_douyin(tab, keyword, on_status=None, data_dir=None):
     return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条视频口碑材料（卡片可见信息）。', False
 
 
-SOCIAL_SITES = (*SITES, 'amap_web', 'douyin_web')
+SOCIAL_SITES = tuple(SITES) + ('douyin_web',)
 
 
 def _flow_for(source_id):
     if source_id == 'douyin_web':
         return _collect_douyin
-    if source_id == 'amap_web':
-        return _collect_amap
     return _collect_search_cards(source_id)
 
 

@@ -194,8 +194,10 @@ export function SignalSourceChoices({
                 ? "尚未接入"
                 : !item.ready
                   ? item.unavailable_reason
-                  : item.manual_only
-                    ? "AI 判断 · 手动选择，消耗模型额度"
+              : item.manual_only
+                ? item.transport === "llm"
+                  ? "AI 判断 · 手动选择，消耗模型额度"
+                  : "手动勾选 · 单独发起（占用项目浏览器）"
                     : item.tier === "paid"
                       ? "付费 API · 本次手动选择，可能计费"
                       : item.status === "needs_verification"

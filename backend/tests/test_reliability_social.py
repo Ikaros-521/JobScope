@@ -199,6 +199,30 @@ def test_amap_flow_notes_the_poi_scope_in_the_body(monkeypatch):
     assert '不是员工评价' in row['text']
 
 
+def test_amap_poi_panel_without_rating_is_completed_zero(monkeypatch):
+    """名称+地址的 POI 面板是地点身份不是评价：无评分内容＝该地点无评价（completed 零条目），
+    不算解析失败也不落任何材料——多数纯办公场所即此形态（2026-12-10 实测校准）。"""
+    cards = [dict(href='https://www.amap.com/search', title=NAME,
+                  text=f'{NAME}公司\n北三环西路27号方恒时尚中心c座1层')]
+    tab = SocialTab(cards)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('amap_web', NAME, browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed' and outcome['signals'] == []
+    assert '未见评分/评论条目' in outcome['message']
+
+
+def test_maimai_text_block_cards_become_review_rows(monkeypatch):
+    """脉脉职言是无逐条链接的文本块流（作者·身份+正文+互动数），同走 review 行落证据。"""
+    cards = [dict(href='https://maimai.cn/web/search_center', title='李西塔· 字节跳动工程师',
+                  text=f'李西塔· 字节跳动工程师\n\n请问{NAME}深圳的部门怎么样啊？\n\n3 赞 2 评论')]
+    tab = SocialTab(cards)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('maimai_web', NAME, browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed'
+    [row] = outcome['signals']
+    assert row['review'] is True and '脉脉职言' in row['text'] and '3 赞 2 评论' in row['text']
+
+
 # ── 落库链路：collect_source 把评价行存成 web_review 证据，不产信号 ────────────
 
 def wire_real_browser_module(monkeypatch, tab):

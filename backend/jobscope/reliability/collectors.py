@@ -87,9 +87,9 @@ class _LoginWall(Exception):
     """页面要求登录：collect() 把状态置为 needs_login 并把页面留在前台。"""
 
 
-def _looks_blocked(html):
+def _looks_blocked(html, markers=None):
     text = str(html or '').lower()
-    return any(marker.lower() in text for marker in VERIFY_MARKERS)
+    return any(marker.lower() in text for marker in (VERIFY_MARKERS if markers is None else markers))
 
 
 def _login_wall(html, url=''):
@@ -183,11 +183,14 @@ def _wait_ready(tab, min_length=READY_MIN_LENGTH, seconds=None):
     return html
 
 
-def _gate(html, url='', login_wall=True):
+def _gate(html, url='', login_wall=True, blocked_markers=None):
     """统一的闸门：登录墙优先于验证码（信用中国登录页同时含两样），质询页算未就绪。
 
     gsxt 页面传 login_wall=False：其实页正文里就有「请登录人民银行征信中心…」一类提示文字，
     按标记判墙必误伤；gsxt 的登录态由检索框是否存在来判断（见 _gsxt_search）。
+    blocked_markers 收窄风控标记表：SPA 站的框架载荷里常带 `unauthorized`/`access denied`
+    样板字段（2026-12-10 高德实测，Next.js RSC JSON），按全表判会误伤；社交流按各站真
+    风控词传入自己的表，官方站不传即维持全表口径。
     """
     if not str(html or '').strip():
         # 读不到正文（标签页失效/跳转中）：如实报读取未完成，不猜成登录或无结果。
@@ -198,7 +201,7 @@ def _gate(html, url='', login_wall=True):
         raise TimeoutError('来源返回了加速乐错误页，本轮请求未被受理')
     if login_wall and _login_wall(html, url):
         raise _LoginWall()
-    if _looks_blocked(html):
+    if _looks_blocked(html, blocked_markers):
         raise _Blocked()
 
 

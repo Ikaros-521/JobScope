@@ -147,46 +147,51 @@ SIGNAL_SOURCES = {
                          description='由配置的分析模型判断该公司所在行业近期趋势（上行/平稳/下行三档），'
                                      '分数由固定规则折算（85/60/35），判断全文存证据可溯源。'
                                      '基于模型知识与已存材料，非实时数据；每次运行消耗模型额度，需手动选择。'),
-    # ---- 社交舆情信号源（2026-12-10 新增，rubric-11 配套）----
+    # ---- 社交舆情信号源（2026-12-10 新增，rubric-11 配套；同日按项目浏览器真实页面逐站校准）----
     # 七个浏览器通道全部只存评价材料（证据 kind=web_review），不直接产信号：逐条原文先落证据，
     # 条数由本地统计（jobscope_jobs）聚成 employee_review_sample，方向判断由 llm_reviews 手动提炼。
-    # 选择器均未经真实页面校准（status=needs_verification）：首跑零结果会存 data_dir/debug 快照，
-    # 按快照校正后移除该状态。登录墙/风控页会顶到项目浏览器前台交人工处理，不自动重试。
+    # 校准状态：知乎/小红书/脉脉/高德已按当日真实 DOM 校准（status 摘掉 needs_verification）；
+    # 职友集搜索路径已修正但结果页被 IP 级验证码拦着未校准；看准网登录不可达整源挂起。
+    # 登录墙/风控页一律顶到项目浏览器前台交人工处理，不自动重试。
     'kanzhun_web': dict(name='看准网评价', tier='free', transport='browser_page', implemented=True,
                         status='needs_verification', rules=['employee_review_sample'],
+                        suspended='用户实测无法完成登录（2026-12-10）：官网登录入口不可达，检索也跳回'
+                                  '首页；入口暂停，登录可达后移除本字段即可恢复（采集流已预置）。',
                         description='用项目浏览器搜索看准网的公司页与员工评价（评分、优缺点、评价摘录），'
-                                    '逐条存为评价材料。与 Boss 直聘同账号体系，项目浏览器登录过 Boss '
-                                    '大概率已登录。选择器待真实页面校准：首跑未解析到条目时会存页面快照。'),
+                                    '逐条存为评价材料。2026-12-10 实测免登录检索不可用、登录入口无法完成'
+                                    '登录，入口已挂起。'),
     'jobui_web': dict(name='职友集评价', tier='free', transport='browser_page', implemented=True,
                       status='needs_verification', rules=['employee_review_sample'],
-                      description='用项目浏览器搜索职友集的公司页与员工点评（公司评分、网友评论），'
-                                  '逐条存为评价材料。该站基础页免登录可读。选择器待真实页面校准：'
-                                  '首跑未解析到条目时会存页面快照。'),
+                      description='用项目浏览器搜索职友集的公司点评（公司搜索路径 2026-12-10 已修正为'
+                                  ' /company/search/）。该路径当日有 IP 级验证码风控：撞验证码会停在前台'
+                                  '等你点过再采，通过后选择器如未解析到条目会存页面快照供校正。'),
     'douyin_web': dict(name='抖音员工口碑', tier='free', transport='browser_page', implemented=True,
                        status='needs_verification', rules=['employee_review_sample'],
                        description='用项目浏览器在抖音搜索公司相关视频（与面经采集同一登录态），把视频'
                                    '标题、作者与互动数存为评价材料——完整口播文案需经面经通道下载转写，'
-                                   '本源只取卡片可见信息。选择器复用已实测的面经瀑布流解析。'),
-    'zhihu_web': dict(name='知乎讨论', tier='free', transport='browser_page', implemented=True,
-                      status='needs_verification', rules=['employee_review_sample'],
-                      description='用项目浏览器在知乎检索「公司名 怎么样」类内容，把问题标题与回答'
-                                  '摘录存为评价材料。搜索页部分内容免登录可见，遇登录墙会停在前台。'
-                                  '选择器待真实页面校准：首跑未解析到条目时会存页面快照。'),
-    'xiaohongshu_web': dict(name='小红书讨论', tier='free', transport='browser_page', implemented=True,
-                            status='needs_verification', rules=['employee_review_sample'],
-                            description='用项目浏览器在小红书检索公司相关笔记，把标题与摘录存为评价'
-                                        '材料。该站风控强，未登录大概率停在前台等你登录后重试。'
-                                        '选择器待真实页面校准：首跑未解析到条目时会存页面快照。'),
-    'maimai_web': dict(name='脉脉职言', tier='free', transport='browser_page', implemented=True,
-                       status='needs_verification', rules=['employee_review_sample'],
-                       description='用项目浏览器在脉脉检索公司职言区讨论，把标题与摘录存为评价材料。'
-                                   '该站几乎所有内容都需登录，未登录会停在前台等你登录后重试。'
-                                   '选择器待真实页面校准：首跑未解析到条目时会存页面快照。'),
-    'amap_web': dict(name='高德地图评价', tier='free', transport='browser_page', implemented=True,
-                     status='needs_verification', rules=['employee_review_sample'],
-                     description='用项目浏览器在高德地图搜索该公司地点，读取 POI 评分与评论摘录存为'
-                                 '评价材料。多数公司（尤其纯办公场所）没有评价条目，检索不到属正常；'
-                                 '且地图评论是消费者/访客口径，不是员工评价，材料正文会注明该口径。'),
+                                   '本源只取卡片可见信息。瀑布流解析复用已实测的面经通道。'),
+    'zhihu_web': dict(name='知乎讨论', tier='free', transport='browser_page', implemented=True, manual_only=True,
+                      status='available', rules=['employee_review_sample'],
+                      description='用项目浏览器在知乎检索「公司名 怎么样」类内容，把问题标题、回答者与'
+                                  '摘要（含赞同数）逐条存为评价材料。2026-12-10 已按真实搜索页校准'
+                                  '（小步滚动补懒渲染）；部分内容免登录可见，遇登录墙会停在前台。'),
+    'xiaohongshu_web': dict(name='小红书讨论', tier='free', transport='browser_page', implemented=True, manual_only=True,
+                            status='available', rules=['employee_review_sample'],
+                            description='用项目浏览器在小红书检索公司相关笔记，把标题、作者与互动数逐条'
+                                        '存为评价材料。2026-12-10 已按真实搜索页校准（按 section 笔记卡'
+                                        '抽取）；未登录遇登录墙会停在前台等你登录后重试。'),
+    'maimai_web': dict(name='脉脉职言', tier='free', transport='browser_page', implemented=True, manual_only=True,
+                       status='available', rules=['employee_review_sample'],
+                       description='用项目浏览器在脉脉职言搜索公司相关讨论（search_center，2026-12-10 '
+                                   '实测校准：搜索填充页 search_fill 已 404），把「作者·身份+正文+互动'
+                                   '数」逐条存为评价材料。该站页面渲染慢，采集会按抽到条目轮询等待；'
+                                   '部分内容需登录，遇登录墙会停在前台。'),
+    'amap_web': dict(name='高德地图评价', tier='free', transport='browser_page', implemented=True, manual_only=True,
+                     status='available', rules=['employee_review_sample'],
+                     description='用项目浏览器在高德地图搜索该公司地点，只有地点带「N 分/评论 N」评分'
+                                 '内容才存为评价材料（名称+地址的地点面板不是评价）。2026-12-10 已按'
+                                 '真实页面校准；多数公司（尤其纯办公场所）没有评价条目，检索不到属正常'
+                                 '且不构成任何结论；地图评论是消费者/访客口径，不是员工评价。'),
     # AI 舆情提炼（2026-12-10，rubric-11）：与 AI 行业判断同一形态的第二个 llm 来源。
     # 读已存的 web_review 评价材料 → 三档方向 + 摘要 + 依据，分数由规则表固定折算（80/60/40）。
     # manual_only：不进一键完备默认选择，每次消耗模型额度必须手动勾选。样本 <5 条不起模型调用。
