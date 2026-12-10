@@ -3513,10 +3513,23 @@ button.today-stat::after {
 .reliability-trend-chart {
   margin-top: 10px;
 }
-.reliability-trend-chart svg {
+/* 两张小图纵向排布：分数图自适应轴在上，覆盖图固定轴在下，横轴等分天然对列。 */
+.reliability-trend-spark + .reliability-trend-spark {
+  margin-top: 10px;
+}
+.reliability-trend-spark p {
+  margin: 4px 0 0;
+}
+.reliability-trend-spark svg {
   width: 100%;
   height: auto;
   display: block;
+}
+/* 未出分快照的空心占位点：画在刻度带外，只声明「这一列没有值」。 */
+.reliability-trend-missing {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
 }
 .reliability-trend-score {
   stroke: var(--green);

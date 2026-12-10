@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { date, listSignalSources } from "./api";
 import type {
   ReliabilityDiff,
@@ -205,70 +206,86 @@ function FactBars({ finding }: { finding: ReliabilityFinding }) {
   );
 }
 
-// 历史趋势折线：综合分实线、维度覆盖虚线，都只来自这家公司自己的快照。
-// 某次快照没出分就断线，不硬连两个不连续的点；只有一次计算时不画线。
-function TrendChart({ history }: { history: ReliabilityHistory }) {
-  const points = history.items.map((item) => ({
-    score: item.score,
-    coverage: Math.round(item.confidence * 100),
-  }));
-  if (points.length < 2) return null;
-  const width = 300;
-  const height = 96;
-  const padX = 10;
-  const padY = 10;
-  const x = (index: number) =>
-    padX + (index * (width - 2 * padX)) / (points.length - 1);
-  const y = (value: number) =>
-    height -
-    padY -
-    (Math.max(0, Math.min(100, value)) / 100) * (height - 2 * padY);
+// 历史趋势折线拆成两张小图（2026-12-10）：分数与覆盖率量纲不同，原先挤同一根 0–100 轴时
+// 分数线的波动被压扁成直线（57→58.8 肉眼看是平的），覆盖率的大幅爬升还会被读成两线交叉。
+// 综合分一张图、维度覆盖一张图，横轴都用全部快照等分对齐，纵轴各自声明：
+// 分数轴随数据自适应（图注写明当前范围），覆盖轴固定 0–100%。
+// 未出分的快照不硬连、也不静默跳过——在分数图刻度带外画空心点标记那一列没有分。
+const SPARK_WIDTH = 320;
+const SPARK_HEIGHT = 72;
+const SPARK_PAD_X = 10;
+const SPARK_PAD_Y = 12;
+
+function sparkX(index: number, count: number) {
+  return SPARK_PAD_X + (index * (SPARK_WIDTH - 2 * SPARK_PAD_X)) / (count - 1);
+}
+
+function TrendSpark({
+  values,
+  lineClassName,
+  gridValue,
+  yFor,
+  caption,
+  ariaLabel,
+  showMissing,
+}: {
+  values: (number | null)[];
+  lineClassName: string;
+  gridValue: number | null;
+  yFor: (value: number) => number;
+  caption: ReactNode;
+  ariaLabel: string;
+  showMissing: boolean;
+}) {
+  const count = values.length;
   const segments: string[] = [];
   let current: string[] = [];
-  points.forEach((point, index) => {
-    if (point.score === null) {
+  values.forEach((value, index) => {
+    if (value === null) {
       if (current.length > 1) segments.push(current.join(" "));
       current = [];
       return;
     }
-    current.push(`${x(index)},${y(point.score)}`);
+    current.push(`${sparkX(index, count)},${yFor(value)}`);
   });
   if (current.length > 1) segments.push(current.join(" "));
-  const coveragePath = points
-    .map((point, index) => `${x(index)},${y(point.coverage)}`)
-    .join(" ");
-  const dots = points
-    .map((point, index) =>
-      point.score === null ? null : { cx: x(index), cy: y(point.score) },
+  const dots = values
+    .map((value, index) =>
+      value === null
+        ? null
+        : { cx: sparkX(index, count), cy: yFor(value), value },
     )
-    .filter(Boolean) as { cx: number; cy: number }[];
+    .filter(Boolean) as { cx: number; cy: number; value: number }[];
+  // 空心占位点画在下内边距里（刻度带之外）：不与最低分混淆，只声明「这一列没有值」。
+  const missing = showMissing
+    ? values
+        .map((value, index) => (value === null ? sparkX(index, count) : null))
+        .filter((cx): cx is number => cx !== null)
+    : [];
   return (
-    <div className="reliability-trend-chart">
+    <div className="reliability-trend-spark">
       <svg
-        viewBox={`0 0 ${width} ${height}`}
+        viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`}
         role="img"
-        aria-label="综合参考分与维度覆盖的历史走势"
+        aria-label={ariaLabel}
       >
-        <line
-          x1={padX}
-          y1={y(50)}
-          x2={width - padX}
-          y2={y(50)}
-          className="reliability-trend-grid"
-        />
+        {gridValue !== null ? (
+          <line
+            x1={SPARK_PAD_X}
+            y1={yFor(gridValue)}
+            x2={SPARK_WIDTH - SPARK_PAD_X}
+            y2={yFor(gridValue)}
+            className="reliability-trend-grid"
+          />
+        ) : null}
         {segments.map((path, index) => (
           <polyline
             key={index}
             points={path}
             fill="none"
-            className="reliability-trend-score"
+            className={lineClassName}
           />
         ))}
-        <polyline
-          points={coveragePath}
-          fill="none"
-          className="reliability-trend-coverage"
-        />
         {dots.map((dot, index) => (
           <circle
             key={index}
@@ -276,14 +293,92 @@ function TrendChart({ history }: { history: ReliabilityHistory }) {
             cy={dot.cy}
             r={2.5}
             className="reliability-trend-dot"
-          />
+          >
+            <title>{number(dot.value)}</title>
+          </circle>
+        ))}
+        {missing.map((cx, index) => (
+          <circle
+            key={`missing-${index}`}
+            cx={cx}
+            cy={SPARK_HEIGHT - 4}
+            r={2}
+            className="reliability-trend-missing"
+          >
+            <title>该次未出分</title>
+          </circle>
         ))}
       </svg>
-      <p className="tiny-label">
-        <span className="reliability-legend-score">—</span> 综合参考分 ·{" "}
-        <span className="reliability-legend-coverage">‥</span>{" "}
-        维度覆盖（按权重）· 纵轴 0–100
-      </p>
+      <p className="tiny-label">{caption}</p>
+    </div>
+  );
+}
+
+function TrendChart({ history }: { history: ReliabilityHistory }) {
+  const points = history.items.map((item) => ({
+    score: item.score,
+    coverage: Math.round(item.confidence * 100),
+  }));
+  if (points.length < 2) return null;
+  const count = points.length;
+  const scores = points.map((point) => point.score);
+  const coverages = points.map((point) => point.coverage);
+  const scored = scores.filter((value): value is number => value !== null);
+  // 分数轴自适应：跨度外各留 25% 余量；全等时至少撑开 ±max(1, 2%)；边界收进 1 位小数，
+  // 让图注写的范围就是图里真实用的范围。没有任何出分快照时整张分数图不画（列表里已有「未出分」行）。
+  let lo = 0;
+  let hi = 100;
+  if (scored.length) {
+    const min = Math.min(...scored);
+    const max = Math.max(...scored);
+    const pad =
+      max - min < 1e-9
+        ? Math.max(1, Math.abs(max) * 0.02)
+        : (max - min) * 0.25;
+    lo = Math.floor((min - pad) * 10) / 10;
+    hi = Math.ceil((max + pad) * 10) / 10;
+  }
+  const scoreY = (value: number) =>
+    SPARK_HEIGHT -
+    SPARK_PAD_Y -
+    ((value - lo) / (hi - lo)) * (SPARK_HEIGHT - 2 * SPARK_PAD_Y);
+  const coverageY = (value: number) =>
+    SPARK_HEIGHT -
+    SPARK_PAD_Y -
+    (Math.max(0, Math.min(100, value)) / 100) * (SPARK_HEIGHT - 2 * SPARK_PAD_Y);
+  return (
+    <div className="reliability-trend-chart">
+      {scored.length ? (
+        <TrendSpark
+          values={scores}
+          lineClassName="reliability-trend-score"
+          gridValue={null}
+          yFor={scoreY}
+          showMissing
+          ariaLabel="综合参考分历史走势，纵轴随分数范围自适应"
+          caption={
+            <>
+              <span className="reliability-legend-score">—</span> 综合参考分 ·
+              纵轴 {number(lo)}–{number(hi)}（随分数自适应）
+              {scored.length < count ? " · 空心点 = 该次未出分" : ""}
+            </>
+          }
+        />
+      ) : null}
+      <TrendSpark
+        values={coverages}
+        lineClassName="reliability-trend-coverage"
+        gridValue={50}
+        yFor={coverageY}
+        showMissing={false}
+        ariaLabel="维度覆盖历史走势，固定 0–100%"
+        caption={
+          <>
+            <span className="reliability-legend-coverage">‥</span> 维度覆盖
+            （按权重）· 固定 0–100%，越高说明分数的证据越足
+          </>
+        }
+      />
     </div>
   );
 }
