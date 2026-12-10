@@ -52,7 +52,7 @@ from .knowledge import KnowledgeImportManager, KnowledgeStore
 from .logs import setup as setup_logs
 from .logs import setup_file_logging
 from .models import AnalysisStatusInput, AnalyzeBatchInput, AnalyzeInput, AttributionInput, BossOpenInput, BossTabPageInput, BrowserCollectInput, ChatInput, ChatMemoryPatch, ChatRunInput, CollectInput, CompanyLookupInput, ConversationPatch, DetailBatchInput, EvidenceInput, ExperienceCreateInput, ExperiencePatchInput, ExperienceSearchInput, GapNarrativeInput, ImportConfirmInput, ImportLinksInput, IndexInput, InterviewCreateInput, InterviewReferenceInput, InterviewTurnInput, JdAssessmentInput, JobBatchDelete, JobBatchUpdate, JobDedupMark, JobDedupRelease, JobInput, KnowledgeImportInput, KnowledgeInput, KnowledgePatch, KnowledgeSettingsInput, ManualDescriptionInput, MergeAcceptInput, MergeInput, ModelBindingInput, OptimizeResumeInput, OutreachInput, PrepAdjustInput, PrepPlanGenerateInput, PrepTaskNoteInput, ProfileEntryInput, ProfileEntryPatch, RemoteBasketInput, ResumeInput, ResumePreviewInput, ResumeVersionInput, ResumeVersionPatch, ResumeVersionPinInput, RunwayInput, ScopeExpansionInput, SignalSourceInput, SplitInput, StyleAssessmentInput, TranscriptImportInput, TranscriptSegmentsInput, TtsSynthesizeInput
-from .repository import Repository, business_today, now
+from .repository import EVIDENCE_KIND_GROUPS, Repository, business_today, now
 from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_options
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
@@ -1308,11 +1308,12 @@ def create_app(data_dir=None):
     def evidence(company: str | None = Query(default=None, max_length=300), q: str = Query(default="", max_length=300),
                  kind_group: str = Query(default="", max_length=20),
                  page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100)):
-        # 50 条/页的公司资料库：正文裁剪 + 命中窗口，展开全文时前端按 id 走下面的详情端点。
+        # 公司资料库列表：正文裁剪 + 命中窗口，展开全文时前端按 id 走下面的详情端点。
         # groups 是「全部资料」的三组口径计数（岗位快照/公司证据/本机派生），供页头分解展示；
         # kind_counts 是来源类型 chips 的计数（公告/网页企业信息/平台自述/本机计算/其他），
         # 随 company/q 过滤但不随 kind_group 本身——点 chip 看得到其他组的余量。
-        if kind_group not in ('', 'disclosure', 'web', 'statement', 'derived', 'other'):
+        # 分组白名单与筛选、计数同出 repository.EVIDENCE_KIND_GROUPS，非法值回退全量。
+        if kind_group not in ('', 'other', *EVIDENCE_KIND_GROUPS):
             kind_group = ''
         payload = repo.page('evidence', page, page_size, q=q, company=company, trim_text=600,
                             kind_group=kind_group)

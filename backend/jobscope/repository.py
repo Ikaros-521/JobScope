@@ -89,6 +89,24 @@ def digest(value):
 # 失败博物馆归档行护栏（单用户场景远用不到，防失控增长）。
 MAX_ATTRIBUTION_ROWS = 500
 
+# 资料库来源类型分组（2026-12-06 D9 公司优先）：列表筛选（page 的 kind_group）与 chips 计数
+# （evidence_kind_counts）共用这一份，改分组只改这里。两处各写一份时漂过：web_review 归自述组后
+# 计数没跟上（评价原文被计进「其他」），岗位快照被计进「其他」却筛不出来。
+# 「其他」不是清单而是兜底：不属于以下四组的 kind 全归它（含岗位快照 job_posting）。
+EVIDENCE_KIND_GROUPS = {
+    'disclosure': ('disclosure', 'disclosure_metadata'),
+    'web': ('web_company_profile',),
+    # web_review：社交评价原文（rubric-11），匿名个人经历陈述口径，归自述组。
+    'statement': ('company_statement', 'web_review'),
+    'derived': ('local_computation',),
+}
+EVIDENCE_KIND_GROUP_OF = {kind: group for group, kinds in EVIDENCE_KIND_GROUPS.items() for kind in kinds}
+
+
+def evidence_kind_group(kind):
+    """一条资料的来源类型分组；未登记的 kind 归「其他」。"""
+    return EVIDENCE_KIND_GROUP_OF.get(kind, 'other')
+
 
 def iso_week_start(value):
     """ISO 周锚点：该时刻所在周的周一 00:00。事件戳统一 UTC，周界也按 UTC 切
@@ -1496,21 +1514,18 @@ class Repository:
             table, order = 'evidence', 'rowid DESC'
             if not include_job_postings:
                 where.append("kind!='job_posting'")
-            # 来源类型分组筛选（2026-12-06 D9 公司优先）：chips 四组 + 其他。
-            # web_review（社交评价原文，rubric-11）归自述组：匿名个人经历陈述口径。
+            # 来源类型分组筛选（2026-12-06 D9 公司优先）：chips 四组 + 其他，分组清单与计数共用
+            # EVIDENCE_KIND_GROUPS。「其他」是兜底：不属于四组的 kind 全算（含岗位快照），
+            # 这样每个 chip 筛出的条数恒等于它自己的计数、五个 chip 相加等于总数。
             if kind_group:
-                groups = {
-                    'disclosure': ('disclosure', 'disclosure_metadata'),
-                    'web': ('web_company_profile',),
-                    'statement': ('company_statement', 'web_review'),
-                    'derived': ('local_computation',),
-                    'other': ('llm_judgment', 'media_report', 'announcement',
-                              'paid_api_record', 'user_material'),
-                }
-                kinds = groups.get(kind_group, ())
-                if kinds:
-                    where.append(f'kind IN ({",".join("?" * len(kinds))})')
-                    params.extend(kinds)
+                if kind_group == 'other':
+                    where.append(f'kind NOT IN ({",".join("?" * len(EVIDENCE_KIND_GROUP_OF))})')
+                    params.extend(EVIDENCE_KIND_GROUP_OF)
+                else:
+                    kinds = EVIDENCE_KIND_GROUPS.get(kind_group, ())
+                    if kinds:
+                        where.append(f'kind IN ({",".join("?" * len(kinds))})')
+                        params.extend(kinds)
             if company is not None:
                 where.append('company=?')
                 params.append(company)
@@ -1631,18 +1646,9 @@ class Repository:
         counts = {'disclosure': 0, 'web': 0, 'statement': 0, 'derived': 0, 'other': 0}
         with self.connection() as conn:
             rows = conn.execute(f'SELECT kind, count(*) AS n FROM evidence{clause} GROUP BY kind', params).fetchall()
+        # 分组走 EVIDENCE_KIND_GROUPS（与 page 的 kind_group 筛选同一份），未登记的 kind 归「其他」。
         for row in rows:
-            kind = row['kind']
-            if kind in ('disclosure', 'disclosure_metadata'):
-                counts['disclosure'] += row['n']
-            elif kind == 'web_company_profile':
-                counts['web'] += row['n']
-            elif kind == 'company_statement':
-                counts['statement'] += row['n']
-            elif kind == 'local_computation':
-                counts['derived'] += row['n']
-            else:
-                counts['other'] += row['n']
+            counts[evidence_kind_group(row['kind'])] += row['n']
         return counts
 
     def evidence_group_counts(self):

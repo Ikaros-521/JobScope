@@ -61,6 +61,36 @@ def test_evidence_kind_counts_scoped_by_company(client, tmp_path):
     assert counts_all['derived'] == 1
 
 
+def test_evidence_kind_counts_match_group_filter_totals(client, tmp_path):
+    """回归：每个来源类型 chip 的计数必须等于点它筛出的条数，五个 chip 相加等于总数。
+    筛选与计数曾各写一份分组而漂移——web_review 归自述组后计数没跟上（评价原文被计进
+    「其他」）；岗位快照被计进「其他」却筛不出来。"""
+    repo = Repository(tmp_path)
+    seed(repo)
+    repo.save_evidence(dict(title='甲 员工评价', company='甲公司', kind='web_review',
+                            text='匿名评价原文'), 'douyin_web')
+    repo.save_evidence(dict(title='甲 岗位快照', company='甲公司', kind='job_posting',
+                            text='岗位原文'), 'boss')
+
+    everything = client.get('/api/evidence?page_size=50').json()
+    assert everything['kind_counts'] == {
+        'disclosure': 3, 'web': 1, 'statement': 2, 'derived': 1, 'other': 2}
+    assert sum(everything['kind_counts'].values()) == everything['total'] == 9
+
+    for scope in ('', '&company=甲公司'):
+        counts = client.get(f'/api/evidence?page_size=50{scope}').json()['kind_counts']
+        assert sum(counts.values()) == client.get(f'/api/evidence?page_size=50{scope}').json()['total']
+        for group, expected in counts.items():
+            data = client.get(f'/api/evidence?kind_group={group}&page_size=50{scope}').json()
+            assert data['total'] == expected, (scope, group, data['total'], expected)
+
+    # 口径落点：社交评价原文在「平台自述」里，岗位快照在「其他」里。
+    statement = client.get('/api/evidence?kind_group=statement&page_size=50').json()
+    assert {item['kind'] for item in statement['evidence']} == {'company_statement', 'web_review'}
+    other = client.get('/api/evidence?kind_group=other&page_size=50').json()
+    assert 'job_posting' in {item['kind'] for item in other['evidence']}
+
+
 def test_companies_order_by_count_for_rail(client, tmp_path):
     seed(Repository(tmp_path))
     data = client.get('/api/companies?order=count&page_size=20').json()

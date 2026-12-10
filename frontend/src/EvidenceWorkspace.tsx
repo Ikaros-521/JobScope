@@ -242,6 +242,10 @@ export function EvidenceWorkspace({
   // 来源类型 chips 切换（D9 主体）：与公司/关键词筛选叠加，重查第一页。
   function applyKindGroup(group: string) {
     setKindGroup(group);
+    // kindRef 是渲染期镜像：setKindGroup 之后同一次事件里它还是旧值，load 拿它拼 kind_group
+    // 就会查到「上一个 chip」的数据——高亮与列表差一拍（2026-12-06 上线起即如此，2026-12-10
+    // 整页滚动验收逐 chip 核对「计数=条数」时暴露）。这里显式同步再加载，与 lockCompanyRecords 同款。
+    kindRef.current = group;
     void run("kind", () => load(1, filtersRef.current));
   }
 
