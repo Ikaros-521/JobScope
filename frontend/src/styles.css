@@ -5612,6 +5612,21 @@ mark.search-hit {
   cursor: default;
   border-style: dashed;
 }
+/* 信息源徽章（2026-12-10）：左栏公司名下方的来源 pill，扫一眼区分这条资料从哪来。 */
+.library-source-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .library-item .evidence-card {
   margin-bottom: 0;
 }
@@ -9139,6 +9154,15 @@ mark.search-hit {
   .main-workbench .evidence-library-controls {
     margin-bottom: 8px;
   }
+  /* 控件区可压缩+自滚（2026-12-10 展开多平台检索挤压 bug）：上方 > * 的
+     flex-shrink:0 把控件区钉死，展开后把资料区压到 0 且整页无处滚动。改为
+     控件区允许被压缩、内部自滚；选择器带 :not([hidden]) 提 specificity 压过
+     > * 那条（同为 0,3,0 时按源码顺序取后者）。 */
+  .main-workbench > .evidence-view:not([hidden]) > .evidence-library-controls {
+    flex-shrink: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
   .main-workbench .evidence-library-controls form {
     gap: 10px;
     margin-bottom: 0;
@@ -9164,10 +9188,12 @@ mark.search-hit {
   /* D9 公司优先在 evidence-view 与资料列表之间插了 .library-workspace 网格包装层，
      弹性链必须穿过它：包装层吃剩余高度并把网格行压成 minmax(0,1fr)，列表才会在行内滚动
      （教训同 jobs-view：拆壳加包装层必须补 .main-workbench 弹性规则，否则滚动条静默消失）。
-     分页现在只剩顶部一份，旧「底部重复分页」隐藏规则已随之失效，不可再藏。 */
+     分页现在只剩顶部一份，旧「底部重复分页」隐藏规则已随之失效，不可再藏。
+     min-height 240px 地板（2026-12-10 挤压 bug）：展开多平台检索后控件区再高，
+     资料区也保留可用高度、超出的部分由控件区自己滚。 */
   .main-workbench > .evidence-view > .library-workspace:not([hidden]) {
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: 240px;
     grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
   }

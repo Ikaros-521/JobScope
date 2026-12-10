@@ -15,7 +15,7 @@ import type {
   Task,
 } from "./api";
 import { Pagination, emptyPage } from "./Pagination";
-import { EvidenceCard } from "./EvidenceCard";
+import { EvidenceCard, evidenceSourceNames } from "./EvidenceCard";
 import { groupEvidenceVersions, versionCountLabel } from "./jobs/evidenceVersions";
 import { CompanyMerge } from "./CompanyMerge";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
@@ -806,7 +806,15 @@ export function EvidenceWorkspace({
                       </button>
                     )}
                   </div>
-                  {/* 来源类型不再左栏重复（2026-12-06）：meta 行尾已带同词，同屏双现是噪声。 */}
+                  {/* 信息源徽章（2026-12-10 用户反馈要区分信息源）：左栏给出具体来源
+                      （企查查/知乎讨论/巨潮资讯…），卡片 meta 行的 12px 小字不够醒目；
+                      显示的是来源本身，与 meta 行的日期/类型不重复。 */}
+                  <span
+                    className="library-source-badge"
+                    title={`信息源：${evidenceSourceNames[item.source] || item.source}`}
+                  >
+                    {evidenceSourceNames[item.source] || item.source}
+                  </span>
                 </div>
                 {/* 版本合并（批次 3 D9 存量 half）：同名条目只展示最新一张，多版本标数量可展开。 */}
                 {group.versions.length > 1 && (
