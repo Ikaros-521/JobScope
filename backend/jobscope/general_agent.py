@@ -170,6 +170,7 @@ BUILTINS = [
     dict(name='job_deep_read', description='把该公司的岗位补全为完整JD（重读详情页后落库），专业性与团队规模自述的评分都需要完整JD。同步执行小批量（limit默认5、上限8），更大批量请用数据采集页；项目浏览器被批量补采占用时返回backoff，需登录时如实转述。完成后用signal_extract抽取、reliability_refresh重算。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'limit': dict(type='integer', minimum=1, maximum=8, default=5)}, ['company'])),
     dict(name='signal_extract', description='把该公司已存材料（非岗位材料+完整JD）喂给抽取器生成规则信号（团队规模自述、公告营收/人数同比等），与信号抽取页面同一条管线；消耗抽取模型调用，材料为空时返回skipped。抽取后用reliability_refresh重算分数。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'limit': dict(type='integer', minimum=1, maximum=40, default=12), 'max_tokens': dict(type='integer', minimum=256, maximum=4000, default=1200), 'credit_code': dict(type='string', maxLength=40)}, ['company'])),
     dict(name='reliability_refresh', description='重算该公司参考分（连带刷新本地统计源），返回各维度新分数、缺口文案与上一份快照的差分。补分流程的最后一步：company_profile看缺口→采集/抽取→本工具重算→如实转述新分数与仍缺的口径。分数只能按「主观参考」口径转述。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'credit_code': dict(type='string', maxLength=40)}, ['company'])),
+    dict(name='patent_applicants_set', description='登记确认主体的专利关联申请人（整表替换）：分公司专利常登记在母公司等关联主体名下，Google Patents 采集按工商登记名与这些申请人并集检索（专利族口径去重）。主体未绑定统一社会信用代码时拒绝；只在用户明确说明某主体（给出全名）的专利算这家公司时才登记，绝不自行猜测关联主体，宽匹配发现的同词根异主体也不可信。空数组=清空。', parameters=schema({'company': dict(type='string', minLength=1, maxLength=300), 'applicants': dict(type='array', items=dict(type='string', minLength=1, maxLength=120), maxItems=5, description='确认属于本实体的申请人全名清单（GP assignee 精确文本）')}, ['company', 'applicants'])),
     dict(name='pipeline_funnel', description='读取本机机会管线的漏斗转化与归因统计：各阶段累计到达数、各段转化率与中位推进天数（含四分位区间）、按来源/是否定制简历/公司可靠度分带的约面率切片、按投递周分批的批次追踪、周几投递的约面率。投递复盘、求职策略、回复率类问题先调用它取真实数据，绝不让用户手工报数；只读，无参数。', parameters=schema({})),
     dict(name='today_brief', description='读取今日要点：晨间简报（近24小时增量）、库内各资源计数、管线到期待办、行动处方、备战计划今日任务、新落库岗位。用户问「今天该干什么/最近有什么进展」类问题先调用它取真实数据，再结合pipeline_funnel给建议；只读，无参数。', parameters=schema({})),
     dict(name='archive_read', description='按 tool_call_id 取回一条被上下文压缩存档的早期工具结果完整正文（会话内归属校验）。只在本轮历史里出现「[已压缩] …已存档」短桩且确需原文时调用；能凭已有摘要继续作答就不要取回。', parameters=schema({'tool_call_id': dict(type='string', minLength=4, maxLength=200, description='被压缩短桩里标注的 tool_call_id')}, ['tool_call_id'])),
@@ -800,6 +801,23 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                              'identity_pending 表示同名多主体无法确认目标公司，message 里带候选清单：把候选呈给用户选定'
                              '（或让用户提供统一社会信用代码），然后带 credit_code 参数重试本工具。'
                              '分数更新需调用reliability_refresh。')
+        if name == 'patent_applicants_set':
+            # 专利关联申请人确认（2026-12-10）：分公司专利常登记在母公司等关联主体名下，
+            # GP assignee 无信用代码可对——归属必须用户显式确认，Agent 不自行猜测关联主体。
+            policy.require_company(args['company'])
+            if policy.kind == 'job':
+                return _job_scope_refusal(policy)
+            try:
+                entity = self.repo.set_patent_applicants(args['company'], args.get('applicants') or [])
+            except ValueError as exc:
+                return dict(status='failed', message=str(exc),
+                            note='如实转述。主体未确认时先走主体确认（快查页或 signal_collect 候选清单）再登记。')
+            names = entity.get('patent_applicants') or []
+            return dict(status='completed', entity=dict(id=entity['id'], name=entity['name']),
+                        patent_applicants=names,
+                        message=f'已登记「{entity["name"]}」的专利申请人 {len(names)} 项。',
+                        note='已落库；用户可重采 google_patents（signal_collect）按登记名与这些申请人并集检索。'
+                             '清单是整表替换：增删都要给出完整清单。')
         if name == 'job_deep_read':
             # 与页面「完整JD补采」共用 run_batch；对话侧只做单公司小批量，批量锁被页面任务占用时
             # 如实返回 backoff。run_batch 自带 needs_login/连续失败短路，任务状态原样透传。

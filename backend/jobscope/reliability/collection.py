@@ -60,7 +60,8 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
             outcome = local.collect(source_id, identity['name'], repo=repo, identity=identity)
         elif from_web:
             # 免费网络接口（无密钥）：Google Patents 一类，检索快、无需人工介入。
-            outcome = patents.collect(identity['name'])
+            # 传实体不传名：专利申请人集（登记名+确认的关联申请人）与确认态都在实体上。
+            outcome = patents.collect(identity)
         elif from_paid:
             outcome = paid.collect(source_id, identity['name'], client=store.client(source_id))
         elif from_llm:

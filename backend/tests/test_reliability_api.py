@@ -942,3 +942,40 @@ def test_confirm_identity_refuses_other_code_via_keyword_alias(client):
     assert again.status_code == 422 and '不同' in again.json()['detail']
     state = client.get(f'/api/companies/{BRANCH_SHORT}/identity').json()
     assert state['entity']['credit_code'] == BRANCH_CODE
+
+
+# ── 专利申请人确认（2026-12-10）：分公司专利常登记在母公司等关联主体名下 ────────────
+
+def test_patent_applicants_roundtrip_and_replacement(client):
+    """确认主体后登记关联申请人：短名可登记、整表替换、可清空，落库进实体。"""
+    client.post(f'/api/companies/{BRANCH_FULL}/identity',
+                json=dict(credit_code=BRANCH_CODE, search_keyword=BRANCH_SHORT))
+    ok = client.post(f'/api/companies/{BRANCH_SHORT}/patent-applicants',
+                     json=dict(names=['浙江优尼家智能科技有限公司']))
+    assert ok.status_code == 200
+    assert ok.json()['patent_applicants'] == ['浙江优尼家智能科技有限公司']
+    # 整表替换：第二次给不同清单，旧的被顶掉；含引号的输入被清洗。
+    again = client.post(f'/api/companies/{BRANCH_FULL}/patent-applicants',
+                        json=dict(names=['浙江优尼家智能科技有限公司', '优尼家控股"有限公司', '']))
+    assert again.status_code == 200
+    assert again.json()['patent_applicants'] == ['浙江优尼家智能科技有限公司', '优尼家控股有限公司']
+    # 身份态读取（按别名解析到同一实体）能看到已登记清单。
+    state = client.get(f'/api/companies/{BRANCH_SHORT}/identity').json()
+    assert state['entity']['patent_applicants'] == ['浙江优尼家智能科技有限公司', '优尼家控股有限公司']
+    # 清空：空数组合法（仅按登记名检索）。
+    cleared = client.post(f'/api/companies/{BRANCH_SHORT}/patent-applicants', json=dict(names=[]))
+    assert cleared.status_code == 200 and cleared.json()['patent_applicants'] == []
+
+
+def test_patent_applicants_refuses_unconfirmed_entity(client):
+    """主体未确认（未绑码）：拒绝登记，专利归属不做无证据推断。"""
+    refused = client.post('/api/companies/某未确认公司/patent-applicants',
+                          json=dict(names=['某母公司']))
+    assert refused.status_code == 422 and '主体尚未确认' in refused.json()['detail']
+
+
+def test_patent_applicants_over_limit_rejected(client):
+    client.post(f'/api/companies/{BRANCH_FULL}/identity', json=dict(credit_code=BRANCH_CODE))
+    too_many = client.post(f'/api/companies/{BRANCH_FULL}/patent-applicants',
+                           json=dict(names=[f'关联主体{i}有限公司' for i in range(6)]))
+    assert too_many.status_code == 422

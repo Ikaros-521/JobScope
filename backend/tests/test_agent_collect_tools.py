@@ -566,3 +566,48 @@ def test_skill_archive_rejects_oversized_entry(tmp_path):
         bundle.writestr('bomb.txt', b'0' * (20 * 1024 * 1024))  # 解压 20MB，压缩后极小
     with pytest.raises(ValueError, match='解压后超过'):
         store.save_skill_archive(buffer.getvalue())
+
+
+# ── patent_applicants_set（2026-12-10）：专利关联申请人确认 ─────────────────────────
+
+PARENT_CODE = '91330100MA27X4X4XX'
+
+
+def test_patent_applicants_set_roundtrip_and_scope(agent, job):
+    agent.repo.confirm_identity('甲公司', PARENT_CODE)
+    state = state_for(agent, scope_for('global'))
+    result = agent._builtin(state, 'patent_applicants_set',
+                            dict(company='甲公司', applicants=['甲母公司控股有限公司']))
+    assert result['status'] == 'completed' and result['patent_applicants'] == ['甲母公司控股有限公司']
+    assert result['entity']['name'] == '甲公司'
+    # 落库可查（岗位侧短名/别名解析到同一实体时同样可见）。
+    entity = agent.repo.resolve_company('甲公司')
+    assert entity['patent_applicants'] == ['甲母公司控股有限公司']
+
+
+def test_patent_applicants_set_replaces_whole_list(agent):
+    agent.repo.confirm_identity('甲公司', PARENT_CODE)
+    state = state_for(agent, scope_for('global'))
+    agent._builtin(state, 'patent_applicants_set', dict(company='甲公司', applicants=['甲母公司', '乙关联公司']))
+    result = agent._builtin(state, 'patent_applicants_set', dict(company='甲公司', applicants=['新主体有限公司']))
+    assert result['patent_applicants'] == ['新主体有限公司']  # 整表替换，不是追加
+
+
+def test_patent_applicants_set_refuses_unconfirmed_entity(agent):
+    state = state_for(agent, scope_for('global'))
+    result = agent._builtin(state, 'patent_applicants_set', dict(company='未确认公司', applicants=['某母公司']))
+    assert result['status'] == 'failed' and '主体尚未确认' in result['message']
+
+
+def test_patent_applicants_set_refused_in_job_scope(agent, job):
+    agent.repo.confirm_identity('甲公司', PARENT_CODE)
+    state = state_for(agent, scope_for('job', job))
+    result = agent._builtin(state, 'patent_applicants_set', dict(company='甲公司', applicants=['某母公司']))
+    assert result['status'] == 'out_of_scope' and result['executed'] is False
+
+
+def test_patent_applicants_set_out_of_scope_company_rejected(agent, job):
+    agent.repo.confirm_identity('乙公司', PARENT_CODE)
+    state = state_for(agent, scope_for('company', job))
+    with pytest.raises(ScopeBoundaryError):
+        agent._builtin(state, 'patent_applicants_set', dict(company='乙公司', applicants=['乙母公司']))

@@ -2612,6 +2612,35 @@ class Repository:
             entity = self._upsert_company(conn, cleaned, credit_code, aliases)
         return entity
 
+    def set_patent_applicants(self, name, applicants):
+        """专利申请人确认（2026-12-10）：分公司专利常登记在母公司等关联主体名下。
+
+        GP assignee 没有信用代码可对，归属没有强键——只对已确认主体（绑定了信用代码）
+        开放，且必须用户显式确认（宽匹配发现候选噪音极大，实测同词根能捞出外国大学，
+        绝不自动归属）。整表替换：用户每次给出完整清单，清空传空数组。落库后专利采集按
+        「登记名 + 这些申请人」OR 并集检索（专利族口径天然去重）。
+        """
+        cleaned = self.normalise_name(name)
+        if not cleaned:
+            raise ValueError('公司名称不能为空')
+        names = []
+        for item in applicants or []:
+            text = str(item or '').replace('"', '').strip()[:120]
+            if text and text not in names:
+                names.append(text)
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            entity = self._find_entity_by_name(conn, cleaned)
+            if entity is None or not str(entity.get('credit_code') or '').strip():
+                raise ValueError('主体尚未确认（未绑定统一社会信用代码）：专利申请人只对已确认主体登记，'
+                                 '请先在公司快查页确认主体后再设置')
+            payload = dict(entity)
+            payload['patent_applicants'] = names
+            payload['updated_at'] = now()
+            conn.execute('UPDATE companies SET payload=?, updated_at=? WHERE id=?',
+                         (json.dumps(payload, ensure_ascii=False), payload['updated_at'], entity['id']))
+        return payload
+
     def _find_entity_by_name(self, conn, cleaned):
         """按规范化名/别名找已登记实体（连接内复用）；找不到返回 None。
 

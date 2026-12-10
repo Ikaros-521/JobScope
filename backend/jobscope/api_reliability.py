@@ -16,8 +16,8 @@ from fastapi import HTTPException, Query
 from fastapi import Path as PathParam
 
 from . import collect_service
-from .models import (CompanyResearchInput, ConfirmIdentityInput, ReliabilityInput, SignalCollectInput,
-                     SignalExtractInput, WageBaselineImportInput)
+from .models import (CompanyResearchInput, ConfirmIdentityInput, PatentApplicantsInput, ReliabilityInput,
+                     SignalCollectInput, SignalExtractInput, WageBaselineImportInput)
 from .repository import Repository, now
 
 logger = logging.getLogger(__name__)
@@ -243,6 +243,23 @@ def register(app, repo, data_dir):
     def read_company_identity(company: str = PathParam(min_length=1, max_length=300)):
         """实体身份确认态（只读）：confirmed / unconfirmed / None（库里没有该实体）。"""
         return repo.identity_state(company)
+
+    @app.post('/api/companies/{company}/patent-applicants')
+    def confirm_patent_applicants(data: PatentApplicantsInput, company: str = PathParam(min_length=1, max_length=300)):
+        """专利申请人确认（2026-12-10）：分公司专利常登记在母公司等关联主体名下。
+
+        GP assignee 没有信用代码可对，归属主体由用户显式确认，整表替换（空数组=清空）；
+        主体未确认（未绑码）时拒绝登记。落库后 Google Patents 按「登记名 + 这些申请人」
+        OR 并集检索（专利族口径天然去重，母子主体同挂一件专利不重复计数）。"""
+        try:
+            entity = repo.set_patent_applicants(company, data.names)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        names = entity.get('patent_applicants') or []
+        listing = '、'.join(names) if names else '（空，仅按工商登记名检索）'
+        return {'entity': entity, 'patent_applicants': names,
+                'message': f'已登记「{entity["name"]}」的专利申请人 {len(names)} 项：{listing}。'
+                           '后续 Google Patents 采集按登记名与这些申请人并集检索。'}
 
     @app.post('/api/companies/{company}/signals/extract')
     def extract_company_signals(data: SignalExtractInput, company: str = PathParam(min_length=1, max_length=300)):

@@ -385,6 +385,12 @@ class ConfirmIdentityInput(RequestModel):
     search_keyword: str = Field('', max_length=300)
 
 
+class PatentApplicantsInput(RequestModel):
+    """专利申请人确认（2026-12-10）：分公司专利常登记在母公司等关联主体名下，GP assignee
+    无信用代码可对，归属主体由用户显式确认，整表替换（空数组=清空）。"""
+    names: list[str] = Field(default_factory=list, max_length=5)
+
+
 class SignalCollectInput(RequestModel):
     source: str = Field(min_length=2, max_length=40)
     credit_code: str = Field(default='', max_length=40)

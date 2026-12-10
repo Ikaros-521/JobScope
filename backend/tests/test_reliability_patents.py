@@ -2,12 +2,20 @@
 # 响应结构按真实 XHR 载荷形状构造（output/ 下的校准记录），口径断言写进证据文本。
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jobscope.reliability import patents
 
 NAME = '杭州海康威视数字技术股份有限公司'
+PARENT = '海康威视母公司控股有限公司'
+CODE = '91330100MA27X4X4XX'
+
+
+def expression_of(url):
+    """还原双层编码后的检索表达式（url=quote(q=quote(expr)&…)）。"""
+    return unquote(unquote(url.split('url=', 1)[1]))
 
 
 def payload(total):
@@ -110,3 +118,61 @@ def test_google_patents_rate_limit_reports_throttle_guidance(monkeypatch):
     outcome = patents.collect(NAME)
     assert outcome['status'] == 'failed' and not outcome['signals']
     assert '限流' in outcome['message'] and '代理出口' in outcome['message']
+
+
+# ── 专利多主体（2026-12-10）：分公司专利常登记在母公司等关联主体名下 ────────────────
+
+def entity(code=CODE, applicants=()):
+    return dict(id='CO-x', name=NAME, credit_code=code, aliases=[],
+                patent_applicants=list(applicants))
+
+
+def test_google_patents_confirmed_applicants_search_as_or_union(monkeypatch):
+    """登记名 + 已确认关联申请人：一条 OR 并集查询，两口径都带同一申请人集。"""
+    calls, _ = stub(monkeypatch, [payload(7), payload(2)])
+    outcome = patents.collect(entity(applicants=[PARENT]))
+    assert outcome['status'] == 'completed'
+    assert '命中 7 条' in outcome['message'] and '近三年 2 条' in outcome['message']
+    assert len(calls) == 2
+    for url, _proxy in calls:
+        expr = expression_of(url)
+        assert f'assignee:"{NAME}"' in expr and f'assignee:"{PARENT}"' in expr
+        assert ' OR ' in expr
+    assert 'after=filing:' in expression_of(calls[1][0])  # 近三年口径仍带申请日过滤
+    text = outcome['signals'][0]['text']
+    assert 'OR 并集' in text and '不会因母子主体同挂一件专利而重复计数' in text
+    assert f'「{PARENT}」' in text  # 申请人集写进证据正文
+
+
+def test_google_patents_confirmed_zero_is_a_true_zero(monkeypatch):
+    """已确认主体按登记名精确匹配 0：真 0 文案 + 指路关联申请人确认，不落信号。"""
+    calls, _ = stub(monkeypatch, [payload(0)])
+    outcome = patents.collect(entity())
+    assert outcome['status'] == 'completed' and outcome['signals'] == []
+    assert '真 0' in outcome['message'] and '简称偏差' in outcome['message']
+    assert 'patent-applicants' in outcome['message']
+    assert len(calls) == 1  # 零命中短路
+
+
+def test_google_patents_confirmed_zero_with_related_applicants_lists_them(monkeypatch):
+    calls, _ = stub(monkeypatch, [payload(0)])
+    outcome = patents.collect(entity(applicants=[PARENT]))
+    assert outcome['status'] == 'completed' and outcome['signals'] == []
+    assert PARENT in outcome['message'] and '已确认关联申请人' in outcome['message']
+
+
+def test_google_patents_unconfirmed_keeps_neutral_zero_wording(monkeypatch):
+    """未确认主体（旧形态字符串或裸名实体）：中性 0 命中文案不变。"""
+    calls, _ = stub(monkeypatch, [payload(0)])
+    outcome = patents.collect(NAME)
+    assert outcome['status'] == 'completed'
+    assert '命中 0 条' in outcome['message'] and '不构成正面或负面结论' in outcome['message']
+    assert len(calls) == 1
+
+
+def test_google_patents_bare_entity_without_code_is_not_confirmed(monkeypatch):
+    """岗位侧短名解析出的裸名实体（无码）：走中性文案，申请人集只有登记名。"""
+    calls, _ = stub(monkeypatch, [payload(0)])
+    outcome = patents.collect(dict(id='CO-y', name=NAME, credit_code='', aliases=[]))
+    assert '不构成正面或负面结论' in outcome['message']
+    assert ' OR ' not in expression_of(calls[0][0])
