@@ -13,8 +13,10 @@
   知乎走查加深拿回答摘要；小红书按 section 卡片收、排除非笔记链接；脉脉是文本块流
   （作者·身份+正文+互动数，无逐条链接），渲染慢需轮询抽取；高德多为单 POI 面板，
   只在有评分/评论内容时落材料。
-- 职友集：公司搜索路径已修正，但该路径有 IP 级风控（当日连续验证码页，tips/valid.php），
-  选择器仍未经结果页校准——撞验证码时按闸门顶前台交人工，过验证后再采。
+- 职友集：/company/search/ 与 /search 均已死（404，用户 2026-12-10 实测反馈）；现行公司
+  检索换成首页「找公司」表单目标 /cmp?keyword=，httpx 实测 200 带 20 张公司卡（卡片文本
+  约 370 字，CARDS_JS 四层上溯正好落进 company-content-box）。该站有 IP 级风控（早前
+  验证码页 tips/valid.php），撞验证码时按闸门顶前台交人工，过验证后再采。
 - 看准网：用户实测无法完成登录（官网登录入口不可达），来源已挂起（sources.py suspended），
   采集流保留预置，登录可达后移除 suspended 即恢复。
 - 抖音瀑布流复用面经通道的已实测解析。
@@ -154,12 +156,14 @@ AMAP_CARDS_JS = (
 )
 
 # 各站检索配置：query 给讨论类渠道追加口碑问法；2026-12-10 按真实页面核对
-# （脉脉 search_fill 与职友集 /search 均为 404，已换成下方可用路径）。
+# （脉脉 search_fill 与职友集 /company/search/、/search 均为 404，已换成下方可用路径；
+# 职友集现行公司检索是首页「找公司」表单的目标 /cmp?keyword=，2026-12-10 实测 200、
+# 每页 20 张公司卡，卡片含规模/成立/招聘/工资/性质/业务/荣誉摘要）。
 SITES = {
     'kanzhun_web': dict(js=CARDS_JS, link_re=r'kanzhun\.com/firm/', query=lambda kw: kw,
                         search=lambda kw: 'https://www.kanzhun.com/search/?keyword=' + quote(kw)),
     'jobui_web': dict(js=CARDS_JS, link_re=r'jobui\.com/company/', query=lambda kw: kw,
-                      search=lambda kw: 'https://www.jobui.com/company/search/?keyword=' + quote(kw)),
+                      search=lambda kw: 'https://www.jobui.com/cmp?keyword=' + quote(kw)),
     'zhihu_web': dict(js=ZHIHU_CARDS_JS, query=lambda kw: kw + ' 怎么样',
                       search=lambda kw: 'https://www.zhihu.com/search?type=content&q=' + quote(kw),
                       scroll=2),

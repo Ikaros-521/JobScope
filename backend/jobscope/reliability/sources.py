@@ -162,9 +162,10 @@ SIGNAL_SOURCES = {
                                     '登录，入口已挂起。'),
     'jobui_web': dict(name='职友集评价', tier='free', transport='browser_page', implemented=True,
                       status='needs_verification', rules=['employee_review_sample'],
-                      description='用项目浏览器搜索职友集的公司点评（公司搜索路径 2026-12-10 已修正为'
-                                  ' /company/search/）。该路径当日有 IP 级验证码风控：撞验证码会停在前台'
-                                  '等你点过再采，通过后选择器如未解析到条目会存页面快照供校正。'),
+                      description='用项目浏览器搜索职友集的公司点评（公司检索走首页「找公司」表单目标'
+                                  ' /cmp?keyword=，2026-12-10 实测可用；旧 /company/search/ 与 /search'
+                                  ' 均已 404）。该站有 IP 级验证码风控：撞验证码会停在前台等你点过再采，'
+                                  '通过后选择器如未解析到条目会存页面快照供校正。'),
     'douyin_web': dict(name='抖音员工口碑', tier='free', transport='browser_page', implemented=True,
                        status='available', manual_only=True, rules=['employee_review_sample'],
                        description='用项目浏览器在抖音搜索公司相关视频（与面经采集同一登录态），把视频'
