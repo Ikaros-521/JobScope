@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { api, getMergeOverview, post } from "./api";
-import { toast } from "./toast";
+import {
+  api,
+  getMergeOverview,
+  getTask,
+  post,
+  startCompanyResearch,
+} from "./api";
+import { dismissToast, toast } from "./toast";
 import type {
   ConversationNavigation,
   Evidence,
@@ -19,6 +25,24 @@ import {
   useCompareSelection,
 } from "./compareSelectionStore";
 import { MAX_COMPANIES } from "./compareSelectionStore";
+import {
+  SignalSourceChoices,
+  SignalTaskResults,
+  useSignalSourceSelection,
+} from "./SignalSources";
+
+// 多平台检索的渠道勾选清单（2026-12-10）：与后端 company-research 的 default_plan 同一张表，
+// 改渠道清单要两边同步。默认全开，勾选记忆写 localStorage（与信号选源同一待遇）。
+const RESEARCH_CHANNELS = [
+  ["cninfo", "巨潮公告"],
+  ["qcc", "企查查快查"],
+  ["tyc", "天眼查快查"],
+  ["boss", "BOSS 直聘"],
+  ["zhaopin", "智联"],
+  ["51job", "前程无忧"],
+  ["liepin", "猎聘"],
+] as const;
+const CHANNELS_STORAGE_KEY = "jobscope.library-channels-v1";
 
 export function EvidenceWorkspace({
   refreshMetadata,
@@ -30,6 +54,7 @@ export function EvidenceWorkspace({
   onManageExtensions,
   onOpenCompare,
   onOpenKnowledge,
+  onOpenLookup,
   onConfigureModel,
   openCompanyChat,
   openRecords,
@@ -46,6 +71,9 @@ export function EvidenceWorkspace({
   onConfigureModel?: () => void;
   onOpenCompare?: () => void;
   onOpenKnowledge?: () => void;
+  // identity_pending 的确认出口（2026-12-10）：多平台检索遇到同名多主体时，候选点选
+  // 在快查页完成（那边有结构化候选卡）；这里只提供跳转，不内嵌弹窗。
+  onOpenLookup?: (company: string) => void;
   // Agent 内部动作卡的跳转出口（评估卡 → 岗位研究；工坊卡 → 简历工坊），透传给内嵌 ChatWorkspace
   onOpenJob?: (jobId: string) => void;
   onWorkshop?: (prefill: {
@@ -105,23 +133,27 @@ export function EvidenceWorkspace({
     setChatCompany(name);
     setTab("chat");
   }, [openCompanyChat]);
-  // 评价材料直达入口：token 变化即锁定主体、切回资料页并选「自述」组（web_review 归此组）。
-  // kindRef 是渲染期镜像，这里显式同步再加载，避免复用 pickRailCompany 时旧 chips 参与查询。
+  // 评价材料/检索结果的落点（2026-12-10）：锁主体、切资料页选「自述」组（web_review 归此组）。
+  // openRecords 直达与多平台检索结果里的「查看评价材料」共用这一段，不再各写一份；
+  // kindRef 是渲染期镜像，这里显式同步再加载，避免旧 chips 参与查询。
+  function lockCompanyRecords(name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setTab("records");
+    setKindGroup("statement");
+    kindRef.current = "statement";
+    setCompany(trimmed);
+    setSearch("");
+    const values = { company: trimmed, q: "" };
+    setFilter(values);
+    void run("search", () => load(1, values));
+  }
   const recordsRequestToken = useRef(0);
   useEffect(() => {
     if (!openRecords || openRecords.token === recordsRequestToken.current)
       return;
     recordsRequestToken.current = openRecords.token;
-    const name = openRecords.company.trim();
-    if (!name) return;
-    setTab("records");
-    setKindGroup("statement");
-    kindRef.current = "statement";
-    setCompany(name);
-    setSearch("");
-    const values = { company: name, q: "" };
-    setFilter(values);
-    void run("search", () => load(1, values));
+    lockCompanyRecords(openRecords.company);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRecords]);
   // 主体归并总览放父层：tab 徽标要常驻显示待审数，CompanyMerge 面板只消费/回写这一份。
@@ -192,6 +224,8 @@ export function EvidenceWorkspace({
     };
   }, [active]);
   // 公司索引 rail（D9 主体）：按资料数降序，检索词 debounce 即查；页签激活才拉。
+  // railTick：多平台检索完成后 bump，让公司索引的资料计数立即跟上新入库的资料。
+  const [railTick, setRailTick] = useState(0);
   useEffect(() => {
     if (!active || tab !== "records") return;
     const q = railQuery.trim();
@@ -203,7 +237,7 @@ export function EvidenceWorkspace({
         .catch(() => setRailCompanies([]));
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [railQuery, active, tab]);
+  }, [railQuery, active, tab, railTick]);
 
   // 来源类型 chips 切换（D9 主体）：与公司/关键词筛选叠加，重查第一页。
   function applyKindGroup(group: string) {
@@ -257,6 +291,122 @@ export function EvidenceWorkspace({
       toast((err as Error).message, "error");
     } finally {
       setBusy("");
+    }
+  }
+  // 多平台检索（2026-12-10）：资料库直发一键调研——检索渠道（公告/快查/岗位）与信号源
+  // 全部做成勾选，一个按钮发起；后台单线程串行跑（POST /company-research），任务列表随
+  // 轮询渐进刷新；收尾自动重算并刷新资料列表与公司索引。选源记忆与详情页 SignalCollector /
+  // 横评页补数据同一份（localStorage），三处入口口径一致。执行形态参照横评页 collectCompanyData。
+  const signalSelection = useSignalSourceSelection();
+  const [researching, setResearching] = useState(false);
+  const [researchTasks, setResearchTasks] = useState<Task[]>([]);
+  const researchLeft = researchTasks.filter(
+    (task) => task.status === "running" || task.status === "pending",
+  ).length;
+  // 检索渠道勾选（2026-12-10）：默认全开，记忆写 localStorage（与信号选源同一待遇，
+  // 回来不丢勾选）。旧「检索巨潮公告」独立按钮并入此处，不再单发。
+  const [channelSelection, setChannelSelection] = useState<string[]>(() => {
+    try {
+      const known: readonly string[] = RESEARCH_CHANNELS.map(([id]) => id);
+      const saved = JSON.parse(
+        localStorage.getItem(CHANNELS_STORAGE_KEY) || "null",
+      ) as string[] | null;
+      if (Array.isArray(saved) && saved.length)
+        return saved.filter((id) => known.includes(id));
+    } catch {
+      /* 存储不可用就退化为默认全开 */
+    }
+    return RESEARCH_CHANNELS.map(([id]) => id);
+  });
+  function toggleChannel(id: string) {
+    setChannelSelection((previous) => {
+      const next = previous.includes(id)
+        ? previous.filter((value) => value !== id)
+        : [...previous, id];
+      try {
+        localStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* 忽略 */
+      }
+      return next;
+    });
+  }
+  async function runCompanyResearch() {
+    const target = company.trim();
+    if (
+      !target ||
+      researching ||
+      signalSelection.loading ||
+      signalSelection.error
+    )
+      return;
+    // 发起即取消付费勾选（防后续误触计费）；非付费勾选保留并随 setSelected 写入选源记忆。
+    signalSelection.setSelected(
+      signalSelection.selected.filter(
+        (id) => signalSelection.sources?.[id].tier !== "paid",
+      ),
+    );
+    setResearching(true);
+    setResearchTasks([]);
+    const progressToast = toast(
+      `正在为「${target}」跑多平台检索（所选渠道与信号来源），约需几分钟…`,
+      "notice",
+      true,
+    );
+    try {
+      const started = await startCompanyResearch(
+        target,
+        10,
+        [...signalSelection.selected],
+        [...channelSelection],
+      );
+      setResearchTasks(started.tasks);
+      const results = await Promise.all(
+        started.tasks.map(async (initial) => {
+          try {
+            for (let poll = 0; poll < 900; poll++) {
+              await new Promise((resolve) => setTimeout(resolve, 2000));
+              const { task } = await getTask(initial.id);
+              setResearchTasks((previous) =>
+                previous.map((item) => (item.id === task.id ? task : item)),
+              );
+              if (task.status !== "running" && task.status !== "pending")
+                return task;
+            }
+            return {
+              ...initial,
+              status: "failed",
+              message: "等待超时，请稍后刷新查看后台最终结果。",
+            };
+          } catch (err) {
+            return {
+              ...initial,
+              status: "failed",
+              message: `读取执行结果失败：${(err as Error).message}`,
+            };
+          }
+        }),
+      );
+      setResearchTasks(results);
+      // identity_pending 是宁缺毋滥的待确认闸门：同名多主体没确认前不落数据，它有
+      // 自己的「去快查确认」入口，不算进失败红 toast（口径同横评页）。
+      const failed = results.filter(
+        (task) =>
+          !["completed", "success", "identity_pending"].includes(task.status),
+      );
+      await Promise.all([load(pageRef.current), refreshMetadata()]);
+      setRailTick((tick) => tick + 1);
+      toast(
+        failed.length
+          ? `「${target}」有 ${failed.length} 个渠道未完整完成，请展开执行结果查看原因。`
+          : `「${target}」多平台检索完成，资料已入库并重算求职参考。`,
+        failed.length ? "error" : "notice",
+      );
+    } catch (err) {
+      toast(`检索或读取结果未完成：${(err as Error).message}`, "error");
+    } finally {
+      dismissToast(progressToast);
+      setResearching(false);
     }
   }
   function chooseCompany(value: string) {
@@ -350,27 +500,6 @@ export function EvidenceWorkspace({
           >
             {busy === "search" ? <span className="spinner" /> : null}查询资料
           </button>
-          <button
-            className="button primary"
-            type="button"
-            disabled={Boolean(busy) || !company.trim()}
-            onClick={() =>
-              void run("collect", async () => {
-                const result = await post<{ task: Task }>("/collect", {
-                  source: "cninfo",
-                  query: company.trim(),
-                  limit: 10,
-                });
-                toast(
-                  `${result.task.message}。发行人简称可能不同，可清空公司筛选查看结果`,
-                );
-                await Promise.all([load(), refreshMetadata()]);
-              })
-            }
-          >
-            {busy === "collect" ? <span className="spinner" /> : null}
-            检索巨潮公告
-          </button>
           <div className="library-scope">
             <span>
               资料筛选：{filter.company || "全部公司"}
@@ -399,6 +528,85 @@ export function EvidenceWorkspace({
             </span>
           </div>
         </form>
+        {/* 多平台检索（2026-12-10）：检索新/旧公司时直接勾选渠道与信号源一键发起，
+            不再绕道岗位详情或横评页；原「检索巨潮公告」独立按钮并入渠道勾选。 */}
+        <details className="library-research">
+          <summary>
+            多平台检索{company.trim() ? `「${company.trim()}」` : ""}
+            · 渠道 {channelSelection.length}/{RESEARCH_CHANNELS.length} · 信号源{" "}
+            {signalSelection.selected.length}
+            {researching ? <span className="spinner" aria-hidden="true" /> : null}
+          </summary>
+          <p className="tiny-label">
+            勾选要跑的检索渠道与附加信号来源，一个按钮发起：逐项后台串行执行，采完自动重算求职参考。手动勾选类来源单独发起、占用项目浏览器；同名多主体会先请你确认主体再落数据。
+          </p>
+          <div
+            className="library-channel-chips"
+            role="group"
+            aria-label="检索渠道"
+          >
+            {RESEARCH_CHANNELS.map(([id, label]) => (
+              <label
+                key={id}
+                className={`library-channel-chip${channelSelection.includes(id) ? " active" : ""}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={channelSelection.includes(id)}
+                  disabled={researching}
+                  onChange={() => toggleChannel(id)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          {signalSelection.loading ? (
+            <p className="tiny-label">正在读取信号来源清单…</p>
+          ) : signalSelection.error ? (
+            <p className="tiny-label">
+              信号来源清单读取失败：{signalSelection.error}
+            </p>
+          ) : null}
+          <SignalSourceChoices
+            sources={signalSelection.sources ?? {}}
+            selected={signalSelection.selected}
+            onChange={signalSelection.setSelected}
+            disabled={researching}
+          />
+          <div className="library-research-actions">
+            <button
+              className="button primary"
+              type="button"
+              disabled={
+                !company.trim() ||
+                researching ||
+                signalSelection.loading ||
+                Boolean(signalSelection.error) ||
+                (!channelSelection.length && !signalSelection.selected.length)
+              }
+              title={
+                !channelSelection.length && !signalSelection.selected.length
+                  ? "渠道与信号来源至少勾一项再发起"
+                  : undefined
+              }
+              onClick={() => void runCompanyResearch()}
+            >
+              {researching ? <span className="spinner" /> : null}
+              {researching ? "检索中…" : "发起多平台检索"}
+            </button>
+            {researching && researchTasks.length ? (
+              <span className="tiny-label" aria-live="polite">
+                后台执行中，已完成 {researchTasks.length - researchLeft}/
+                {researchTasks.length} 步
+              </span>
+            ) : null}
+          </div>
+          <SignalTaskResults
+            tasks={researchTasks}
+            onConfirmIdentity={onOpenLookup}
+            onOpenLibrary={lockCompanyRecords}
+          />
+        </details>
       </section>
       <div
         className="management-tabs"

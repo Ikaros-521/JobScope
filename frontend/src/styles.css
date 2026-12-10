@@ -3663,8 +3663,10 @@ button.today-stat::after {
 .signal-choice input {
   width: 16px;
   min-width: 16px;
+  height: 16px;
   min-height: 16px;
   margin-top: 3px;
+  flex: none;
   accent-color: var(--green);
 }
 .signal-choice > span {
@@ -5450,9 +5452,75 @@ button.today-stat::after {
   flex: none;
   user-select: none;
 }
-.evidence-library-controls input {
+/* 只匹配控件行表单里的文本输入（2026-12-10 修正）：原 .evidence-library-controls input
+   不分后代，把 flex:1 泄漏进多平台检索块里的复选框——复选框作为 .signal-choice 的 flex
+   子项被按剩余空间拉伸，文字短的卡框大、文字长的卡框小（用户实测样式不统一）。 */
+.evidence-library-controls form input {
   flex: 1;
   min-width: 0;
+}
+/* 公司资料库多平台检索（2026-12-10）：检索新/旧公司时直接勾选渠道与信号源一键发起。
+   收起态只占一行 summary；展开后来源清单限高内滚，20 个源不撑爆一屏工作台的控件区。 */
+.library-research {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.library-research > summary {
+  color: var(--green);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  user-select: none;
+}
+.library-research > summary .spinner {
+  margin-left: 8px;
+}
+.library-research > .tiny-label {
+  margin: 8px 0;
+}
+.library-research .signal-choices {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.library-research-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* 检索渠道勾选：紧凑 chip 行（巨潮/快查/岗位渠道），与信号来源卡片区分——
+   渠道只有开/关没有说明文案，卡片化会把选择区撑得过长。 */
+.library-channel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.library-channel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+.library-channel-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.library-channel-chip input {
+  width: 14px;
+  min-width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--green);
+  flex: none;
 }
 .evidence-library-list .section-heading {
   flex-wrap: wrap;
@@ -7412,7 +7480,7 @@ mark.search-hit {
   .resume-layout select,
   .resume-layout textarea,
   .resume-import-preview textarea,
-  .evidence-library-controls input,
+  .evidence-library-controls form input,
   .library-search input,
   .company-picker input {
     font-size: 16px;
@@ -9075,7 +9143,7 @@ mark.search-hit {
     gap: 10px;
     margin-bottom: 0;
   }
-  .main-workbench .evidence-library-controls input {
+  .main-workbench .evidence-library-controls form input {
     min-height: 0;
     padding: 7px 10px;
   }

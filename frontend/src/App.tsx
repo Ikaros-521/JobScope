@@ -737,6 +737,11 @@ export default function App() {
             refreshMetadata={refreshMetadata}
             modelConfigured={modelConfigured}
             onConfigureModel={configureModel}
+            onOpenLookup={(name) => {
+              setSourcesTab("lookup");
+              setLookupPrefill(name);
+              setView("sources");
+            }}
             navigation={chatNavigation}
             onNavigateConversation={navigateConversation}
             onOpened={chatOpened}

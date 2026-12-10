@@ -91,7 +91,13 @@ class CompanyResearchInput(RequestModel):
     # 岗位渠道的采集上限；默认 10 与岗位详情页一致，横评补数据传更大值。
     limit: int = Field(default=10, ge=1, le=200)
     # None selects callable, verified free sources; [] opts out of signal collection.
-    signal_sources: list[Annotated[str, Field(min_length=2, max_length=40)]] | None = Field(default=None, max_length=6)
+    # 上限 20 = 全部注册来源都允许显式点名（2026-12-10 由 6 放开：勾选界面就在用户手里，
+    # 逐源串行执行，多选只是排队更长，没有额外成本）。
+    signal_sources: list[Annotated[str, Field(min_length=2, max_length=40)]] | None = Field(default=None, max_length=20)
+    # 检索渠道勾选（2026-12-10）：None = 默认全渠道（一键完备/横评旧行为不变）；
+    # 显式列表 = 只跑所选渠道（资料库多平台检索把巨潮/快查/岗位渠道做成勾选），
+    # 空列表 = 纯信号模式（不碰渠道，只采信号源）。未知渠道 400，重复静默去重。
+    channels: list[Annotated[str, Field(min_length=2, max_length=40)]] | None = Field(default=None, max_length=12)
     # 一键完备的两个收尾步骤（2026-11-17）：材料抽取把公告/完整JD里可抽的数字变成信号，
     # AI 行业判断补行业前景维度。两者默认执行；来源被禁用时任务照常收尾为 skipped，不静默。
     with_extract: bool = Field(default=True)

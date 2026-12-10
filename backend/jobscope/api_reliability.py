@@ -62,9 +62,18 @@ def register(app, repo, data_dir):
         if data.signal_sources is None and data.with_industry_llm and store.ready('llm_industry'):
             selected = (*selected, 'llm_industry')
         selected = tuple(sorted(selected, key=lambda source: SIGNAL_SOURCES[source]['transport'] == 'local'))
+        # 检索渠道勾选（2026-12-10）：None = 默认全渠道（一键完备/横评不变）；
+        # 显式列表只跑所选（资料库把巨潮/快查/岗位渠道做成勾选，空列表 = 纯信号模式）。
+        default_plan = ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin']
+        if data.channels is None:
+            plan = default_plan
+        else:
+            unknown = [channel for channel in data.channels if channel not in default_plan]
+            if unknown:
+                raise HTTPException(400, f"未知的检索渠道：{'、'.join(unknown)}")
+            plan = list(dict.fromkeys(data.channels))
         # Keep existing detail supplementation before signals and local statistics.
         detail_ids = [job['id'] for job in collect_service.company_pending_details(repo, company)]
-        plan = ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin']
         channel_tasks = [repo.create_task(source, company) for source in plan]
         tasks = list(channel_tasks)
         detail_task = repo.create_task('job_details', company) if detail_ids else None

@@ -1545,15 +1545,19 @@ export function computeReliability(company: string) {
 }
 // 多平台公司检索：公告+企查查/天眼查+岗位渠道逐渠道后台串行跑，返回各渠道任务由调用方轮询；
 // limit 控制岗位渠道的采集上限，横评补数据传更大值（默认 10 与岗位详情页「多平台检索」一致）。
+// channels（2026-12-10）：不传 = 默认全渠道（一键完备/横评不变）；传列表 = 只跑所选
+// （资料库把巨潮/快查/岗位渠道做成勾选，空列表 = 纯信号模式）。
 export function startCompanyResearch(
   company: string,
   limit = 10,
   signalSources?: string[],
+  channels?: string[],
 ) {
   return post<{ tasks: Task[] }>("/company-research", {
     company,
     limit,
     ...(signalSources ? { signal_sources: signalSources } : {}),
+    ...(channels ? { channels } : {}),
   });
 }
 export function collectCompanySignals(company: string, source: string) {

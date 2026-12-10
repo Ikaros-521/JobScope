@@ -198,7 +198,7 @@ def test_research_defaults_only_ready_available_free_and_never_paid(client, stub
 @pytest.mark.parametrize('selection,code', [
     (['qcc'], 409),
     (['missing_source'], 400), (['jobscope_jobs', 'jobscope_jobs'], 400),
-    (['gsxt'] * 7, 422),
+    (['gsxt'] * 21, 422),
 ])
 def test_research_validates_selection_before_creating_tasks_or_threads(client, monkeypatch, selection, code):
     def forbidden(*args, **kwargs):
@@ -208,6 +208,53 @@ def test_research_validates_selection_before_creating_tasks_or_threads(client, m
     assert result.status_code == code
     assert client.app.state.repo.tasks() == []
     assert client.app.state.repo.find_company('甲公司') is None
+
+
+def test_research_accepts_eight_explicit_signal_sources(client, stub_channels, monkeypatch):
+    """信号来源上限 2026-12-10 由 6 放开到 20：资料库多选界面一次点名 8 个免费来源合法。"""
+    from jobscope.reliability import collectors
+    monkeypatch.setattr(collectors, 'collect',
+                        lambda source, company, **kwargs: dict(status='needs_login', message='需要登录', signals=[]))
+    selection = ['jobscope_jobs', 'google_patents', 'llm_industry',
+                 'douyin_web', 'zhihu_web', 'xiaohongshu_web', 'maimai_web', 'amap_web']
+    tasks = client.post('/api/company-research', json=dict(company='甲公司', signal_sources=selection)).json()['tasks']
+    signals = [task['source'] for task in tasks if task['source'].startswith('signal_')]
+    assert len(signals) == 8
+    assert wait_task(client, tasks[-1]['id'])['status'] == 'completed'
+
+
+def test_research_runs_only_selected_channels(client, stub_channels):
+    """渠道勾选（2026-12-10）：显式 channels 只跑所选渠道；重复静默去重；未知渠道 400 且不建任务。"""
+    tasks = client.post('/api/company-research', json=dict(
+        company='甲公司', channels=['cninfo', 'liepin', 'cninfo'], signal_sources=[])).json()['tasks']
+    assert [task['source'] for task in tasks] == ['cninfo', 'liepin', 'reliability_extract', 'reliability_compute']
+    assert wait_task(client, tasks[-1]['id'])['status'] == 'completed'
+    finals = {task['source']: wait_task(client, task['id']) for task in tasks}
+    assert finals['liepin']['status'] == 'completed'  # 去重后只跑了一次
+    assert stub_channels['liepin'] and len(stub_channels['liepin']) == 1
+    assert 'qcc' not in stub_channels and 'boss' not in stub_channels
+
+    # 空渠道 = 纯信号模式：只剩信号/抽取/重算，不碰任何渠道。
+    bare = client.post('/api/company-research', json=dict(
+        company='甲公司', channels=[], signal_sources=[])).json()['tasks']
+    assert [task['source'] for task in bare] == ['reliability_extract', 'reliability_compute']
+    assert wait_task(client, bare[-1]['id'])['status'] == 'completed'
+
+    # 不传 channels = 默认全渠道（一键完备/横评行为不变）。
+    default = client.post('/api/company-research', json=dict(company='甲公司', signal_sources=[])).json()['tasks']
+    assert [task['source'] for task in default if not task['source'].startswith('signal_')
+            and task['source'] not in ('reliability_extract', 'reliability_compute')] == \
+        ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin']
+
+
+def test_research_rejects_unknown_channel_before_creating_tasks(client, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('invalid channels must not start a thread')
+    monkeypatch.setattr('jobscope.main.threading.Thread', forbidden)
+    result = client.post('/api/company-research', json=dict(company='甲公司', channels=['cninfo', 'remotive']))
+    assert result.status_code == 400
+    assert 'remotive' in result.json()['detail']
+    assert client.app.state.repo.tasks() == []
 
 
 def test_research_accepts_explicit_credit_and_court_selections(client, stub_channels, monkeypatch):
