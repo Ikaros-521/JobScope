@@ -310,6 +310,16 @@ export default function App() {
     setCompanyChatRequest({ company, token: Date.now() });
     setView("evidence");
   }
+  // 社交评价材料直达（2026-12-10）：求职参考采集完成跳「公司资料库」锁主体选「自述」组；
+  // 与 companyChatRequest 同一先例（token 驱动，EvidenceWorkspace 消费）。
+  const [companyLibraryRequest, setCompanyLibraryRequest] = useState<{
+    company: string;
+    token: number;
+  } | null>(null);
+  function openLibrary(company: string) {
+    setCompanyLibraryRequest({ company, token: Date.now() });
+    setView("evidence");
+  }
   // 岗位研究常驻挂载（hidden 切换），跨视图点名岗位（收藏/今日概览）走 openRequest 信号；
   // token 保证同一目标可重复触发。
   const [jobOpenRequest, setJobOpenRequest] = useState<JobOpenRequest | null>(
@@ -734,6 +744,7 @@ export default function App() {
             onOpenCompare={() => setView("compare")}
             onOpenKnowledge={() => setView("knowledge")}
             openCompanyChat={companyChatRequest}
+            openRecords={companyLibraryRequest}
             onOpenJob={openJobFrom}
             onWorkshop={openWorkshop}
           />
@@ -767,6 +778,7 @@ export default function App() {
             setView("sources");
           }}
           onOpenCompanyChat={openCompanyChat}
+          onOpenLibrary={openLibrary}
           onOpenGlobalAgent={openGlobalAgent}
           onOpenCompare={() => setView("compare")}
           onOpenKnowledge={() => setView("knowledge")}

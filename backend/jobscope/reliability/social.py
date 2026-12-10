@@ -266,7 +266,8 @@ def _collect_search_cards(source_id):
                 return [], 'completed', (f'{name}检索完成：该地点未见评分/评论条目'
                                          '（多数公司无 POI 评价属正常，不构成任何结论）。'), False
             return _calibration_partial(source_id, tab, data_dir, keyword)
-        note = '（POI 口径，非员工评价）' if source_id == 'amap_web' else '（原文见证据库）'
+        note = ('（POI 口径，非员工评价）' if source_id == 'amap_web'
+                else '（逐条原文见「公司资料库」页，来源类型选「自述」）')
         return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条评价材料{note}。', False
 
     return flow

@@ -68,6 +68,18 @@ const ATTENTION_STATUSES = new Set([
   "identity_pending",
 ]);
 
+// 产出评价材料（web_review 证据）的社交来源：结果行给「查看评价材料」直达按钮，
+// 跳公司资料库锁主体选「自述」组——采集提示说「原文见资料库」，没有按钮用户找不到。
+const REVIEW_SOURCES = new Set([
+  "kanzhun_web",
+  "jobui_web",
+  "douyin_web",
+  "zhihu_web",
+  "xiaohongshu_web",
+  "maimai_web",
+  "amap_web",
+]);
+
 // 勾选记忆：换岗位 / 切页面后不丢勾选（岗位详情的参考组件按 job.id 重挂载，每次重置会逼用户重勾）。
 // 只记非付费来源；付费 API 保持「每次手动勾选、采完自动取消」的防误计费约定，不进记忆。
 const SELECTION_STORAGE_KEY = "jobscope.signal-selection-v1";
@@ -214,11 +226,14 @@ export function SignalSourceChoices({
 export function SignalTaskResults({
   tasks,
   onConfirmIdentity,
+  onOpenLibrary,
 }: {
   tasks: Task[];
   // identity_pending 任务的确认入口（2026-12-04）：候选清单在任务消息里，真正的点选确认
   // 在公司快查页完成（那里有结构化候选卡片）；这里只提供跳转/引导，不内嵌弹窗。
   onConfirmIdentity?: (company: string) => void;
+  // 社交评价材料的直达入口（2026-12-10）：采到了材料就给按钮，别让「原文见资料库」停在口头。
+  onOpenLibrary?: (company: string) => void;
 }) {
   if (!tasks.length) return null;
   return (
@@ -250,6 +265,18 @@ export function SignalTaskResults({
                 去公司快查确认主体
               </button>
             )}
+            {onOpenLibrary &&
+              task.query &&
+              REVIEW_SOURCES.has(task.source.replace(/^signal_/, "")) &&
+              (task.status === "completed" || task.status === "partial") && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => onOpenLibrary(task.query)}
+                >
+                  查看评价材料（公司资料库 · 自述组）
+                </button>
+              )}
           </details>
         </li>
       ))}
@@ -264,6 +291,7 @@ export function SignalCollector({
   onCollected,
   onConfigure,
   onConfirmIdentity,
+  onOpenLibrary,
 }: {
   company: string;
   disabled: boolean;
@@ -275,6 +303,8 @@ export function SignalCollector({
   onConfigure: () => void;
   // identity_pending（同名多主体待确认）的引导回调：由宿主视图决定怎么带用户去快查页。
   onConfirmIdentity?: (company: string) => void;
+  // 社交评价材料的直达回调：采集完成跳「公司资料库」锁主体选「自述」组。
+  onOpenLibrary?: (company: string) => void;
 }) {
   const { sources, selected, setSelected, loading, error, load } =
     useSignalSourceSelection();
@@ -437,7 +467,11 @@ export function SignalCollector({
           {progress}
         </p>
       ) : null}
-      <SignalTaskResults tasks={results} onConfirmIdentity={onConfirmIdentity} />
+      <SignalTaskResults
+        tasks={results}
+        onConfirmIdentity={onConfirmIdentity}
+        onOpenLibrary={onOpenLibrary}
+      />
     </details>
   );
 }

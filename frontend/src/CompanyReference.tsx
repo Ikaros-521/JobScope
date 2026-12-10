@@ -532,6 +532,7 @@ export function CompanyReference({
   onConfigureSources,
   onAgentCollect,
   onConfirmIdentity,
+  onOpenLibrary,
 }: {
   report: ReliabilityReport | null;
   history: ReliabilityHistory | null;
@@ -555,6 +556,8 @@ export function CompanyReference({
   onAgentCollect?: (prompt: string) => void;
   // identity_pending（同名多主体待确认）的引导回调：宿主带用户去快查页确认主体。
   onConfirmIdentity?: (company: string) => void;
+  // 社交评价材料的直达回调：采集完成跳「公司资料库」锁主体选「自述」组。
+  onOpenLibrary?: (company: string) => void;
 }) {
   const score = report?.score ?? null;
   // 三态判定需要知道「哪些来源当前可用」：来源清单与 SignalCollector 同一份接口，失败静默降级
@@ -817,6 +820,7 @@ export function CompanyReference({
         onCollected={onSignalCollected}
         onConfigure={onConfigureSources}
         onConfirmIdentity={onConfirmIdentity}
+        onOpenLibrary={onOpenLibrary}
       />
 
       {/* 免责与边界是常驻区块，不放进 hover 或折叠里：读到分数的人要同时读到限制。 */}

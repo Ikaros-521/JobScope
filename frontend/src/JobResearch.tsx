@@ -80,6 +80,7 @@ export function JobResearch({
   onConfigureModel,
   onOpenSources,
   onOpenCompanyChat,
+  onOpenLibrary,
   onOpenGlobalAgent,
   onOpenCompare,
   onOpenKnowledge,
@@ -119,6 +120,7 @@ export function JobResearch({
   onConfigureModel: () => void;
   onOpenSources: (tab: SourcesTab, prefillCompany?: string) => void;
   onOpenCompanyChat: (company: string) => void;
+  onOpenLibrary: (company: string) => void;
   onOpenGlobalAgent: (prompt: string) => void;
   onOpenCompare: () => void;
   onOpenKnowledge: () => void;
@@ -1904,6 +1906,7 @@ export function JobResearch({
                             onConfirmIdentity={(name) =>
                               onOpenSources("lookup", name)
                             }
+                            onOpenLibrary={onOpenLibrary}
                             report={reliability}
                             history={reliabilityHistory}
                             busy={Boolean(busy)}

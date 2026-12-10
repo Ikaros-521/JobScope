@@ -24,7 +24,7 @@ TEMPLATES = {
     'judicial_cases': '公开裁判信息中相关案件约 {ratio} 件/万人参保规模；涉诉数量与用工质量没有既定关系，请结合案由自行判断。',
     'salary_quote_coverage': '该公司已保存岗位中 {known}/{total} 条能解析出人民币月薪区间，其余报价口径不支持。',
     # 条数多不代表可信，也不代表少；样本量大小的评价需要口径，模板里不许凭空断言。
-    'employee_review_sample': '收集到 {samples} 条员工自述材料，属个人经历陈述。',
+    'employee_review_sample': '已收集 {samples} 条员工评价材料（逐条原文在公司资料库「自述」组，属个人经历陈述）。',
     'disclosure_available': '已保存 {count} 份公开公告元信息，正文是否已解析以出处标记为准。',
     # R1 的口径声明必须留在句子里：分层比的是「要求相当」的样本，报价对比不是到手薪资。
     # 模板只用两种统计量形状共有的键（本地分层与付费接口聚合都带 ratio/company_jobs/city_jobs），

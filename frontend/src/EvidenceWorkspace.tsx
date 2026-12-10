@@ -32,6 +32,7 @@ export function EvidenceWorkspace({
   onOpenKnowledge,
   onConfigureModel,
   openCompanyChat,
+  openRecords,
   onOpenJob,
   onWorkshop,
 }: {
@@ -56,6 +57,9 @@ export function EvidenceWorkspace({
   // 岗位详情「公司对话」入口前移（2026-11-17）：外层带一个 {company, token} 进来，
   // token 变化即锁定该主体并切到对话页——与手动「确认公司」走同一段状态，不另开一条路径。
   openCompanyChat?: { company: string; token: number } | null;
+  // 社交评价材料的直达入口（2026-12-10）：求职参考采集完成后跳「公司资料库」，锁定主体
+  // 并选「自述」组——采集提示说「原文见资料库」，没有直达按钮用户找不到（用户实测反馈）。
+  openRecords?: { company: string; token: number } | null;
 }) {
   const [items, setItems] = useState<Evidence[]>([]);
   const [info, setInfo] = useState<PageInfo>(emptyPage);
@@ -101,6 +105,25 @@ export function EvidenceWorkspace({
     setChatCompany(name);
     setTab("chat");
   }, [openCompanyChat]);
+  // 评价材料直达入口：token 变化即锁定主体、切回资料页并选「自述」组（web_review 归此组）。
+  // kindRef 是渲染期镜像，这里显式同步再加载，避免复用 pickRailCompany 时旧 chips 参与查询。
+  const recordsRequestToken = useRef(0);
+  useEffect(() => {
+    if (!openRecords || openRecords.token === recordsRequestToken.current)
+      return;
+    recordsRequestToken.current = openRecords.token;
+    const name = openRecords.company.trim();
+    if (!name) return;
+    setTab("records");
+    setKindGroup("statement");
+    kindRef.current = "statement";
+    setCompany(name);
+    setSearch("");
+    const values = { company: name, q: "" };
+    setFilter(values);
+    void run("search", () => load(1, values));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRecords]);
   // 主体归并总览放父层：tab 徽标要常驻显示待审数，CompanyMerge 面板只消费/回写这一份。
   const [mergeData, setMergeData] = useState<MergeOverview | null>(null);
   const mergePending =
