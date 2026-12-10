@@ -9093,17 +9093,30 @@ mark.search-hit {
   .main-workbench .management-tabs button {
     min-height: 38px;
   }
-  .main-workbench > .evidence-view > .evidence-library-list {
+  /* D9 公司优先在 evidence-view 与资料列表之间插了 .library-workspace 网格包装层，
+     弹性链必须穿过它：包装层吃剩余高度并把网格行压成 minmax(0,1fr)，列表才会在行内滚动
+     （教训同 jobs-view：拆壳加包装层必须补 .main-workbench 弹性规则，否则滚动条静默消失）。
+     分页现在只剩顶部一份，旧「底部重复分页」隐藏规则已随之失效，不可再藏。 */
+  .main-workbench > .evidence-view > .library-workspace:not([hidden]) {
     flex: 1 1 auto;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .main-workbench
+    > .evidence-view
+    > .library-workspace
+    > .evidence-library-list {
     min-height: 0;
     overflow-y: auto;
     overflow-anchor: none;
   }
-  .main-workbench
-    > .evidence-view
-    > .evidence-library-list
-    > .pagination:last-of-type {
-    display: none;
+  /* 主体归并页签同一弹性链：无内部滚动时长内容同样被 overflow:hidden 裁掉。 */
+  .main-workbench > .evidence-view > .library-merge-panel:not([hidden]) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-anchor: none;
   }
   .main-workbench .evidence-library-list .section-heading {
     margin-bottom: 6px;

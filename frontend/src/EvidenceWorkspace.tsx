@@ -730,6 +730,7 @@ export function EvidenceWorkspace({
       <div
         hidden={tab !== "merge"}
         id="library-merge-panel"
+        className="library-merge-panel"
         role="tabpanel"
         aria-labelledby="library-merge-tab"
       >
