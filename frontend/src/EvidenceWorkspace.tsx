@@ -300,6 +300,8 @@ export function EvidenceWorkspace({
   const signalSelection = useSignalSourceSelection();
   const [researching, setResearching] = useState(false);
   const [researchTasks, setResearchTasks] = useState<Task[]>([]);
+  // 空态「为这家公司采集资料」按钮的落点：展开检索块并滚到眼前（details.open 直改）。
+  const researchRef = useRef<HTMLDetailsElement>(null);
   const researchLeft = researchTasks.filter(
     (task) => task.status === "running" || task.status === "pending",
   ).length;
@@ -530,7 +532,7 @@ export function EvidenceWorkspace({
         </form>
         {/* 多平台检索（2026-12-10）：检索新/旧公司时直接勾选渠道与信号源一键发起，
             不再绕道岗位详情或横评页；原「检索巨潮公告」独立按钮并入渠道勾选。 */}
-        <details className="library-research">
+        <details className="library-research" ref={researchRef}>
           <summary>
             多平台检索{company.trim() ? `「${company.trim()}」` : ""}
             · 渠道 {channelSelection.length}/{RESEARCH_CHANNELS.length} · 信号源{" "}
@@ -867,6 +869,28 @@ export function EvidenceWorkspace({
                 ? "关键词按空格拆分，需同时命中；也可清除筛选查看全部来源，或检索公司公告"
                 : "调整筛选、检索公司公告，或在岗位档案中补充材料"}
             </p>
+            {/* 采集入口并入折叠块后，新公司查空没有可见出路（2026-12-10 用户实测
+                「点查询没反应」）：空态直接给动作按钮，展开上方多平台检索并滚到眼前。 */}
+            {filter.company ? (
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => {
+                  if (researchRef.current) {
+                    researchRef.current.open = true;
+                    researchRef.current.scrollIntoView({
+                      behavior: "smooth",
+                      block: "nearest",
+                    });
+                    researchRef.current
+                      .querySelector<HTMLElement>(".library-research-actions .button")
+                      ?.focus();
+                  }
+                }}
+              >
+                为「{filter.company}」采集资料
+              </button>
+            ) : null}
           </div>
         )}
         </section>
