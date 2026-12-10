@@ -8,7 +8,9 @@
 
 1. **pytest 一律隔离数据库**：用 `create_app(tmp_path)` / `Repository(tmp_path / ...)`，禁止缺省
    data_dir、禁止相对路径 data_dir（会把测试产物写进真实 `.data`，历史上出现过 `pytest-*` 残留
-   目录）。跑测试用 `.venv`：`cd backend` 后 `..\.venv\Scripts\python.exe -m pytest`。
+   目录）。跑测试用 `.venv`：`cd backend` 后 `..\.venv\Scripts\python.exe -m pytest`。全量回归加
+   `-n 8` 并行（pytest-xdist，2026-12-10 起：1504 条从 9 分 11 秒降到约 2 分钟，所有用例本就
+   tmp_path 隔离、无共享端口，并行安全已全绿验证）；调试单文件 / 看输出时不用加，输出会交错。
 
 2. **手动 / 接口 / UI 验收一律打 8766 测试实例，禁止对 8765 写测试数据**。8765 是用户日常使用的
    生产实例。测试实例必须显式设独立数据目录后再启动：
