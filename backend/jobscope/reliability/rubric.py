@@ -1,10 +1,10 @@
 """The only place a number is produced. Pure functions, no clock, no network, no model."""
 from dataclasses import dataclass, field
 
-from .limits import MIN_CITY_JOBS, MIN_COMPANY_JOBS
+from .limits import MIN_CITY_JOBS, MIN_COMPANY_JOBS, MIN_SENTIMENT_SAMPLES
 from .models import Dimension, RuleFinding, SignalInput, can_stand_alone
 
-RUBRIC_VERSION = 'rubric-10'
+RUBRIC_VERSION = 'rubric-11'
 
 # assessment 才允许产生维度分。material 衡量的只是本项目手上有多少材料：
 # 把「9/10 条岗位能解析出月薪」算成薪资待遇 90 分，用户读到的是「薪资给得好」，这是静默的谎言。
@@ -200,6 +200,17 @@ RULES: dict[str, RuleSpec] = {
                                            scorer=_same_material_trend_points),
     'employee_review_sample': RuleSpec('people', '条', 180, 'employee_review_sample', kind=MATERIAL,
                                        scorer=lambda v: min(1.0, (v.get('samples') or 0) / 10)),
+    # 2026-12-10 新增（rubric-11，社交舆情信号源配套）：AI 舆情提炼。模型只读已存的匿名评价
+    # 原文（web_review 证据）产出三档方向（正面 1 / 中性 0 / 负面 -1），分数由本表固定映射
+    # （80/60/40）——与 industry_trend_llm 同一套「模型判断、rubric 打分」纪律。三档比行业
+    # 趋势的 85/60/35 压得更平：匿名评价噪声大、水军难辨，方向判断的置信度天然更低。样本闸门
+    # MIN_SENTIMENT_SAMPLES=5 写进 scorer，低于门槛不出分（采集端快路径同用该值不起模型调用）。
+    # 权重 0.6：people 维度的从属侧面，不与规模自述等量齐观。
+    'employee_sentiment_llm': RuleSpec('people', '档', 7, 'employee_sentiment_llm', weight=0.6,
+                                       gate_note=f'出分需要先从社交渠道收集到至少 {MIN_SENTIMENT_SAMPLES} 条员工评价材料，'
+                                                 '再在「按来源补数据」手动发起 AI 舆情提炼（消耗模型额度）',
+                                       scorer=lambda v: ({1: 0.8, 0: 0.6, -1: 0.4}.get(v.get('direction'))
+                                                         if (v.get('samples') or 0) >= MIN_SENTIMENT_SAMPLES else None)),
     'disclosure_available': RuleSpec('operations', '份', 365, 'disclosure_available', kind=MATERIAL,
                                      scorer=lambda v: min(1.0, (v.get('count') or 0) / 4)),
     # R6：industry 维度 P1 不出分，只登记手上有几条行业与媒体材料，让缺口从「什么都没有」变成「有材料但无可评价依据」。

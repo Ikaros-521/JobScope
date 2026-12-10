@@ -154,6 +154,14 @@ def _close(tab):
         pass
 
 
+def _activate(tab):
+    """把标签页顶到项目浏览器前台（social.py 的登录墙/风控处理用；顶不动就算了，页面仍留着）。"""
+    try:
+        tab.set.activate()
+    except Exception:
+        pass
+
+
 def _html_of(tab):
     """标签页可能在校验跳转中失效；读不到就当没有正文，让状态判定退成 partial。"""
     try:
@@ -1087,6 +1095,11 @@ def _merge_denominator(drafts, repo, identity):
 def collect(source_id, company, *, browser_module, data_dir=None, on_status=None, repo=None, identity=None):
     """One sequential pass: bounded pages, fixed spacing, no retry, no way around a challenge."""
     flow = FLOWS.get(source_id)
+    if flow is None:
+        # 社交舆情流懒加载：social.py 顶部 import 本模块的辅助件（_gate/_capture 等），
+        # 模块级互相 import 会成环，只能在真正要拿流的时候再引（两个方向都安全）。
+        from .social import SOCIAL_FLOWS
+        flow = SOCIAL_FLOWS.get(source_id)
     if not flow:
         return _outcome('unsupported', '该来源不由项目浏览器采集。')
     keyword = str(company or '').strip()[:120]

@@ -66,10 +66,20 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
             outcome = paid.collect(source_id, identity['name'], client=store.client(source_id))
         elif from_llm:
             # 模型判断的上下文 = 已存材料（快照/公告等，不含岗位列表噪声）；判断全文存证据。
+            # 两个 llm 来源各喂各的：行业判断读快照/公告（评价原文是噪声，会挤掉真材料）；
+            # 舆情提炼（rubric-11）只读 web_review 评价材料，样本闸门在 reviews_llm 里挡。
             materials = repo.evidence(company=identity['name'], include_job_postings=False)
-            outcome = llm_industry.collect(identity['name'], materials)
+            if source_id == 'llm_reviews':
+                from . import reviews_llm
+                outcome = reviews_llm.collect(identity['name'],
+                                              [item for item in materials if item.get('kind') == 'web_review'])
+            else:
+                outcome = llm_industry.collect(identity['name'],
+                                               [item for item in materials if item.get('kind') != 'web_review'])
         else:
-            browser_module = importlib.import_module('..browser', __package__) if source_id in collectors.FLOWS else None
+            # 按 transport 判定而不是 FLOWS 成员：社交流（social.py）在 collectors.collect 里
+            # 懒加载注册，模块级 FLOWS 表不含它们，按表判会漏传浏览器模块。
+            browser_module = importlib.import_module('..browser', __package__) if spec['transport'] == 'browser_page' else None
             outcome = collectors.collect(source_id, identity['name'], browser_module=browser_module, data_dir=data_dir,
                                          repo=repo, identity=identity)
         key = store.stored(source_id).get('key', '') if from_paid else ''
@@ -84,6 +94,16 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
                 else 'llm_judgment' if from_llm else 'disclosure')
         # Keep successful records if one later signal cannot be saved; count only saved signals.
         for signal in outcome['signals']:
+            if signal.get('review'):
+                # 社交评价行（social.py 产出）：只落 web_review 证据、不产信号——条数由本地统计
+                # （local.py → employee_review_sample）聚出，方向由 llm_reviews 手动提炼，原文、
+                # 计数、判断三层分开。证据身份含内容哈希，同页重采幂等不重复计数。
+                evidence = repo.save_evidence(dict(title=signal.get('title') or f"{identity['name']} 评价材料",
+                                                   company=identity['name'], kind='web_review',
+                                                   text=signal.get('text') or '', url=signal.get('url', '')),
+                                              source_id)
+                saved.append(evidence)
+                continue
             saved.extend(persist_outcome(repo, identity, source_id, {**outcome, 'signals': [signal]}, kind))
     except ModuleNotFoundError:
         status, message = 'unsupported', '采集模块或可选依赖尚未安装，本轮未完成信号采集。'

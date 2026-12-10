@@ -1497,11 +1497,12 @@ class Repository:
             if not include_job_postings:
                 where.append("kind!='job_posting'")
             # 来源类型分组筛选（2026-12-06 D9 公司优先）：chips 四组 + 其他。
+            # web_review（社交评价原文，rubric-11）归自述组：匿名个人经历陈述口径。
             if kind_group:
                 groups = {
                     'disclosure': ('disclosure', 'disclosure_metadata'),
                     'web': ('web_company_profile',),
-                    'statement': ('company_statement',),
+                    'statement': ('company_statement', 'web_review'),
                     'derived': ('local_computation',),
                     'other': ('llm_judgment', 'media_report', 'announcement',
                               'paid_api_record', 'user_material'),

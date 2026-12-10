@@ -91,6 +91,16 @@ LOOKUP_PAGES = {
     # 采集流在 reliability/collectors.py 的 _collect_cnipa。2026-12-09 实测 https(443) 握手
     # 超时、http(80) 可达，落点与采集一律走 http。
     'cnipa': dict(name='国知局专利检索', home='http://epub.cnipa.gov.cn/'),
+    # 社交舆情信号源（2026-12-10，reliability/social.py 的采集流）：落点只负责「打开站点
+    # 让用户登录/过验证」，检索由各采集流自己导航。看准网与 Boss 同账号体系；抖音落点与
+    # 面经通道共用同一个键。
+    'kanzhun_web': dict(name='看准网', home='https://www.kanzhun.com'),
+    'douyin_web': dict(name='抖音口碑检索', home='https://www.douyin.com'),
+    'jobui_web': dict(name='职友集', home='https://www.jobui.com'),
+    'zhihu_web': dict(name='知乎', home='https://www.zhihu.com'),
+    'xiaohongshu_web': dict(name='小红书', home='https://www.xiaohongshu.com'),
+    'maimai_web': dict(name='脉脉', home='https://maimai.cn'),
+    'amap_web': dict(name='高德地图', home='https://www.amap.com'),
 }
 
 

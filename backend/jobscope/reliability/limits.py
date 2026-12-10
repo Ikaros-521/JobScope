@@ -11,3 +11,7 @@ pay_analysis（报告口径）与 stratum_breakdown（横评页口径）必须�
 """
 MIN_COMPANY_JOBS = 1
 MIN_CITY_JOBS = 5
+
+# AI 舆情提炼（rubric-11）的样本闸门：匿名评价噪声大、竞对水军难辨，低于 5 条的方向判断
+# 与「一个人说公司坏话」没有区别度，不出分也不发起模型调用（reviews_llm 快路径同用这个数）。
+MIN_SENTIMENT_SAMPLES = 5

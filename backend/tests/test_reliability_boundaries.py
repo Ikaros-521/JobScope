@@ -308,7 +308,7 @@ def test_every_finding_cites_evidence_and_material_never_shows_a_number(client, 
 MODEL_ACCESS = {'model_transport', 'get_model_config', 'model_configured', 'chat', 'complete', 'stream_turn',
                 'tool_turn', 'openai', 'anthropic', 'dashscope'}
 MODEL_ALLOWED = {'extract'}
-MODEL_JUDGEMENT_ALLOWED = {'llm_industry'}  # 借 lint 闸门，但仍不认识 TEMPLATES/render，更不许评分
+MODEL_JUDGEMENT_ALLOWED = {'llm_industry', 'reviews_llm'}  # 借 lint 闸门，但仍不认识 TEMPLATES/render，更不许评分
 
 
 def test_only_the_extractor_may_reach_the_model_layer():

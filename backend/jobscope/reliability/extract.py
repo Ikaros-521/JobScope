@@ -122,9 +122,11 @@ def extract(company, evidence, *, max_tokens=1200, timeout=45):
 
 
 # 证据 kind → 信号 source_class：自述与媒体报道单独撑不起负面结论，靠这张表把上限带进 rubric。
+# web_review（社交评价原文，rubric-11）同样归 employee：匿名评价是「对他人经历的转述」。
 KIND_TO_SOURCE_CLASS = {'disclosure': 'official', 'disclosure_metadata': 'official', 'announcement': 'official',
                         'company_statement': 'user_material', 'employee_statement': 'employee',
-                        'media_report': 'media', 'user_material': 'user_material', 'job_posting': 'platform'}
+                        'media_report': 'media', 'user_material': 'user_material', 'job_posting': 'platform',
+                        'web_review': 'employee'}
 
 # 团队规模自述的聚合在代码里做（模型只交原始数字）。repository.signals() 每条规则只保留最新一条，
 # rubric 拿不到多条同规则信号，所以「中位数与相容数」必须在落库前合成一条 value。

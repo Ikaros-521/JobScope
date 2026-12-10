@@ -28,6 +28,9 @@ SOURCES = ('jobscope_jobs',)
 DISCLOSURE_KINDS = ('disclosure', 'disclosure_metadata', 'announcement')
 # R6 只数这两种行业与媒体材料：disclosure/disclosure_metadata 是公司自己的披露，不算行业媒体面。
 MEDIA_KINDS = ('media_report', 'announcement')
+# 社交评价材料的 kind（rubric-11）：逐条原文由 social.py 各渠道落库，本地统计是评价材料到
+# employee_review_sample 规则的唯一计数通路——方向判断归 llm_reviews 手动提炼，计数本身不产分。
+REVIEW_KINDS = ('web_review',)
 # 见模块文档：计算记录必须落在公告类 kind 之外，否则自己会把自己数进去。
 DERIVED_KIND = 'local_computation'
 LOCAL_NOTE = '由本项目已保存数据计算，不访问网络'
@@ -68,6 +71,13 @@ def _media_note(value):
             f'（kind 取 {"、".join(MEDIA_KINDS)}）；行业前景没有可评价依据，本条只说明已有材料数量。' + LOCAL_NOTE + '。')
 
 
+def _review_note(value):
+    channels = value.get('channel_text') or '多个社交渠道'
+    return (f'employee_review_sample 口径：本项目已保存该公司社交评价材料 {value["samples"]} 条'
+            f'（渠道：{channels}）；材料是匿名个人经历陈述，本条只登记数量，方向提炼需手动发起'
+            f'AI 舆情提炼。' + LOCAL_NOTE + '。')
+
+
 def collect(source_id, company, *, repo, identity=None, browser_module=None, data_dir=None):
     """Compute the local source's rules from stored rows. `browser_module` is never read."""
     if source_id not in SOURCES:
@@ -83,6 +93,9 @@ def collect(source_id, company, *, repo, identity=None, browser_module=None, dat
                  if Repository.normalise_name(item['company']) in names and item['kind'] in DISCLOSURE_KINDS]
     media = [item for item in repo.evidence(include_job_postings=False)
              if Repository.normalise_name(item['company']) in names and item['kind'] in MEDIA_KINDS]
+    # 社交评价材料（rubric-11）：0 条不出信号——「检索不到评价」不是正面结论，与涉诉零命中同口径。
+    reviews = [item for item in repo.evidence(include_job_postings=False)
+               if Repository.normalise_name(item['company']) in names and item['kind'] in REVIEW_KINDS]
     stamp = now()
     signals = [
         _signal(source_id, 'salary_quote_coverage', {'known': known, 'total': len(jobs)}, stamp,
@@ -90,8 +103,16 @@ def collect(source_id, company, *, repo, identity=None, browser_module=None, dat
         _signal(source_id, 'disclosure_available', {'count': len(materials)}, stamp,
                 _disclosure_note({'count': len(materials)})),
     ]
+    if reviews:
+        # 渠道明细用登记表中文名（看准网评价/知乎讨论…），内部键不露给读者。
+        from .sources import SIGNAL_SOURCES
+        channels = sorted({SIGNAL_SOURCES.get(str(item.get('source') or ''), {}).get('name') or '未知渠道'
+                           for item in reviews})
+        signals.append(_signal(source_id, 'employee_review_sample', {'samples': len(reviews)}, stamp,
+                               _review_note({'samples': len(reviews), 'channel_text': '、'.join(channels)})))
     message = (f'{LOCAL_NOTE}：{len(jobs)} 条已存岗位里 {known} 条能解析出人民币月薪区间，'
-               f'已存公告类证据 {len(materials)} 份')
+               f'已存公告类证据 {len(materials)} 份'
+               + (f'，社交评价材料 {len(reviews)} 条' if reviews else ''))
     pay = job_stats.pay_analysis(all_jobs, names, baselines=repo.wage_baselines()) if jobs else None
     if pay is not None:
         value = pay['value']

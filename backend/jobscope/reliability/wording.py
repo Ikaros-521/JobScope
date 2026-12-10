@@ -1,6 +1,6 @@
 """All outward-facing sentences come from here. Numbers and sources, never verdicts."""
 
-WORDING_VERSION = 'wording-10'
+WORDING_VERSION = 'wording-11'
 
 # 这些词把「可核实的数字」升级成了对他人商誉的断言，任何模板产出命中即视为缺陷。
 BANNED = ('欠薪', '拖欠工资', '黑心', '血汗', '骗子', '诈骗', '皮包公司', '跑路', '老赖', '倒闭',
@@ -60,6 +60,10 @@ TEMPLATES = {
     'industry_trend_llm': 'AI 对该公司所在行业近期趋势的判断为{direction}（1=上行，0=平稳，-1=下行）；判断全文与依据见出处；行业趋势不等于该公司经营好坏。',
     # R6 只是材料计数：材料条数不代表行业前景好坏，作用是把「什么都没有」变成「有材料但仅作背景」。
     'industry_media_count': '已保存 {count} 条该公司相关的行业与媒体材料（媒体报道、公告）；材料计数本身不代表行业前景好坏，仅作背景阅读。',
+    # 2026-12-10 新增（rubric-11，社交舆情信号源配套）：AI 舆情提炼。direction 只登记三档
+    # （1/0/-1），分数由规则表折算；材料是匿名评价（个人经历陈述，来源多样且可能含水军），
+    # 判断全文与依据在出处证据里，句尾由 render 追加模型判断后缀。禁用词表照常约束。
+    'employee_sentiment_llm': 'AI 对已存 {samples} 条员工评价材料的舆情方向提炼为{direction}（1=正面，0=中性，-1=负面）；匿名评价属个人经历陈述、来源多样且无法核实，方向只作参考信号，判断全文与依据见出处。',
 }
 
 
