@@ -166,10 +166,11 @@ SIGNAL_SOURCES = {
                                   ' /company/search/）。该路径当日有 IP 级验证码风控：撞验证码会停在前台'
                                   '等你点过再采，通过后选择器如未解析到条目会存页面快照供校正。'),
     'douyin_web': dict(name='抖音员工口碑', tier='free', transport='browser_page', implemented=True,
-                       status='needs_verification', rules=['employee_review_sample'],
+                       status='available', manual_only=True, rules=['employee_review_sample'],
                        description='用项目浏览器在抖音搜索公司相关视频（与面经采集同一登录态），把视频'
                                    '标题、作者与互动数存为评价材料——完整口播文案需经面经通道下载转写，'
-                                   '本源只取卡片可见信息。瀑布流解析复用已实测的面经通道。'),
+                                   '本源只取卡片可见信息。瀑布流解析复用已实测的面经通道'
+                                   '（2026-12-10 端到端实测通过）。'),
     'zhihu_web': dict(name='知乎讨论', tier='free', transport='browser_page', implemented=True, manual_only=True,
                       status='available', rules=['employee_review_sample'],
                       description='用项目浏览器在知乎检索「公司名 怎么样」类内容，把问题标题、回答者与'

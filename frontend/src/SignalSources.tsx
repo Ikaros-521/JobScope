@@ -295,12 +295,9 @@ export function SignalCollector({
     const token = generation.current;
     const current = () => generation.current === token;
     const queue = [...selected];
-    // 采完取消付费与 AI 判断勾选（防下次误计费/误耗额度）；其余勾选保留并随 setSelected 写入记忆。
-    setSelected(
-      queue.filter(
-        (id) => sources[id].tier !== "paid" && !sources[id].manual_only,
-      ),
-    );
+    // 勾选在采集全程保持原样（正在采什么就该显示什么）；付费与 manual_only 的取消放到
+    // 采完之后（见 finally）——此前写在点击瞬间，用户多选社交来源一点采集就被弹回旧
+    // 勾选，看起来像选择被丢掉（2026-12-10 用户反馈）。
     setWorking(true);
     onBusyChange(true);
     setResults([]);
@@ -371,6 +368,13 @@ export function SignalCollector({
       if (current()) setProgress(`采集后重算未完成：${(err as Error).message}`);
       toast(`「${company}」重算未完成：${(err as Error).message}`, "error");
     } finally {
+      // 采完取消付费与 manual_only 勾选（防下次误计费/误耗额度），其余勾选保留并写入记忆；
+      // 放在 finally：成功、失败、切页中断都回到「下次不误跑」的基线。
+      setSelected(
+        queue.filter(
+          (id) => sources[id].tier !== "paid" && !sources[id].manual_only,
+        ),
+      );
       if (current()) setWorking(false);
       onBusyChange(false);
     }
@@ -380,8 +384,8 @@ export function SignalCollector({
       <summary>按来源补数据</summary>
       <p className="tiny-label">
         选中的来源会实际采集并保存可溯源信号，完成后重算。勾选会跨岗位记住，换岗位无需重勾；付费
-        API 与 AI 行业判断为防误耗额度不记忆，仍每次手动勾选。企查查 /
-        天眼查付费 API 与多平台检索的公开网页独立。
+        API、AI 判断与社交舆情来源为防误耗额度/占用浏览器不进记忆，采完自动取消，仍每次手动勾选。
+        企查查 / 天眼查付费 API 与多平台检索的公开网页独立。
       </p>
       {loading ? (
         <p role="status" className="tiny-label">
