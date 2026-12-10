@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   getMergeOverview,
@@ -43,6 +43,9 @@ const RESEARCH_CHANNELS = [
   ["liepin", "猎聘"],
 ] as const;
 const CHANNELS_STORAGE_KEY = "jobscope.library-channels-v1";
+// 资料库每页条数（2026-12-10）：一屏内滚时代是 50 条/页（列表自己滚，页长不占页面）；
+// 回到整页滚动后 50 条约 5000px 一页太长，改回适合阅读的 20 条 + 顶部/底部双分页。
+const EVIDENCE_PAGE_SIZE = 20;
 
 export function EvidenceWorkspace({
   refreshMetadata,
@@ -146,7 +149,12 @@ export function EvidenceWorkspace({
     setSearch("");
     const values = { company: trimmed, q: "" };
     setFilter(values);
-    void run("search", () => load(1, values));
+    // 这个入口是「我要看这家公司的材料」：从别页跳来，或在上方检索结果里点「查看评价材料」
+    // （那时列表顶在视口下方），都无条件把资料列表顶带到眼前，不套「滚出才回顶」的规则。
+    void run("search", async () => {
+      await load(1, values);
+      listRef.current?.scrollIntoView({ block: "start" });
+    });
   }
   const recordsRequestToken = useRef(0);
   useEffect(() => {
@@ -174,14 +182,59 @@ export function EvidenceWorkspace({
   const pageRef = useRef(1);
   const filtersRef = useRef(filter);
   filtersRef.current = filter;
-  async function load(page = 1, values = filtersRef.current) {
+  // 资料列表容器（2026-12-10 整页滚动布局）：换了一组结果（翻页/换筛选）后把它带回视野顶端。
+  const listRef = useRef<HTMLElement>(null);
+  // 整页滚动下没有内滚容器：在列表底部点「下一页」或点 sticky 公司索引换公司后，视口会停在
+  // 原滚动位置、看到的是新列表的中段。所以导航类加载完成后滚到列表顶；列表刷新（采集后重读、
+  // 提取正文后重读）与搜索框边输边搜不滚——前者要保住阅读位置，后者输入框本就在视野内。
+  function revealListTop() {
+    const node = listRef.current;
+    // 列表顶还在视野内就不动：在页面顶端点来源 chips 或用顶部表单查询时，
+    // 不该把上方控件顶出去；只有列表顶已被滚出视口（在底部翻页、点 sticky 索引换公司）才带回。
+    if (node && node.getBoundingClientRect().top < 0)
+      node.scrollIntoView({ block: "start" });
+  }
+  // 对话面板定高（2026-12-10 整页滚动布局）：对话区高度 = 视口高 − 对话区顶到页顶的实测距离
+  // − 16px。原先是写死的 calc(100vh - 336px)（12-06 量的一次性魔数），上方控件区一改高度就对
+  // 不上——多平台检索的入口行一加，输入框就被挤出首屏。这里量实际距离写进 --library-chat-top；
+  // 上方控件区展开/收起、页签行换行时由 ResizeObserver 跟随重算。对话区自身的高度不影响它
+  // 自己的顶位置，不存在反馈环。
+  const chatPanelRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (tab !== "chat") return;
+    const panel = chatPanelRef.current;
+    const chat = panel?.querySelector<HTMLElement>(".chat-page");
+    if (!panel || !chat) return;
+    const measure = () => {
+      const top = chat.getBoundingClientRect().top + window.scrollY;
+      panel.style.setProperty("--library-chat-top", `${Math.round(top)}px`);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    // 只盯对话区上方会变高的三块：控件面板（检索块展开/收起）、页签行（窄屏换行）、主体选择行。
+    for (const node of [controlsRef.current, tabsRef.current, panel.querySelector(".company-picker")])
+      if (node) observer?.observe(node);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [tab, chatCompany]);
+  async function load(
+    page = 1,
+    values = filtersRef.current,
+    reveal = false,
+  ) {
     pageRef.current = page;
     const token = ++request.current;
     setItemsLoading(true);
     try {
       const params = new URLSearchParams({
         page: String(page),
-        page_size: "50",
+        page_size: String(EVIDENCE_PAGE_SIZE),
         q: values.q,
       });
       if (values.company) params.set("company", values.company);
@@ -209,6 +262,7 @@ export function EvidenceWorkspace({
         setInfo(data);
         if (data.groups) setGroups(data.groups);
         if (data.kind_counts) setKindCounts(data.kind_counts);
+        if (reveal) revealListTop();
       }
     } finally {
       if (token === request.current) setItemsLoading(false);
@@ -246,7 +300,7 @@ export function EvidenceWorkspace({
     // 就会查到「上一个 chip」的数据——高亮与列表差一拍（2026-12-06 上线起即如此，2026-12-10
     // 整页滚动验收逐 chip 核对「计数=条数」时暴露）。这里显式同步再加载，与 lockCompanyRecords 同款。
     kindRef.current = group;
-    void run("kind", () => load(1, filtersRef.current));
+    void run("kind", () => load(1, filtersRef.current, true));
   }
 
   // rail 点选公司：复用既有 filter.company 作用域（与顶部表单同一状态）。
@@ -255,7 +309,7 @@ export function EvidenceWorkspace({
     setSearch("");
     const values = { company: name, q: "" };
     setFilter(values);
-    void run("search", () => load(1, values));
+    void run("search", () => load(1, values, true));
   }
 
   useEffect(() => {
@@ -461,14 +515,14 @@ export function EvidenceWorkspace({
       <section className="page-intro compact">
         <h1 className="sr-only">公司资料库</h1>
       </section>
-      <section className="paper-panel evidence-library-controls">
+      <section className="paper-panel evidence-library-controls" ref={controlsRef}>
         <form
           onSubmit={(event) => {
             event.preventDefault();
             const values = { company: company.trim(), q: search.trim() };
             setFilter(values);
             setChatCompany(values.company);
-            void run("search", () => load(1, values));
+            void run("search", () => load(1, values, true));
           }}
         >
           <div className="library-company-field">
@@ -520,7 +574,7 @@ export function EvidenceWorkspace({
                   setSearch("");
                   const values = { company: "", q: "" };
                   setFilter(values);
-                  void run("search", () => load(1, values));
+                  void run("search", () => load(1, values, true));
                 }}
               >
                 清除筛选
@@ -616,6 +670,7 @@ export function EvidenceWorkspace({
       </section>
       <div
         className="management-tabs"
+        ref={tabsRef}
         role="tablist"
         aria-label="公司资料库内容"
         onKeyDown={navigateTabs}
@@ -680,7 +735,7 @@ export function EvidenceWorkspace({
                   setSearch("");
                   const values = { company: "", q: "" };
                   setFilter(values);
-                  void run("search", () => load(1, values));
+                  void run("search", () => load(1, values, true));
                 }}
               >
                 全部公司
@@ -704,6 +759,7 @@ export function EvidenceWorkspace({
           </ul>
         </aside>
         <section
+          ref={listRef}
           className={`paper-panel evidence-library-list${itemsLoading && items.length ? " refreshing" : ""}`}
         >
         <div className="section-heading">
@@ -775,7 +831,9 @@ export function EvidenceWorkspace({
           info={info}
           label="全部资料"
           busy={Boolean(busy)}
-          onPage={(page) => void run("page", () => load(page))}
+          onPage={(page) =>
+            void run("page", () => load(page, filtersRef.current, true))
+          }
         />
         {itemsLoading && !items.length ? (
           <div className="loading-state">
@@ -878,8 +936,8 @@ export function EvidenceWorkspace({
             </h3>
             <p>
               {filter.q
-                ? "关键词按空格拆分，需同时命中；也可清除筛选查看全部来源，或检索公司公告"
-                : "调整筛选、检索公司公告，或在岗位档案中补充材料"}
+                ? "关键词按空格拆分，需同时命中；也可清除筛选查看全部来源，或用上方「多平台检索」采集资料"
+                : "调整筛选条件，或用上方「多平台检索」为这家公司采集资料"}
             </p>
             {/* 采集入口并入折叠块后，新公司查空没有可见出路（2026-12-10 用户实测
                 「点查询没反应」）：空态直接给动作按钮，展开上方多平台检索并滚到眼前。 */}
@@ -905,12 +963,25 @@ export function EvidenceWorkspace({
             ) : null}
           </div>
         )}
+        {/* 底部分页（2026-12-10 随整页滚动布局还原）：一屏内滚时代它被移除（顶部一份常驻可见），
+            回到整页滚动后在列表末尾就能翻页，不必滚回顶部；单页结果不出。 */}
+        {items.length > 0 && info.pages > 1 ? (
+          <Pagination
+            info={info}
+            label="全部资料底部"
+            busy={Boolean(busy)}
+            onPage={(page) =>
+              void run("page", () => load(page, filtersRef.current, true))
+            }
+          />
+        ) : null}
         </section>
       </div>
       <div
         hidden={tab !== "chat"}
         id="library-chat-panel"
         className="library-chat-panel"
+        ref={chatPanelRef}
         role="tabpanel"
         aria-labelledby="library-chat-tab"
       >
@@ -974,7 +1045,6 @@ export function EvidenceWorkspace({
       <div
         hidden={tab !== "merge"}
         id="library-merge-panel"
-        className="library-merge-panel"
         role="tabpanel"
         aria-labelledby="library-merge-tab"
       >

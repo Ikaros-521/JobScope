@@ -648,7 +648,9 @@ export default function App() {
         id="workspace-main"
         tabIndex={-1}
         className={
-          view === "jobs" || view === "evidence"
+          // 一屏工作台只留岗位研究（2026-12-10）：公司资料库退出——三列联动是岗位研究的主场，
+          // 资料库是长列表阅读页，锁死一屏后控件区/资料区互相挤压、样式反复出问题（用户定规取消）。
+          view === "jobs"
             ? "main main-workbench"
             : view === "sources" ||
                 view === "settings" ||

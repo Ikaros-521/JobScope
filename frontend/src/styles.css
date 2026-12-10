@@ -1910,6 +1910,16 @@ b {
     max-height: 240px;
   }
 }
+/* 整页滚动布局（2026-12-10 资料库退出一屏模式）：宽屏下公司索引 sticky 跟随视口，长列表
+   滚到哪都能直接换公司；高度不超过视口，公司多时索引列表自己滚。窄屏单列时不跟随
+   （240px 的小条粘在屏幕上只会挡内容）。 */
+@media (min-width: 901px) {
+  .library-rail {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100vh - 24px);
+  }
+}
 /* 收藏夹紧凑卡（JobCard compact）：标题+薪资一行、公司/地点/标签/来源/时间一行——右侧留白用起来，不再每类一行。 */
 .job-card-body.compact {
   gap: 4px;
@@ -5522,6 +5532,15 @@ button.today-stat::after {
   accent-color: var(--green);
   flex: none;
 }
+/* 整页滚动布局（2026-12-10）：翻页/换筛选后把列表顶带回视野时留 12px 呼吸位（配合
+   EvidenceWorkspace.revealListTop）。底部还有一份分页，最后一条资料不再由 :last-child 兜底
+   去掉底边线，改按「最后一个 article」判，避免与底部分页的上边线叠成双线。 */
+.evidence-library-list {
+  scroll-margin-top: 12px;
+}
+.evidence-library-list > .library-item:last-of-type {
+  border-bottom: 0;
+}
 .evidence-library-list .section-heading {
   flex-wrap: wrap;
   align-items: flex-start;
@@ -6429,8 +6448,14 @@ mark.search-hit {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+/* 对话面板定高（2026-12-10 实测化）：--library-chat-top = 对话区顶到页顶的距离，由
+   EvidenceWorkspace 在对话页签渲染后量出来写在该页签容器上；这里的 336px 只是它没写入时的
+   初值（沿用 12-06 的旧值），不再靠人手维护——上方控件区改高度会自动跟随。 */
+:root {
+  --library-chat-top: 336px;
+}
 .library-chat-panel .chat-page {
-  height: calc(100vh - 336px);
+  height: calc(100vh - var(--library-chat-top) - 16px);
   min-height: 480px;
 }
 .composer-scope-tag {
@@ -8962,7 +8987,8 @@ mark.search-hit {
   }
   /* App 壳拆分（bbc2a4e）后岗位研究内容包进了 .jobs-view 包装层：工作台模式下由它接管 main 的
      弹性列角色，否则 research-layout 的 flex:1 失效、面板随内容长高并被 overflow 裁掉，
-     详情/列表的内部滚动条都会消失。hidden 时保持 display:none（与下方 evidence-view 同款守卫）。 */
+     详情/列表的内部滚动条都会消失。hidden 时保持 display:none（作者 display 会盖掉 UA 的
+     hidden 语义，必须用 :not([hidden]) 守卫）。 */
   .main-workbench > .jobs-view:not([hidden]) {
     flex: 1 1 auto;
     min-height: 0;
@@ -9140,112 +9166,9 @@ mark.search-hit {
     border-color: var(--green);
     box-shadow: 0 0 0 1px #173e3522;
   }
-  /* 公司资料库一屏工作台：控件行紧凑，来源列表/公司对话内部滚动，底部重复分页隐藏。 */
-  .main-workbench > .evidence-view:not([hidden]) {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .main-workbench > .evidence-view:not([hidden]) > * {
-    flex-shrink: 0;
-  }
-  .main-workbench .evidence-library-controls {
-    margin-bottom: 8px;
-  }
-  /* 控件区可压缩+自滚（2026-12-10 展开多平台检索挤压 bug）：上方 > * 的
-     flex-shrink:0 把控件区钉死，展开后把资料区压到 0 且整页无处滚动。改为
-     控件区允许被压缩、内部自滚；选择器带 :not([hidden]) 提 specificity 压过
-     > * 那条（同为 0,3,0 时按源码顺序取后者）。 */
-  .main-workbench > .evidence-view:not([hidden]) > .evidence-library-controls {
-    flex-shrink: 1;
-    min-height: 0;
-    overflow-y: auto;
-  }
-  .main-workbench .evidence-library-controls form {
-    gap: 10px;
-    margin-bottom: 0;
-  }
-  .main-workbench .evidence-library-controls form input {
-    min-height: 0;
-    padding: 7px 10px;
-  }
-  .main-workbench .evidence-library-controls .button {
-    min-height: 36px;
-    padding: 6px 12px;
-  }
-  .main-workbench .company-picker {
-    margin-bottom: 8px;
-  }
-  .main-workbench .management-tabs {
-    gap: 16px;
-    margin-bottom: 10px;
-  }
-  .main-workbench .management-tabs button {
-    min-height: 38px;
-  }
-  /* D9 公司优先在 evidence-view 与资料列表之间插了 .library-workspace 网格包装层，
-     弹性链必须穿过它：包装层吃剩余高度并把网格行压成 minmax(0,1fr)，列表才会在行内滚动
-     （教训同 jobs-view：拆壳加包装层必须补 .main-workbench 弹性规则，否则滚动条静默消失）。
-     分页现在只剩顶部一份，旧「底部重复分页」隐藏规则已随之失效，不可再藏。
-     min-height 240px 地板（2026-12-10 挤压 bug）：展开多平台检索后控件区再高，
-     资料区也保留可用高度、超出的部分由控件区自己滚。 */
-  .main-workbench > .evidence-view > .library-workspace:not([hidden]) {
-    flex: 1 1 auto;
-    min-height: 240px;
-    grid-template-rows: minmax(0, 1fr);
-    align-items: stretch;
-  }
-  .main-workbench
-    > .evidence-view
-    > .library-workspace
-    > .evidence-library-list {
-    min-height: 0;
-    overflow-y: auto;
-    overflow-anchor: none;
-  }
-  /* 主体归并页签同一弹性链：无内部滚动时长内容同样被 overflow:hidden 裁掉。 */
-  .main-workbench > .evidence-view > .library-merge-panel:not([hidden]) {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-anchor: none;
-  }
-  .main-workbench .evidence-library-list .section-heading {
-    margin-bottom: 6px;
-  }
-  .main-workbench .library-item {
-    padding: 10px 0;
-  }
-  .main-workbench .library-item .evidence-card summary {
-    padding: 8px 10px;
-    gap: 10px;
-  }
-  .main-workbench .library-item .evidence-card strong {
-    font-size: 13px;
-    line-height: 1.5;
-  }
-  .main-workbench .library-item .evidence-card summary div > span {
-    margin-top: 2px;
-    font-size: 12px;
-  }
-  .main-workbench .company-link {
-    padding: 3px 8px;
-    font-size: 12px;
-  }
-  .main-workbench > .evidence-view > .library-chat-panel:not([hidden]) {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .main-workbench .library-chat-panel .chat-page {
-    flex: 1;
-    min-height: 0;
-    height: auto;
-  }
+  /* 公司资料库已退出一屏工作台（2026-12-10 用户定规）：长列表阅读页锁死一屏后，控件区与
+     资料区互相挤压、样式反复出问题，现回到整页滚动。本块不再有任何 evidence / library- 规则——
+     资料库的布局规则一律写在基础样式区，别再往这里加。 */
   /* 工作区管理三页（数据与采集 / Agent 扩展 / 模型设置）：紧凑框架，整页可滚、留白与卡片收紧。 */
   .main-compact {
     height: 100dvh;
