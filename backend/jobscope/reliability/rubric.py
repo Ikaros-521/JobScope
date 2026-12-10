@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from .limits import MIN_CITY_JOBS, MIN_COMPANY_JOBS
 from .models import Dimension, RuleFinding, SignalInput, can_stand_alone
 
-RUBRIC_VERSION = 'rubric-9'
+RUBRIC_VERSION = 'rubric-10'
 
 # assessment 才允许产生维度分。material 衡量的只是本项目手上有多少材料：
 # 把「9/10 条岗位能解析出月薪」算成薪资待遇 90 分，用户读到的是「薪资给得好」，这是静默的谎言。
@@ -113,6 +113,23 @@ def _same_material_trend_points(value):
                 [(0.2, 0.95), (0.05, 0.8), (-0.05, 0.65), (-0.2, 0.45)], 0.25)
 
 
+def _patent_points(value):
+    """专利申请活动两轴折算（rubric-10，国知局公布公告源配套）。规模轴看发明口径（公布加授权）：
+    实用新型与外观的申请门槛低，不作为正面依据；发明分项取不到时按总命中数兜底，口径差异由
+    证据文本写明。活跃轴看近三年命中总数——历史存量大但近年停摆不该拿满规模分。检索零命中
+    不出分：申请人按公司名文本匹配，对不上也会零命中，不构成负面结论（服务/贸易类公司常见）。"""
+    if (value.get('total') or 0) <= 0:
+        return None
+    invention = value.get('invention')
+    scale = invention if isinstance(invention, (int, float)) and invention >= 0 else (value.get('total') or 0)
+    scale_points = band(scale, [(100, 0.9), (30, 0.78), (10, 0.62), (3, 0.48)], 0.38)
+    activity = value.get('recent_3y')
+    if not isinstance(activity, (int, float)) or activity < 0:
+        # 近三年口径未取到时只按规模轴出分，句子切换到「仅规模口径」变体，不报取不到的数字。
+        return scale_points
+    return 0.6 * scale_points + 0.4 * band(activity, [(20, 0.9), (8, 0.75), (3, 0.55), (1, 0.42)], 0.3)
+
+
 RULES: dict[str, RuleSpec] = {
     # 2026-11-15 由线性（年数÷10）改分段：线性会让未满一年的公司落到 8 分这类极端值，
     # 档位与同日用户确认——不满 2 年 20、2-5 年 45、5-10 年 70、10 年以上满分。
@@ -159,6 +176,13 @@ RULES: dict[str, RuleSpec] = {
     'jd_specificity': RuleSpec('professional', '条', 180, 'jd_specificity',
                                gate_note='出分需要至少 1 条完整岗位描述（完整职责未采集、只有列表摘要的岗位不参与）；有几条评几条，样本量随句子展示',
                                scorer=_jd_points),
+    # 2026-12-09 新增（rubric-10，国知局公布公告源配套）：按申请人检索的专利命中计数。挂
+    # 「专业性」维度、低权重：计数只是研发活动的代理指标，且申请人文本匹配可能含关联主体。
+    # 仅浏览器采集产出，不设 extract_hint——材料里的自述专利数不进这条口径。
+    'patent_activity': RuleSpec('professional', '件', 180, 'patent_activity', weight=0.5,
+                                gate_note='国知局检索命中 0 条时不出分：申请人按公司名文本匹配，'
+                                          '口径对不上也会零命中，不构成正面或负面结论',
+                                scorer=_patent_points),
     # R3：公司口径的规模自述一致程度。value 由抽取端把多条自述聚合成一条（median_size/statements/compatible）；
     # 原始形态（仅 size）是公开页人员规模或单条 JD 自述，按中性 60 参考计入（rubric-7 起）。
     'team_size_statement': RuleSpec('people', '人', 240, 'team_size_statement',
@@ -194,7 +218,9 @@ ASSESSING_BY_DIMENSION = {name: [rule for rule, spec in RULES.items() if spec.di
 # 措辞变体表：键是规则模板名，值是该规则在特定数据形态下切换到的变体模板（wording.TEMPLATES
 # 必须全量收录两套，test_reliability_wording 的一致性测试按 RULES + 本表双侧校验）。
 # pay_vs_city_median 在对照来自官方工资基线时必须换句法，不许让「对照岗位」冒充招聘报价样本。
-TEMPLATE_VARIANTS = {'pay_vs_city_median': ('pay_vs_city_median_baseline',)}
+# patent_activity 在近三年口径未取到（第二段检索未完成）时切换到仅规模口径句法，不报取不到的数字。
+TEMPLATE_VARIANTS = {'pay_vs_city_median': ('pay_vs_city_median_baseline',),
+                     'patent_activity': ('patent_activity_scale_only',)}
 
 
 @dataclass(frozen=True)
@@ -241,6 +267,9 @@ def _for_signal(signal: SignalInput, spec: RuleSpec):
     template = spec.template
     if data.get('city_baseline_layers') and template in TEMPLATE_VARIANTS:
         template = TEMPLATE_VARIANTS[template][0]
+    # 近三年口径缺失时专利句切换到「仅规模口径」变体：句子不许报出取不到的数字。
+    if template == 'patent_activity' and 'recent_3y' not in data:
+        template = TEMPLATE_VARIANTS['patent_activity'][0]
     return RuleFinding(rule=signal.rule, dimension=spec.dimension, score=round(100 * max(0.0, min(1.0, points)), 1),
                        template=template, data=data, evidence_id=signal.evidence_id,
                        source_class=signal.source_class, weight=spec.weight,

@@ -31,6 +31,8 @@ export const evidenceSourceNames: Record<string, string> = {
   gsxt: "国家企业信用信息公示系统",
   credit_china: "信用中国",
   court_records: "中国裁判文书网",
+  cnipa: "国知局专利公布公告",
+  google_patents: "Google Patents",
   jobscope_jobs: "本机岗位档案",
   llm_industry: "AI 行业研判",
   local: "本机计算",
@@ -60,6 +62,7 @@ const RULE_LABELS: Record<string, string> = {
   disclosure_available: "披露可得性",
   industry_media_count: "行业媒体声量",
   industry_trend_llm: "行业趋势研判",
+  patent_activity: "专利申请活动",
 };
 export function friendlyTitle(title: string): string {
   const match = / ([a-z_0-9]+)$/.exec(title);

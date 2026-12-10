@@ -23,6 +23,8 @@ export const signalTaskNames: Record<string, string> = {
   signal_qcc_web: "企查查公开页",
   signal_tyc_web: "天眼查公开页",
   signal_aiqicha_web: "爱企查公开页",
+  signal_cnipa: "国知局专利检索",
+  signal_google_patents: "Google 专利检索",
   signal_llm_industry: "AI 行业判断",
   reliability_compute: "重算求职参考",
   reliability_extract: "提取资料数字",

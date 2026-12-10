@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -454,6 +454,134 @@ def _collect_court(tab, keyword, on_status=None, data_dir=None):
                     '每万人比率的分母是参保人数，采集时与已存参保信号合并换算。')
     draft['needs_denominator'] = True
     return [draft], 'completed', f'从裁判文书网读取到 {cases} 篇命中文书。', False
+
+
+# ── 国知局专利公布公告：高级查询（人工验证码）→ 结果页计数 ────────────────────────
+#
+# 通路预置、未校准（2026-12-09）：该站瑞数反爬检测 Chrome 调试端口的存在，项目浏览器
+# （DrissionPage 依赖调试端口）当前被拦截为空白页——开端口但全程不附加 CDP 也拦截，
+# 无端口的普通 Chrome 可正常访问（判别实验 output/probe_cnipa_*）。来源在 sources.py
+# 挂起（suspended），移除该字段前本通路不会被执行；下方 URL 与正则按公布公告系统
+# 高级查询/结果表的公开字段语义预置，未经真实页面校准，首次运行按 _capture 快照校正。
+# https(443) 同日握手超时，一律走 http。
+CNIPA_SEARCH_URL = 'http://epub.cnipa.gov.cn/advancedSearch'
+# 瑞数挑战壳签名（2026-12-09 http 直连实测）：壳页只含 $_ts 赋值脚本与动态路径外链 JS，
+# 真实 Chrome 执行后自动带 cookie 重载出真页面；壳页持续存在＝被拦截，如实报未自解。
+RS_SHELL_MARK = "$_ts=window"
+CNIPA_TOTAL_RES = (re.compile(r'共\s*([\d,]+)\s*条'),)
+
+
+def _collect_cnipa(tab, keyword, on_status=None, data_dir=None):
+    """预置通路：开高级查询 → 填申请人 → 人工过验证码 → 解析命中总数与近三年口径。
+
+    全量与近三年两段检索（第二段预填申请公布日范围）各过一次验证码，等待窗口与公示系统
+    同款；正则未实测，解析不到就快照 + partial，不猜数字。
+    """
+    drafts = []
+    if on_status:
+        on_status('打开高级查询')
+    tab.get(CNIPA_SEARCH_URL, timeout=PAGE_TIMEOUT)
+    html = _wait_ready(tab)
+    if RS_SHELL_MARK in html:
+        raise TimeoutError('瑞数质询页未自解（该站当前拦截自动化浏览器，详见来源说明）')
+    _gate(html, str(tab.url or ''), login_wall=False)
+    # 检索框定位未实测：先按常见形态找申请人输入框，找不到如实报快照待校正。
+    box = None
+    for selector in ('css:#applyName', 'css:input[placeholder*="申请人"]', 'css:input[name="applyName"]'):
+        try:
+            candidate = tab.ele(selector, timeout=3)
+            candidate.attr('name')
+            box = candidate
+            break
+        except Exception:
+            continue
+    if box is None:
+        snapshot = _capture(data_dir, 'cnipa', tab)
+        note = f'（页面快照：{snapshot}）' if snapshot else ''
+        return [], 'partial', f'公布公告高级查询页没有找到申请人检索框，选择器待校正{note}。', False
+    box.input(keyword, clear=True)
+    submitted = False
+    for selector in ('css:#search', 'text:检索', 'text:查询'):
+        try:
+            button = tab.ele(selector, timeout=3)
+            button.attr('tag')
+            button.click()
+            submitted = True
+            break
+        except Exception:
+            continue
+    if not submitted:
+        box.input('\n')
+    # 验证码由人完成后结果表渲染；轮询窗口给足人工时间（与公示系统同款）。
+    deadline = time.monotonic() + HUMAN_SOLVE_WAIT
+    html = _html_of(tab)
+    total = None
+    while time.monotonic() < deadline:
+        plain = re.sub(r'<[^>]+>', '', html)
+        match = next((pattern.search(plain) for pattern in CNIPA_TOTAL_RES if pattern.search(plain)), None)
+        if match:
+            total = int(match[1].replace(',', ''))
+            break
+        _sleep(HUMAN_SOLVE_POLL)
+        html = _html_of(tab)
+    if total is None:
+        snapshot = _capture(data_dir, 'cnipa', tab)
+        note = f'（页面快照：{snapshot}）' if snapshot else ''
+        return drafts, 'partial', (f'公布公告系统结果页未出现（验证码等待窗口内未完成或页面结构变化）{note}；'
+                                   '页面已留在前台，处理后重新发起采集即可。'), True
+    if total <= 0:
+        return [], 'completed', (f'公布公告系统按申请人检索「{keyword}」命中 0 条；申请人名与登记名不一致时'
+                                 '也会 0 命中，不构成正面或负面结论，本轮不产出专利信号。'), False
+    # 近三年口径：回到查询页预填申请公布日范围再检索一次。日期定位未实测，失败降级全量口径。
+    recent = None
+    if on_status:
+        on_status('近三年检索')
+    try:
+        tab.get(CNIPA_SEARCH_URL, timeout=PAGE_TIMEOUT)
+        _sleep(PAGE_DELAY)
+        box = None
+        for selector in ('css:#applyDateFrom', 'css:input[name="applyDateFrom"]'):
+            try:
+                candidate = tab.ele(selector, timeout=3)
+                candidate.attr('name')
+                box = candidate
+                break
+            except Exception:
+                continue
+        if box is not None:
+            three_years_ago = (datetime.now(timezone.utc) - timedelta(days=3 * 365 + 1)).strftime('%Y%m%d')
+            box.input(three_years_ago, clear=True)
+            for selector in ('css:#search', 'text:检索', 'text:查询'):
+                try:
+                    button = tab.ele(selector, timeout=3)
+                    button.attr('tag')
+                    button.click()
+                    break
+                except Exception:
+                    continue
+            deadline = time.monotonic() + HUMAN_SOLVE_WAIT
+            html = _html_of(tab)
+            while time.monotonic() < deadline:
+                plain = re.sub(r'<[^>]+>', '', html)
+                match = next((pattern.search(plain) for pattern in CNIPA_TOTAL_RES if pattern.search(plain)), None)
+                if match:
+                    recent = int(match[1].replace(',', ''))
+                    break
+                _sleep(HUMAN_SOLVE_POLL)
+                html = _html_of(tab)
+    except Exception:
+        logger.exception('cnipa 近三年口径检索失败，按全量口径降级')
+    value = {'total': total}
+    if recent is not None:
+        value['recent_3y'] = recent
+    note = '全量与近三年两段检索完成。' if recent is not None else '近三年口径未取到，按全量口径落信号。'
+    draft = _signal('patent_activity', value, '', str(tab.url or CNIPA_SEARCH_URL),
+                    f'国知局公布公告系统按申请人检索「{keyword}」：命中 {total} 条'
+                    + (f'，近三年 {recent} 条。' if recent is not None else '。')
+                    + '申请人为公布公告逐件计数口径；申请人按公司名文本匹配，可能包含关联主体。')
+    drafts.append(draft)
+    status = 'completed' if recent is not None else 'partial'
+    return drafts, status, f'从公布公告系统读取到 {total} 条命中{"" if recent is None else f"，近三年 {recent} 条"}；{note}', False
 
 
 # ── 商业站点公开页（企查查/天眼查/爱企查）：检索卡片（成立日期）→ 详情页（参保/涉诉） ──
@@ -909,6 +1037,7 @@ FLOWS = {
     'gsxt': _collect_gsxt,
     'credit_china': _collect_creditchina,
     'court_records': _collect_court,
+    'cnipa': _collect_cnipa,
     **{source: _collect_commercial(source) for source in COMMERCIAL_SITES},
 }
 

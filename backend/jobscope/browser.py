@@ -87,6 +87,10 @@ LOOKUP_PAGES = {
     # 抖音（2026-11-29 面经采集）：搜索必须在项目浏览器里登录，douyin.search 自动拉起
     # 时打开首页让用户扫码；采集本身由 douyin.py 自己监听，不走 PAGES 的岗位 mapper。
     'douyin': dict(name='抖音', home='https://www.douyin.com'),
+    # 国知局专利公布公告（2026-12-09 专利信号源）：基础检索无需注册，检索时人工过验证码，
+    # 采集流在 reliability/collectors.py 的 _collect_cnipa。2026-12-09 实测 https(443) 握手
+    # 超时、http(80) 可达，落点与采集一律走 http。
+    'cnipa': dict(name='国知局专利检索', home='http://epub.cnipa.gov.cn/'),
 }
 
 

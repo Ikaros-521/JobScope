@@ -90,7 +90,8 @@ def test_every_registered_source_points_at_a_real_rubric_rule():
     for source_id, spec in SIGNAL_SOURCES.items():
         assert spec['tier'] in {'free', 'paid'}, source_id
         # 'llm'（2026-11-15）：AI 行业判断——模型结构化判断经规则折算，不是浏览器/本地/HTTP 采集。
-        assert spec['transport'] in {'browser_page', 'http_api', 'local', 'llm'}, source_id
+        # 'web_api'（2026-12-09）：免费网络接口（Google Patents），无密钥无人工介入。
+        assert spec['transport'] in {'browser_page', 'http_api', 'local', 'llm', 'web_api'}, source_id
         assert set(spec['rules']) <= set(RULES), source_id
         if spec['transport'] == 'llm':
             # manual_only 是 llm 来源的硬约束：消耗模型额度的来源不许混进任何默认选择。

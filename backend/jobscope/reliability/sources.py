@@ -86,6 +86,30 @@ SIGNAL_SOURCES = {
                                     '暂缓自动化访问；移除本字段即可恢复。',
                           description='需登录裁判文书网（个人账号即可）；登记检索命中的文书数量作为涉诉数量口径。'
                                       '登录墙已实测，结果页解析正则待登录后人工验证。'),
+    # 国知局专利公布公告（2026-12-09 新增，rubric-10 配套）：基础检索无需注册（下载全文才需
+    # 登录），检索时人工过验证码；全量与近三年两次检索各过一次验证码，等待窗口与公示系统同款。
+    # 挂起原因（2026-12-09 实测）：站点瑞数反爬检测 Chrome 调试端口的存在——开端口但全程
+    # 不附加 CDP 也拦截（判别实验 output/probe_cnipa_*），而项目浏览器（DrissionPage）依赖
+    # 调试端口；无端口的普通 Chrome 可正常打开该站。https(443) 同日握手超时，站点仅 http 可达。
+    # 瑞数策略变化后移除 suspended 字段即可启用，采集通路已在 collectors._collect_cnipa 预置
+    # （选择器未经真实页面校准，首次运行会按快照校正）。
+    'cnipa': dict(name='国知局专利公布公告', tier='free', transport='browser_page', implemented=True,
+                  status='needs_verification', rules=['patent_activity'],
+                  suspended='该站瑞数反爬检测自动化浏览器调试端口（2026-12-09 实测：普通 Chrome 可正常'
+                            '访问，项目浏览器被拦截为空白页），入口暂停；专利数据暂走 Google Patents 来源。',
+                  description='无需注册即可检索（下载全文才需登录）：用项目浏览器打开 epub.cnipa.gov.cn '
+                              '高级查询，按申请人检索公司名；全量与近三年两次检索的验证码由你完成后自动继续'
+                              '（各约两分钟等待窗口，超时页面留在前台，重新发起即可）。登记命中总数与近三年'
+                              '命中；申请人按公司名文本匹配，可能包含关联主体，口径见证据。'),
+    # Google Patents 免费检索接口（2026-12-09 新增，rubric-10 配套）：免登录免验证码，两口径
+    # 两请求即出信号；与 cnipa 产出同一条 patent_activity 规则。专利族计数口径（非逐件计数）。
+    'google_patents': dict(name='Google 专利检索', tier='free', transport='web_api', implemented=True,
+                           status='available', rules=['patent_activity'],
+                           description='按申请人精确匹配检索中国专利文档（country=CN），登记命中总数与近三年'
+                                       '申请命中，首页清单存证据。计数是 Google Patents 专利族口径（按同族去重），'
+                                       '与国知局公布公告的逐件计数不同。国内网络不可直连 patents.google.com：'
+                                       '一律经代理访问（默认本机 http://127.0.0.1:10808，可用环境变量 '
+                                       'JOBSCOPE_PATENT_PROXY 指定）；无需人工验证。'),
     # 商业站点公开页：不需要接口密钥，用项目浏览器读页面可见字段；与上方 qcc/tyc 付费 API
     # 是两条独立通路。三家的字段正则均未逐站实测，先按快查同一口径预置，跑一次后按快照校正。
     'qcc_web': dict(name='企查查公开页', tier='free', transport='browser_page', implemented=True,

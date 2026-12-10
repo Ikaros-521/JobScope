@@ -230,3 +230,35 @@ def test_soe_status_scores_both_sides_and_industry_trend_maps_three_directions()
 
 def result_dimensions(signals):
     return score(signals).dimensions
+
+
+# ── 专利申请活动（rubric-10，2026-12-09 双源配套）──────────────────────────────
+def test_patent_activity_two_axis_bands_and_zero_gate():
+    scorer = RULES['patent_activity'].scorer
+    # 零命中不出分：申请人精确文本匹配，口径对不上也零命中，不判负（court 零案件同款闸门）。
+    assert scorer({'total': 0}) is None
+    # 近三年缺失只按规模轴；发明分项缺失按总数兜底（口径差异写进证据文本）。
+    assert scorer({'total': 50}) == pytest.approx(0.78)
+    assert scorer({'total': 50, 'invention': 50}) == pytest.approx(0.78)
+    # 大存量 + 近年活跃：两轴高档合成。
+    assert scorer({'total': 500, 'invention': 500, 'recent_3y': 100}) == pytest.approx(0.6 * 0.9 + 0.4 * 0.9)
+    # 大存量近年停摆：活跃轴触底但不归零（0 条是事实陈述，不是重罚）。
+    assert scorer({'total': 500, 'recent_3y': 0}) == pytest.approx(0.6 * 0.9 + 0.4 * 0.3)
+
+
+def test_patent_activity_platform_signal_scores_and_feeds_professional():
+    result = score([sig('patent_activity', {'total': 385, 'recent_3y': 39}, source_class='platform')])
+    professional = next(item for item in result.dimensions if item.dimension == 'professional')
+    assert professional.score is not None  # platform 可独立支撑维度分
+    text = render(next(item for item in result.findings if item.rule == 'patent_activity'))
+    assert '不推断技术实力' in text and '见出处' in text  # 句子只做登记陈述，口径细节在证据里
+
+
+def test_patent_activity_without_recent_switches_to_scale_only_template():
+    result = score([sig('patent_activity', {'total': 385})])
+    finding = next(item for item in result.findings if item.rule == 'patent_activity')
+    assert finding.template == 'patent_activity_scale_only'
+    text = render(finding)
+    assert '近三年计数本轮未取到' in text and '385' in text
+    full = score([sig('patent_activity', {'total': 385, 'recent_3y': 39})])
+    assert next(item for item in full.findings if item.rule == 'patent_activity').template == 'patent_activity'

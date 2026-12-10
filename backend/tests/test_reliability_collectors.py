@@ -56,7 +56,7 @@ class FakeFlowTab:
 
     def __init__(self, pages=None, search_target=None, default='', registry=None,
                  has_search_box=False, results_html=None, detail_pages=None, detail_annual=None,
-                 annual_html=None, cards_json='[]'):
+                 annual_html=None, cards_json='[]', results_list=None):
         self.pages = pages or {}
         self.search_target = search_target
         self.visited = []
@@ -70,7 +70,9 @@ class FakeFlowTab:
         self.detail_annual = detail_annual or {}  # 绝对 URL → 点年报页签后的 HTML
         self.annual_html = annual_html
         self.cards_json = cards_json  # 商业站点检索：CARDS_JS 的回放返回值
+        self.results_list = results_list  # cnipa 两段检索：按提交次数切换结果页
         self.submitted = False
+        self.submit_count = 0
         self.annual_open = False
         if registry is not None:
             registry.tabs.append(self)
@@ -79,6 +81,8 @@ class FakeFlowTab:
         self.visited.append(url)
         if url in self.pages:
             self.current = url
+            # cnipa 第二段检索会重新导航到查询页：表单复位，等再次提交出结果。
+            self.submitted = False
 
     @property
     def url(self):
@@ -88,6 +92,8 @@ class FakeFlowTab:
     def html(self):
         if self.annual_open and self.annual_html is not None:
             return self.annual_html
+        if self.submitted and self.results_list:
+            return self.results_list[min(self.submit_count, len(self.results_list)) - 1]
         if self.submitted and self.results_html is not None:
             return self.results_html
         return self.pages.get(self.current, '')
@@ -103,6 +109,13 @@ class FakeFlowTab:
             return FakeAnchor(self, selector[len('css:a[href="'):-2])
         if selector.startswith('css:input') and self.search_target:
             return FakeBox(self)
+        # cnipa 预置通路（未实测，选择器待真实页面校正）：申请人框/日期起/检索按钮。
+        if selector in ('css:#applyName', 'css:input[placeholder*="申请人"]',
+                        'css:input[name="applyName"]', 'css:#applyDateFrom',
+                        'css:input[name="applyDateFrom"]'):
+            return FakeBox(self) if self.has_search_box else None
+        if selector in ('css:#search', 'text:检索', 'text:查询'):
+            return FakeQueryButton(self) if self.has_search_box else None
         return None
 
     def run_js(self, script, *args):
@@ -135,8 +148,12 @@ class FakeQueryButton:
     def __init__(self, tab):
         self.tab = tab
 
+    def attr(self, name):
+        return 'button' if name == 'tag' else None
+
     def click(self):
         self.tab.submitted = True
+        self.tab.submit_count += 1
 
 
 class FakeAnnualButton:
@@ -1202,3 +1219,59 @@ def test_qcc_registration_status_survives_glued_insured_field(monkeypatch, tmp_p
     assert '登记状态' in outcome['message']
     # 粘连修复不波及同页其余信号
     assert rules['credit_risk'] == {'flag': 0} and rules['admin_penalty'] == {'count': 0}
+
+
+# ── 国知局专利公布公告（cnipa）：预置通路回放，选择器未经真实页面校准 ────────────
+# 2026-12-09 实测该站瑞数反爬拦截自动化浏览器（来源 suspended），下方 HTML 按高级查询/
+# 结果表的公开字段语义构造；来源恢复后按 _capture 快照重校并更新本节样本。
+CNIPA_FORM_HTML = '<div><input id="applyName" placeholder="申请人"><input id="applyDateFrom"></div>' + PAD
+CNIPA_RESULTS_HTML = '<table><tbody><tr><td>共 385 条</td></tr></tbody></table>' + PAD
+CNIPA_RECENT_HTML = '<table><tbody><tr><td>共 39 条</td></tr></tbody></table>' + PAD
+CNIPA_RS_SHELL_HTML = '<script>$_ts=window[\'$_ts\']</script>' + PAD
+
+
+def cnipa_replay(*, form=CNIPA_FORM_HTML, results_list=None, has_search_box=True):
+    registry = FakeTabs()
+    tab = FakeFlowTab(pages={collectors.CNIPA_SEARCH_URL: form}, default=collectors.CNIPA_SEARCH_URL,
+                      registry=registry, has_search_box=has_search_box,
+                      results_list=results_list if results_list is not None else [CNIPA_RESULTS_HTML, CNIPA_RECENT_HTML])
+    return registry, tab
+
+
+def test_cnipa_preset_flow_collects_both_scopes(monkeypatch, tmp_path):
+    registry, tab = cnipa_replay()
+    tab, browser, slept = drive(monkeypatch, tab)
+    outcome = collectors.collect('cnipa', NAME, browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'completed'
+    assert [item['rule'] for item in outcome['signals']] == ['patent_activity']
+    assert outcome['signals'][0]['value'] == {'total': 385, 'recent_3y': 39}
+    assert '385' in outcome['message'] and '39' in outcome['message']
+    # 两段检索：申请人词 + 近三年起始日都进过输入框；两次提交出两份结果页。
+    assert NAME in tab.typed and any(t.isdigit() and len(t) == 8 for t in tab.typed)
+    assert tab.submit_count == 2 and tab.closed
+
+
+def test_cnipa_zero_hits_produce_no_signal(monkeypatch, tmp_path):
+    registry, tab = cnipa_replay(results_list=['<table><tr><td>共 0 条</td></tr></table>' + PAD])
+    tab, browser, slept = drive(monkeypatch, tab)
+    outcome = collectors.collect('cnipa', NAME, browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'completed' and outcome['signals'] == []
+    assert '命中 0 条' in outcome['message'] and '不构成正面或负面结论' in outcome['message']
+
+
+def test_cnipa_rs_shell_is_reported_as_unresolved_challenge(monkeypatch, tmp_path):
+    registry, tab = cnipa_replay(form=CNIPA_RS_SHELL_HTML, results_list=[])
+    tab, browser, slept = drive(monkeypatch, tab)
+    outcome = collectors.collect('cnipa', NAME, browser_module=browser, data_dir=tmp_path)
+    # 瑞数壳未自解 → TimeoutError 通路：如实报「读取未完成」，不猜成登录或无结果。
+    assert outcome['status'] == 'partial' and not outcome['signals']
+    assert '瑞数质询页未自解' in outcome['message']
+
+
+def test_cnipa_missing_form_reports_snapshot_hint(monkeypatch, tmp_path):
+    registry, tab = cnipa_replay(form='<div>首页改版了</div>' + PAD, results_list=[], has_search_box=False)
+    tab, browser, slept = drive(monkeypatch, tab)
+    outcome = collectors.collect('cnipa', NAME, browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'partial' and not outcome['signals']
+    assert '申请人检索框' in outcome['message'] and '待校正' in outcome['message']
+    assert tab.closed

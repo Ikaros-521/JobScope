@@ -77,7 +77,7 @@ def test_company_research_runs_all_channels_and_isolates_failures(client, stub_c
     # 一键完备（2026-11-17）：默认研究含 AI 行业判断（llm 信号源先于本地统计）与材料抽取，
     # 两者排在重算之前——抽取出的信号要进同一次报告。
     assert [t['source'] for t in tasks] == ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin',
-                                               'signal_llm_industry', 'signal_jobscope_jobs',
+                                               'signal_google_patents', 'signal_llm_industry', 'signal_jobscope_jobs',
                                                'reliability_extract', 'reliability_compute']
     # 端点异步返回：后台线程执行渠道，stub 渠道瞬时完成属正常，只验证渠道规划与隔离。
 
@@ -153,7 +153,7 @@ def test_company_research_appends_job_details_finale(client, stub_channels, monk
     started = client.post('/api/company-research', json={'company': '海宁辰曦科技有限公司'})
     tasks = started.json()['tasks']
     assert [t['source'] for t in tasks] == ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin',
-                                               'job_details', 'signal_llm_industry', 'signal_jobscope_jobs',
+                                               'job_details', 'signal_google_patents', 'signal_llm_industry', 'signal_jobscope_jobs',
                                                'reliability_extract', 'reliability_compute']
     final = wait_task(client, next(task['id'] for task in tasks if task['source'] == 'job_details'))
     assert wait_task(client, tasks[-1]['id'])['status'] == 'completed'
@@ -166,7 +166,7 @@ def test_company_research_appends_job_details_finale(client, stub_channels, monk
     # 无待补岗位时不追加详情任务，信号与报告任务仍需执行。
     bare = client.post('/api/company-research', json={'company': '无岗位公司'}).json()['tasks']
     assert [t['source'] for t in bare] == ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin',
-                                               'signal_llm_industry', 'signal_jobscope_jobs',
+                                               'signal_google_patents', 'signal_llm_industry', 'signal_jobscope_jobs',
                                                'reliability_extract', 'reliability_compute']
     assert wait_task(client, bare[-1]['id'])['status'] == 'completed'
 
@@ -177,11 +177,14 @@ def test_research_defaults_only_ready_available_free_and_never_paid(client, stub
     calls = []
     monkeypatch.setattr(PaidClient, 'fetch', lambda self, company: calls.append(company))
     monkeypatch.setattr(collectors, 'collect', lambda *args, **kwargs: pytest.fail('unverified GSXT is explicit only'))
+    from jobscope.reliability import patents
+    monkeypatch.setattr(patents, 'collect', lambda company, on_status=None: dict(
+        status='completed', message='专利桩：命中 10 条', signals=[]))
     assert client.put('/api/reliability/sources/qcc', json=dict(mode='enabled', key='vendor-key',
                       url='http://127.0.0.1:9999/company')).status_code == 200
     tasks = client.post('/api/company-research', json={'company': '甲公司'}).json()['tasks']
     # 一键完备默认追加 AI 行业判断（免费、模型判断），本地统计仍垫底。
-    assert [task['source'] for task in tasks if task['source'].startswith('signal_')] == ['signal_llm_industry', 'signal_jobscope_jobs']
+    assert [task['source'] for task in tasks if task['source'].startswith('signal_')] == ['signal_google_patents', 'signal_llm_industry', 'signal_jobscope_jobs']
     assert wait_task(client, tasks[-1]['id'])['status'] == 'completed'
     local = wait_task(client, next(task['id'] for task in tasks if task['source'] == 'signal_jobscope_jobs'))
     assert local['status'] == 'completed' and local['count'] == 3
@@ -239,6 +242,7 @@ def test_research_empty_selection_and_disabled_default_do_not_collect(client, st
             # 默认选择路径下把两个免费信号源都关掉：一键完备的默认追加尊重设置状态，不再排队。
             assert client.put('/api/reliability/sources/jobscope_jobs', json={'mode': 'disabled'}).status_code == 200
             assert client.put('/api/reliability/sources/llm_industry', json={'mode': 'disabled'}).status_code == 200
+            assert client.put('/api/reliability/sources/google_patents', json={'mode': 'disabled'}).status_code == 200
         tasks = client.post('/api/company-research', json=dict(company='甲公司', signal_sources=selection)).json()['tasks']
         assert not any(task['source'].startswith('signal_') for task in tasks)
         assert wait_task(client, tasks[-1]['id'])['status'] == 'completed'
@@ -337,6 +341,8 @@ def test_worker_signal_and_compute_failures_finalize_all_tasks(client, stub_chan
         raise RuntimeError(secret)
 
     monkeypatch.setattr(local, 'collect', fail)
+    from jobscope.reliability import patents
+    monkeypatch.setattr(patents, 'collect', lambda company, on_status=None: (_ for _ in ()).throw(RuntimeError(secret)))
     monkeypatch.setattr(ReliabilityService, 'recompute', fail)
     tasks = client.post('/api/company-research', json={'company': '甲公司'}).json()['tasks']
     finals = {task['source']: wait_task(client, task['id']) for task in tasks}

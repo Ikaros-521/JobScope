@@ -48,15 +48,19 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
     saved = []
     status, message = 'failed', '信号采集失败，请检查来源配置与本地依赖后重试。'
     try:
-        from . import collectors, llm_industry, local, paid
+        from . import collectors, llm_industry, local, paid, patents
         from .service import persist_outcome
         identity = identity or repo.resolve_company(company, credit_code)
         spec = SIGNAL_SOURCES[source_id]
         from_local = spec['transport'] == 'local'
         from_paid = spec['transport'] == 'http_api' and spec['tier'] == 'paid'
         from_llm = spec['transport'] == 'llm'
+        from_web = spec['transport'] == 'web_api'
         if from_local:
             outcome = local.collect(source_id, identity['name'], repo=repo, identity=identity)
+        elif from_web:
+            # 免费网络接口（无密钥）：Google Patents 一类，检索快、无需人工介入。
+            outcome = patents.collect(identity['name'])
         elif from_paid:
             outcome = paid.collect(source_id, identity['name'], client=store.client(source_id))
         elif from_llm:
