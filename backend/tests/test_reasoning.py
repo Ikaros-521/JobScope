@@ -21,7 +21,7 @@ from jobscope.main import create_app
 from jobscope.repository import Repository
 from jobscope.settings import LlmChannelInput, ModelSettings
 
-from test_chat_runs import await_run, stream_final, stream_scripted
+from test_chat_runs import await_run, join_worker, stream_final, stream_scripted
 from test_model_transport import OPENAI_CONFIG
 
 MESSAGES = [dict(role='system', content='系统'), dict(role='user', content='问题')]
@@ -194,15 +194,21 @@ def test_presets_endpoint_serves_the_builtin_templates(client):
         assert reasoning.validate_mapping(preset['levels']) == preset['levels']
 
 
-def test_conversation_level_api_round_trip(client):
+def test_conversation_level_api_round_trip(client, monkeypatch):
     channel = save(client, reasoning=THINKING, reasoning_default='on')
     # 新会话（尚未落库）：按传入的渠道解析档位表，并带回本次实际所用的渠道与模型（渠道默认模型）。
     options = client.get('/api/chat/reasoning-options', params=dict(llm_channel=channel['id'])).json()
     assert options == dict(channel_id=channel['id'], model='glm-x', levels=[dict(key='off', label='关'), dict(key='on', label='开')], default_level='on', level='on')
     assert client.get('/api/chat/reasoning-options').json()['levels'] == []  # 全局未配渠道：没有档位
     assert client.get('/api/chat/reasoning-options', params=dict(llm_channel='LC-missing')).status_code == 404
-    conversation = client.post('/api/chat/runs', json=dict(
-        message='你好', agent_mode='research', llm_channel=channel['id'], reasoning_level='off')).json()['conversation_id']
+    # 起 run 只为读回会话上的档位：模型流打桩并等 worker 退出。不打桩的话这个后台线程会真的去连
+    # 渠道地址，并带着重试窜进下一个用例——吞掉别人的假模型流、往别人的用量台账里写行。
+    stream_scripted(monkeypatch, [stream_final('好的。')])
+    started = client.post('/api/chat/runs', json=dict(
+        message='你好', agent_mode='research', llm_channel=channel['id'], reasoning_level='off')).json()
+    conversation = started['conversation_id']
+    await_run(client, started['run_id'])
+    join_worker(client, started['run_id'])
     detail = client.get(f'/api/conversations/{conversation}').json()
     assert detail['llm_channel'] == channel['id'] and detail['reasoning_level'] == 'off'
     assert client.get('/api/chat/reasoning-options', params=dict(conversation_id=conversation)).json()['level'] == 'off'

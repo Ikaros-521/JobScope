@@ -9997,6 +9997,94 @@ mark.search-hit {
   }
 }
 
+/* 响应速度面板（模型设置第三个页签，2026-12-11 批次 5）：卡片与表格沿用 binding-matrix、
+   指标条沿用 model-status-strip，这里只放面板自己的排布。放在上面的媒体规则之后，
+   断点覆盖按「同样的选择器、靠后的赢」来写。 */
+.latency-strip {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 16px;
+}
+.latency-panel > .latency-strip,
+.latency-panel > .latency-reasons,
+.latency-panel > .latency-note,
+.latency-panel > .model-footer-note,
+.latency-panel > .load-error-compact,
+.latency-panel > .empty {
+  margin-left: 20px;
+  margin-right: 20px;
+}
+.latency-panel > .empty {
+  margin-top: 16px;
+  margin-bottom: 16px;
+}
+.latency-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+.latency-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.latency-subheading {
+  margin: 18px 20px 0;
+}
+.latency-reasons {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+.latency-note {
+  margin-top: 16px;
+  margin-bottom: 16px;
+}
+.latency-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.latency-model {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* 同一功能用过不止一档推理时，紧跟一行分档对比：比数据行矮、底色更浅，不抢主行。 */
+.binding-matrix tbody tr.latency-levels td {
+  padding-top: 0;
+  border-top: 0;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+}
+.latency-levels span + span::before {
+  content: "·";
+  margin: 0 8px;
+}
+@media (max-width: 1300px) {
+  .latency-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1100px) {
+  .latency-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .latency-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .latency-heading-actions {
+    flex-wrap: wrap;
+  }
+  .latency-panel .binding-matrix tbody tr.latency-levels,
+  .latency-panel .binding-matrix tbody tr.latency-levels td {
+    display: block;
+    padding: 0 0 12px;
+  }
+}
+
 /* 数据分析 · 公司横评 */
 .compare-page {
   display: grid;

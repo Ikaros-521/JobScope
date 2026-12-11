@@ -27,6 +27,7 @@ import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { navigateTabs } from "./tabNavigation";
 import { ChannelOpticsFields } from "./ChannelOpticsFields";
 import type { QuotaDraft } from "./ChannelOpticsFields";
+import { ModelLatency } from "./ModelLatency";
 
 type Protocol = "openai" | "anthropic";
 // 账户 /models 里带回的每模型能力元数据（OpenAI 兼容网关才有；Anthropic 清单无此字段）。
@@ -162,7 +163,7 @@ function testTime(at: string) {
 }
 
 export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
-  const [tab, setTab] = useState<"channels" | "purposes">("channels");
+  const [tab, setTab] = useState<"channels" | "purposes" | "latency">("channels");
   const [channels, setChannels] = useState<LlmChannel[] | null>(null);
   const [catalog, setCatalog] = useState<Channel[]>([]);
   const [metadata, setMetadata] = useState<Record<string, ModelMetadata>>({});
@@ -816,6 +817,16 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
               onClick={() => setTab("purposes")}
             >
               功能与模型
+            </button>
+            <button
+              id="latency-tab"
+              role="tab"
+              aria-controls="latency-panel"
+              aria-selected={tab === "latency"}
+              tabIndex={tab === "latency" ? 0 : -1}
+              onClick={() => setTab("latency")}
+            >
+              响应速度
             </button>
           </div>
 
@@ -1741,6 +1752,18 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
                   )}
                 </>
               )}
+            </section>
+          )}
+
+          {tab === "latency" && (
+            <section
+              id="latency-panel"
+              role="tabpanel"
+              aria-labelledby="latency-tab"
+              className="purposes-layout"
+              aria-label="响应速度"
+            >
+              <ModelLatency />
             </section>
           )}
           <p className="model-footer-note">

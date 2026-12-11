@@ -430,14 +430,18 @@ class ModelSettings:
         data = self.connection_config(target, value, channel_id)
         if data['mode'] == 'disabled':
             raise ValueError('请先选择一个模型连接方式')
-        if target == 'llm' and channel_id and data.get('max_output_tokens') is None:
-            # 渠道详情页的直测不带输出上限：补上渠道登记值，测试才按真实预算触发上限钳制。
+        if target == 'llm' and channel_id:
             try:
                 stored = LlmChannelStore(self.repo).get(channel_id)
             except ValueError:
                 stored = None
             if stored and stored.get('url') == data.get('url'):
-                data['max_output_tokens'] = stored.get('max_output_tokens')
+                # 测的就是这条渠道已保存的地址。渠道身份带进调用配置：台账才会把这次测试归到它头上
+                # （配额浮窗按渠道结算；此前连接测试在台账里是无渠道的行，烧的额度算不到任何渠道）。
+                data['saved_channel_id'] = channel_id
+                # 渠道详情页的直测不带输出上限：补上渠道登记值，测试才按真实预算触发上限钳制。
+                if data.get('max_output_tokens') is None:
+                    data['max_output_tokens'] = stored.get('max_output_tokens')
         dimensions, duration_ms = self._probe_timed(
             target, data,
             None if not channel_id else lambda ok, ms: self._record_channel_test(channel_id, target, data, ok, ms))

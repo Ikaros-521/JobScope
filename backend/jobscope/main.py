@@ -59,7 +59,7 @@ from .reasoning import PRESETS as REASONING_PRESETS, options as reasoning_option
 from .scope_expansion import ScopeExpansionStore
 from .semantic import aggregate_requirements, apply_overrides, quote_digest
 from .settings import LlmChannelInput, LlmChannelStore, ModelSettings, ModelSettingsInput, SystemSettingsInput, SystemSettingsStore, ConnectionInput, _active, get_purpose_config, purpose_configured, use_config
-from .usage_ledger import UsageLedger, quota_snapshot
+from .usage_ledger import UsageLedger, latency_snapshot, quota_snapshot
 
 
 setup_logs()
@@ -369,6 +369,11 @@ def create_app(data_dir=None):
     def usage_quota():
         """5 小时 / 周度配额余量：按渠道自填限额与用量台账结算（仅统计本实例发出的调用）。"""
         return quota_snapshot(repo, llm_channels.list())
+
+    @app.get('/api/usage/latency')
+    def usage_latency(hours: int = 24):
+        """近 N 小时的模型响应观测（正文首字 / 出字速度 / 推理占比 / 失败原因），数据取自用量台账。"""
+        return latency_snapshot(repo, hours=hours)
 
     def read_bindings_payload():
         """Bindings plus the actually-effective runtime summary per purpose; keys are never echoed."""

@@ -1,6 +1,8 @@
 """Shared OpenAI Chat Completions / Anthropic Messages transport."""
 import logging
+import os
 import re
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -9,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from .reasoning import body_for
+from .reasoning import body_for, default_level
 
 logger = logging.getLogger(__name__)
 
@@ -87,10 +89,57 @@ def usage_trace(**fields):
         _usage_trace.reset(token)
 
 
+def _caller_feature():
+    """发起这次模型调用的功能：传输层之外第一层调用帧的「模块.函数」（如 interview.review_segment）。
+
+    台账据此按功能回看响应速度。取直接调用传输层的那一帧——35 个调用点不必各自报备，新增功能
+    自动归属；共享助手（chat.answer_question 等）归在助手自己的函数下。
+    """
+    frame = sys._getframe(1)
+    while frame is not None and os.path.basename(frame.f_code.co_filename) == 'model_transport.py':
+        frame = frame.f_back
+    if frame is None:
+        return ''
+    parts = frame.f_globals.get('__name__', '').split('.')
+    return '.'.join(parts[1:] if parts[:1] == ['jobscope'] else parts) + '.' + frame.f_code.co_name
+
+
+def _reasoning_level(config):
+    """本次调用实际生效的推理档位键（与 _apply_reasoning 并入请求体的那一档同解）；渠道没配档位返回 ''。"""
+    mapping = config.get('reasoning') or {}
+    if not isinstance(mapping, dict) or not mapping:
+        return ''
+    level = config.get('reasoning_level')
+    return level if level in mapping else default_level(mapping, config.get('reasoning_default') or '')
+
+
 def _usage_fields(config, purpose):
     trace = _usage_trace.get() or {}
     return dict(channel_id=config.get('saved_channel_id') or '', model=config.get('model') or '',
-                purpose=purpose, conversation_id=trace.get('conversation_id') or '')
+                purpose=purpose, conversation_id=trace.get('conversation_id') or '',
+                feature=_caller_feature(), reasoning=_reasoning_level(config))
+
+
+def _failure_reason(exc):
+    """台账 error 列：一个机器可读的失败短码。只取状态码与异常类别——上游响应体、密钥都不落库。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f'http {exc.response.status_code}'
+    if isinstance(exc, httpx.TimeoutException):
+        return 'timeout'
+    if isinstance(exc, httpx.HTTPError):
+        return 'transport'
+    if isinstance(exc, OutputLimitError):
+        return 'output_limit'
+    return 'invalid'
+
+
+def _outcome(clock, output_chars, status, error):
+    """台账一行的观测部分：计时三列、输出与推理字数、结局与原因。"""
+    if clock is None:
+        return dict(status=status, error=error[:60], output_chars=output_chars)
+    return dict(timing=clock.fields(), status=status, error=error[:60],
+                output_chars=clock.output_chars if output_chars is None else output_chars,
+                reasoning_chars=clock.reasoning_chars)
 
 
 def _usage_open(config, purpose):
@@ -105,23 +154,64 @@ def _usage_open(config, purpose):
         return None
 
 
-def _usage_close(handle, usage):
+def _usage_close(handle, usage, *, clock=None, output_chars=None, status='ok', error=''):
     if handle is None:
         return
     try:
-        usage_sink.close(handle, usage)
+        usage_sink.close(handle, usage, **_outcome(clock, output_chars, status, error))
     except Exception:
         logger.warning('用量台账回填失败（不影响本次调用）', exc_info=True)
 
 
-def _usage_record(config, purpose, usage):
-    """非流式调用：响应已正常返回，请求与 token 一次记全。"""
+def _usage_record(config, purpose, usage, *, clock=None, output_chars=None, status='ok', error=''):
+    """非流式调用、以及没被上游受理的流式轮次：请求与结局一次记全。"""
     if usage_sink is None:
         return
     try:
-        usage_sink.record(**_usage_fields(config, purpose), usage=usage if isinstance(usage, dict) else None)
+        usage_sink.record(**_usage_fields(config, purpose), usage=usage if isinstance(usage, dict) else None,
+                          **_outcome(clock, output_chars, status, error))
     except Exception:
         logger.warning('用量台账写入失败（不影响本次调用）purpose=%s', purpose, exc_info=True)
+
+
+class _CallClock:
+    """一次模型调用的墙钟观测（台账的计时与字数列由此而来）。只做计时和计数，任何方法都不抛。
+
+    first_token：上游出了第一个增量（含推理）；first_text：第一段可见正文。两者之差就是
+    「推理先行」的时长——思考模型正文迟迟不出，用户等的是这一段。
+    """
+
+    def __init__(self):
+        self.started = time.perf_counter()
+        self.first_token = self.first_text = None
+        self.output_chars = self.reasoning_chars = 0
+
+    def token(self):
+        if self.first_token is None:
+            self.first_token = time.perf_counter()
+
+    def text(self, piece):
+        self.token()
+        if piece and self.first_text is None:
+            self.first_text = time.perf_counter()
+        self.output_chars += len(piece)
+
+    def reasoning(self, piece):
+        if piece:
+            self.token()
+            self.reasoning_chars += len(piece)
+
+    def tool(self, piece):
+        if piece:
+            self.token()
+            self.output_chars += len(piece)
+
+    def fields(self):
+        """台账的三个计时列（毫秒，自请求发出起算）；没到的刻度为 None。"""
+        def ms(mark):
+            return None if mark is None else int((mark - self.started) * 1000)
+        return dict(first_token_ms=ms(self.first_token), first_text_ms=ms(self.first_text),
+                    duration_ms=int((time.perf_counter() - self.started) * 1000))
 
 
 def parse_max_tokens_cap(message, requested=None):
@@ -365,22 +455,38 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
     finish_reason = ''
     emitted = False
     usage_handle = None
+    clock = _CallClock()
 
-    def _settle_open_usage():
-        # 开过的账就地闭合（此刻还没有 usage 就按未实测记账），失败 / 重试都不留悬空行。
-        if usage_handle is not None:
-            _usage_close(usage_handle, usage)
+    def _settle_open_usage(status='ok', error=''):
+        # 开过的账就地闭合并清掉句柄（此刻还没有 usage 就按未实测记账）：失败 / 重试 / 正文不合格
+        # 都不留悬空行，同一笔也不会被下一轮的时钟重复回填。
+        nonlocal usage_handle
+        handle, usage_handle = usage_handle, None
+        if handle is not None:
+            _usage_close(handle, usage, clock=clock, status=status, error=error)
+
+    def _reject(error):
+        # 连响应头都没等到 2xx 的轮次：不计配额，但留一行给「失败原因」计数——用户照样等了。
+        _usage_record(config, 'complete', None, clock=clock, status='rejected', error=error)
+
+    def _settle_or_reject(error):
+        if usage_handle is None:
+            _reject(error)
+        else:
+            _settle_open_usage('failed', error)
 
     def _forward(piece):
         # 已发过增量就绝不再重试整轮：重发会拼出重复文本，宁可直接失败。
         nonlocal emitted
         emitted = True
+        clock.text(piece)
         if on_delta:
             on_delta(piece)
 
     _log_call(config, 'complete', max_tokens)
     for round_index in range(TRANSIENT_RETRY_MAX + 1):
         try:
+            clock = _CallClock()  # 每轮各自计时：请求发出 → 响应头 → 逐段正文
             with _shared_client().stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout) as response:
                 try:
                     response.raise_for_status()
@@ -392,16 +498,16 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                         pass
                     logger.error('模型调用失败[stream_complete] model=%s status=%s 响应体=%s',
                                  config.get('model'), exc.response.status_code, _status_detail(exc))
+                    _reject(_failure_reason(exc))
                     if round_index < TRANSIENT_RETRY_MAX and not emitted and _transient_failure(exc):
                         time.sleep(_transient_delay(round_index, exc))
                         text, usage, finish_reason = '', {}, ''
                         continue
-                    _settle_open_usage()
+                    _settle_open_usage('failed', _failure_reason(exc))
                     raise ValueError('模型请求失败，请检查服务配置后重试') from None
-                # 台账从上游 2xx 接受时开账：重试被拒的轮次没进消费循环，不计；
-                # 断流重试再次开账前，先把上一笔就地闭合。
-                if usage_handle is not None:
-                    _usage_close(usage_handle, usage)
+                # 台账从上游 2xx 接受时开账。上一轮若开过账，走到这里之前都已就地闭合并清掉句柄；
+                # 这一句只是兜底，防止同一笔被新一轮的时钟重复回填。
+                _settle_open_usage('failed', 'retry')
                 usage_handle = _usage_open(config, 'complete')
                 for payload in _sse_payloads(response):
                     data = json.loads(payload)
@@ -414,6 +520,8 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                             if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
                                 text += delta['text']
                                 _forward(delta['text'])
+                            elif delta.get('type') == 'thinking_delta' and isinstance(delta.get('thinking'), str):
+                                clock.reasoning(delta['thinking'])
                     else:
                         if data.get('usage'):
                             usage = data['usage']
@@ -425,31 +533,37 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
                         if isinstance(delta.get('content'), str):
                             text += delta['content']
                             _forward(delta['content'])
+                        # 推理增量不外发，但计入观测（首 token 时刻、推理字数）。
+                        for key in ('reasoning_content', 'reasoning'):
+                            if isinstance(delta.get(key), str):
+                                clock.reasoning(delta[key])
             break
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            reason = _failure_reason(exc)
             if round_index < TRANSIENT_RETRY_MAX and not emitted:
                 delay = _transient_delay(round_index, None)
                 logger.warning('模型调用网络异常（%s），%.1fs 后重试[stream_complete] model=%s',
                                type(exc).__name__, delay, config.get('model'))
                 time.sleep(delay)
                 text, usage, finish_reason = '', {}, ''
-                _settle_open_usage()
+                _settle_or_reject(reason)
                 continue
-            _settle_open_usage()
+            _settle_or_reject(reason)
             logger.exception('模型调用失败[stream_complete] model=%s', config.get('model'))
             raise ValueError('模型请求失败，请检查服务配置后重试') from None
         except (json.JSONDecodeError, KeyError, TypeError, IndexError):
-            _settle_open_usage()
+            _settle_or_reject('invalid')
             logger.exception('模型调用失败[stream_complete] model=%s', config.get('model'))
             raise ValueError('模型请求失败，请检查服务配置后重试') from None
-    _settle_open_usage()
     if not isinstance(text, str) or not text.strip():
         truncated = finish_reason in ('max_tokens', 'length')
+        _settle_open_usage('failed', 'output_limit' if truncated else 'empty')
         if truncated:
             logger.warning('模型输出触达单次上限[stream_complete] max_tokens=%s finish_reason=%s usage=%s',
                            max_tokens, finish_reason, usage)
             raise OutputLimitError('模型输出触达单次上限（max_tokens），未生成完整回答；与账户余额无关，可重试一次。')
         raise ValueError('模型返回格式无效')
+    _settle_open_usage()
     _log_usage('complete', usage, output_chars=len(text))
     return text, usage
 
@@ -490,6 +604,7 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
     _apply_reasoning(body, config)
     budget = max_tokens
     data = None
+    clock = _CallClock()
     try:
         for round_index in range(TRANSIENT_RETRY_MAX + 1):
             try:
@@ -549,13 +664,18 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
                     continue
                 raise
     except (httpx.HTTPError, ValueError) as exc:
+        # 没拿到可用响应（拒收 / 超时 / 连接失败）：是否计费无从得知，沿用「不计配额」的旧口径，
+        # 只留一行给「失败原因」计数——用户照样等了。
+        _usage_record(config, 'complete', None, clock=clock, status='rejected', error=_failure_reason(exc))
         detail = _status_detail(exc)
         logger.exception('模型调用失败[complete] model=%s%s', config.get('model'),
                          f' status={exc.response.status_code} 响应体={detail}' if detail else '')
         raise
+    usage = data.get('usage') if isinstance(data, dict) else None
     try:
         content = _message_content(data, protocol)
     except (KeyError, IndexError, TypeError, ValueError):
+        _usage_record(config, 'complete', usage, clock=clock, status='failed', error='invalid')
         raise ValueError('模型返回结构无效') from None
     truncated = data.get('stop_reason') == 'max_tokens' if protocol == 'anthropic' else (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens')
     if truncated:
@@ -563,10 +683,14 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
         # 但排障时必须一眼看到「输出=上限」的实锤（2026-11-21 线上就是静默半截 JSON）。
         logger.warning('模型输出触达单次上限[complete] max_tokens=%s usage=%s（内容非空属截断半成品）', max_tokens, data.get('usage'))
     if not isinstance(content, str) or not content.strip():
+        # 上游 200 但没有可用正文（推理吃光预算 / 空回复）：token 已经烧了，照实记账后再报错。
+        _usage_record(config, 'complete', usage, clock=clock, status='failed',
+                      output_chars=len(content) if isinstance(content, str) else 0,
+                      error='output_limit' if truncated else 'empty')
         if truncated:
             raise OutputLimitError('模型输出触达单次上限（max_tokens），未生成完整回答；与账户余额无关，可重试一次。')
         raise ValueError('模型返回格式无效')
-    _usage_record(config, 'complete', data.get('usage'))
+    _usage_record(config, 'complete', usage, clock=clock, output_chars=len(content))
     _log_usage('complete', data.get('usage') or {}, output_chars=len(content))
     return content, data.get('usage', {})
 
@@ -582,12 +706,15 @@ def tool_turn(config, messages, tools, *, timeout=60, max_tokens=None):
     import json
     protocol = config.get('protocol', 'openai')
     body = _turn_body(config, messages, tools, stream=False, max_tokens=max_tokens)
+    clock = _CallClock()
+    usage = None
     try:
         response = _shared_client().post(validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout)
         response.raise_for_status()
         if len(response.content) > 2000000:
             raise ValueError('响应超过上限')
         data = response.json()
+        usage = data.get('usage', {}) if isinstance(data, dict) else None
         calls, text = [], ''
         if protocol == 'anthropic':
             for block in data['content']:
@@ -602,17 +729,26 @@ def tool_turn(config, messages, tools, *, timeout=60, max_tokens=None):
         truncated = ((data.get('stop_reason') == 'max_tokens') if protocol == 'anthropic'
                      else (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens'))
         assistant, usage = _validate_turn(calls, text, data.get('usage', {}), truncated=truncated)
-        _usage_record(config, 'agent_turn', usage)
+        _usage_record(config, 'agent_turn', usage, clock=clock, output_chars=_turn_chars(calls, text))
         _log_usage('agent_turn', usage, output_chars=len(text))
         return assistant, usage
     except httpx.HTTPStatusError as exc:
+        _usage_record(config, 'agent_turn', None, clock=clock, status='rejected', error=_failure_reason(exc))
         logger.error('模型调用失败[agent_turn] model=%s status=%s 响应体=%s',
                      config.get('model'), exc.response.status_code, _status_detail(exc))
         message = 'Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。'
         raise (classify_transport_error(exc, message) or ValueError(message)) from None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+        # 传输层没回（超时 / 连接失败）按「没被受理」记；上游 200 而结构或工具调用不合格是「受理后失败」。
+        _usage_record(config, 'agent_turn', usage, clock=clock,
+                      status='rejected' if isinstance(exc, httpx.HTTPError) else 'failed', error=_failure_reason(exc))
         logger.exception('模型调用失败[agent_turn] model=%s', config.get('model'))
         raise ValueError('Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。') from None
+
+
+def _turn_chars(calls, text):
+    """一轮工具调用的输出字数：正文 + 工具名与参数（推理字数另记，不计入）。"""
+    return len(text) + sum(len(call['function']['name']) + len(call['function']['arguments']) for call in calls)
 
 
 def _turn_body(config, messages, tools, *, stream, max_tokens=None):
@@ -708,6 +844,8 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
     calls, openai_calls = [], {}
     usage_handle = None
     anthropic_tools = {}
+    clock = _CallClock()
+    stopped = False
     try:
         with _shared_client().stream('POST', validate_model_url(endpoint(config['url'], protocol)), headers=headers(config), json=body, timeout=timeout) as response:
             try:
@@ -721,13 +859,23 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
                     pass
                 logger.error('模型调用失败[agent_stream] model=%s status=%s 响应体=%s',
                              config.get('model'), exc.response.status_code, _status_detail(exc))
+                _usage_record(config, 'agent_stream', None, clock=clock, status='rejected', error=_failure_reason(exc))
                 message = 'Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。'
                 raise (classify_transport_error(exc, message) or ValueError(message)) from None
             usage_handle = _usage_open(config, 'agent_stream')
-            unregister = register_abort(response.close) if register_abort else None
+
+            def _abort():
+                # 用户停止：另一线程关掉响应，等下一块的 iter_lines 立刻醒来。记下「是停止」，
+                # 台账才不会把用户掐断记成断流。
+                nonlocal stopped
+                stopped = True
+                response.close()
+
+            unregister = register_abort(_abort) if register_abort else None
             try:
                 for payload in _sse_payloads(response):
                     if should_stop is not None and should_stop():
+                        stopped = True
                         break
                     data = json.loads(payload)
                     if protocol == 'anthropic':
@@ -737,20 +885,24 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
                             block = data.get('content_block') or {}
                             if block.get('type') == 'tool_use':
                                 anthropic_tools[data.get('index')] = dict(id=block.get('id'), name=block.get('name'), arguments='')
+                                clock.tool(str(block.get('name') or ''))
                         elif kind == 'content_block_delta':
                             delta = data.get('delta') or {}
                             if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
                                 text += delta['text']
+                                clock.text(delta['text'])
                                 if on_delta:
                                     on_delta(delta['text'])
                             elif delta.get('type') == 'thinking_delta' and isinstance(delta.get('thinking'), str):
                                 reasoning += delta['thinking']
+                                clock.reasoning(delta['thinking'])
                                 if on_reasoning:
                                     on_reasoning(delta['thinking'])
                             elif delta.get('type') == 'input_json_delta' and isinstance(delta.get('partial_json'), str):
                                 pending = anthropic_tools.get(data.get('index'))
                                 if pending:
                                     pending['arguments'] += delta['partial_json']
+                                    clock.tool(delta['partial_json'])
                         elif kind == 'message_delta':
                             finish_reason = data.get('delta', {}).get('stop_reason') or finish_reason
                             usage.update(data.get('usage') or {})
@@ -764,11 +916,13 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
                         delta = choices[0].get('delta') or {}
                         if isinstance(delta.get('content'), str):
                             text += delta['content']
+                            clock.text(delta['content'])
                             if on_delta:
                                 on_delta(delta['content'])
                         for key in ('reasoning_content', 'reasoning'):
                             if isinstance(delta.get(key), str):
                                 reasoning += delta[key]
+                                clock.reasoning(delta[key])
                                 if on_reasoning:
                                     on_reasoning(delta[key])
                         for item in delta.get('tool_calls') or []:
@@ -779,17 +933,22 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
                             function = item.get('function') or {}
                             if isinstance(function.get('name'), str):
                                 slot['function']['name'] += function['name']
+                                clock.tool(function['name'])
                             if isinstance(function.get('arguments'), str):
                                 slot['function']['arguments'] += function['arguments']
+                                clock.tool(function['arguments'])
             finally:
                 if unregister:
                     unregister()
-    except (httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError, IndexError):
+    except (httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
         # 不含裸 ValueError：with 内已把 HTTP 状态错误分类成 TransportStatusError 子类再抛出，
         # 这里再包一层会把类型信息抹掉（429/529/超长的分策就失效了）。分类异常按原样穿透。
-        # 已开的账就地闭合（断流通常拿不到 usage，按未实测记账），不留悬空行。
+        # 已开的账就地闭合（断流通常拿不到 usage，按未实测记账），不留悬空行；连响应头都没等到的
+        # 记一笔 rejected。用户掐断的（stopped）不记成断流。
         if usage_handle is not None:
-            _usage_close(usage_handle, usage)
+            _usage_close(usage_handle, usage, clock=clock, status='stopped' if stopped else 'failed', error=_failure_reason(exc))
+        else:
+            _usage_record(config, 'agent_stream', None, clock=clock, status='rejected', error=_failure_reason(exc))
         logger.exception('模型调用失败[agent_stream] model=%s', config.get('model'))
         raise ValueError('Agent 模型调用失败或返回格式无效；请确认所选模型支持工具调用及当前协议。') from None
     if protocol == 'anthropic':
@@ -797,7 +956,15 @@ def stream_turn(config, messages, tools, *, on_delta=None, on_reasoning=None, sh
             calls.append(dict(id=slot['id'], type='function', function=dict(name=slot['name'], arguments=slot['arguments'])))
     else:
         calls = [openai_calls[index] for index in sorted(openai_calls)]
-    assistant, usage = _validate_turn(calls, text, usage, truncated=finish_reason in ('length', 'max_tokens'))
-    _usage_close(usage_handle, usage)
+    outcome = dict(status='stopped' if stopped else 'failed', error='stopped' if stopped else 'invalid')
+    try:
+        assistant, usage = _validate_turn(calls, text, usage, truncated=finish_reason in ('length', 'max_tokens'))
+    except OutputLimitError:
+        _usage_close(usage_handle, usage, clock=clock, status='failed', error='output_limit')
+        raise
+    except ValueError:
+        _usage_close(usage_handle, usage, clock=clock, **outcome)
+        raise
+    _usage_close(usage_handle, usage, clock=clock, status='stopped' if stopped else 'ok')
     _log_usage('agent_stream', usage, output_chars=len(text))
     return assistant, usage, reasoning

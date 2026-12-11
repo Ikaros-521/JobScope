@@ -1851,6 +1851,72 @@ export type ReasoningOptions = {
 export function getUsageQuota() {
   return api<QuotaSnapshot>("/usage/quota");
 }
+// ── 模型响应观测（设置 → 模型设置 → 响应速度，2026-12-11 批次 5）──────────────────
+// 口径见后端 usage_ledger.py 的 latency_snapshot：只统计本实例发出的调用。
+// 正文首字 = 请求发出到第一段可见正文；整轮耗时与出字速度只取正常收尾的调用（停止 / 断流的
+// 时长是半截）；被上游拒收的尝试不计配额，但计入调用数与失败原因——用户照样等了。
+export type LatencyStats = {
+  calls: number;
+  ok: number;
+  stopped: number;
+  failed: number;
+  rejected: number;
+  // 有正文首字样本的调用数（流式才有）。
+  first_text_n: number;
+  first_text_p50: number | null;
+  first_text_p90: number | null;
+  // 首 token（含推理）的中位：与正文首字之差就是「推理先行」的等待。
+  first_token_p50: number | null;
+  duration_p50: number | null;
+  duration_p90: number | null;
+  // 出字速度（token/秒）只对输出够长的正常调用有意义；p10 是慢滴那头的尾巴，熔断阈值看它。
+  speed_n: number;
+  speed_p50: number | null;
+  speed_p10: number | null;
+  // 推理在输出里的占比；basis 说明是按渠道回传的推理 token 算的还是按流式字数估的。
+  reasoning_share: number | null;
+  reasoning_basis: "tokens" | "chars" | null;
+};
+export type LatencyLevel = LatencyStats & { level: string; label: string };
+export type LatencyFeature = LatencyStats & {
+  purpose: string;
+  // 「模块.函数」：直接调用传输层的那一帧。
+  feature: string;
+  label: string;
+  models: string[];
+  levels: LatencyLevel[];
+};
+export type LatencySlowCall = {
+  at: string;
+  feature: string;
+  label: string;
+  model: string;
+  level: string;
+  status: string;
+  error: string;
+  // 等了多久才见到东西：流式是正文首字，非流式是整轮。
+  wait_ms: number;
+  first_token_ms: number | null;
+  first_text_ms: number | null;
+  duration_ms: number | null;
+  completion_tokens: number | null;
+  reasoning_tokens: number | null;
+  output_chars: number | null;
+};
+export type LatencySnapshot = LatencyStats & {
+  hours: number;
+  since: string;
+  server_time: string;
+  // 上游受理过的调用数（不含拒收）。
+  counted: number;
+  statuses: { status: string; label: string; count: number }[];
+  failure_reasons: { status: string; error: string; count: number }[];
+  features: LatencyFeature[];
+  slowest: LatencySlowCall[];
+};
+export function getUsageLatency(hours: number) {
+  return api<LatencySnapshot>(`/usage/latency?hours=${hours}`);
+}
 // 会话推理滑块的选项包：按与发起对话同一套解析（会话渠道覆盖 → 全局绑定）给出档位表。
 // 渠道表单的推理档位预设：单一来源在后端 reasoning.py，前端不硬拷贝。
 export type ReasoningPreset = {

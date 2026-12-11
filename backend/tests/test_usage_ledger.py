@@ -192,11 +192,14 @@ def test_aborted_or_rejected_streams(ledger, monkeypatch):
         model_transport.stream_complete(OPENAI_CONFIG, '', '问题', timeout=5)
     [row] = rows(ledger)
     assert row['total_tokens'] is None and row['channel_id'] == ''
-    # 上游直接拒收（429/5xx）的请求没有计费，不记。
+    assert (row['status'], row['error'], row['output_chars']) == ('failed', 'transport', 2)
+    # 上游直接拒收（429/5xx）的请求没有计费：不进配额；但每次尝试留一行失败原因（有界重试各记一笔）。
     monkeypatch.setattr(httpx.Client, 'stream', lambda self, method, url, **kwargs: FailingStream([], status=429))
     with pytest.raises(ValueError):
         model_transport.stream_complete(OPENAI_CONFIG, '', '问题', timeout=5)
-    assert len(rows(ledger)) == 1
+    attempts = rows(ledger)[1:]
+    assert attempts and {(row['status'], row['error']) for row in attempts} == {('rejected', 'http 429')}
+    assert len(ledger.events('', at(-24 * 400), at(24 * 400))) == 1  # 配额只数受理过的那一笔
 
 
 class FakeResponse:
