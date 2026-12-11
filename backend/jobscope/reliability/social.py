@@ -155,15 +155,26 @@ AMAP_CARDS_JS = (
     " return out; })()"
 )
 
+# 职友集公司主页深读（2026-12-11 实测校准）：主页整页可见文本约 8~9k 字，含公司概况
+# （性质/规模/成立/行业/全称）、人气排名、荣誉、工资分布、研发需求、招聘趋势、新闻与
+# 在招岗位；导航杂讯在前 ~200 字，主体信息密集，切片 4000 交给 _review_row（行预算再截 2000）。
+COMPANY_PAGE_JS = (
+    "return (() => { const text = ((document.body && document.body.innerText) || '').trim();"
+    " return {title: (document.title || '').trim(), text: text.slice(0, 4000)}; })()"
+)
+
 # 各站检索配置：query 给讨论类渠道追加口碑问法；2026-12-10 按真实页面核对
 # （脉脉 search_fill 与职友集 /company/search/、/search 均为 404，已换成下方可用路径；
 # 职友集现行公司检索是首页「找公司」表单的目标 /cmp?keyword=，2026-12-10 实测 200、
 # 每页 20 张公司卡，卡片含规模/成立/招聘/工资/性质/业务/荣誉摘要）。
+# company_page=True（2026-12-11，用户反馈「搜到了但不点进具体公司」）：搜索卡只是名录
+# 摘要，收完卡再深读第一家命中的公司主页各收一条整页材料。
 SITES = {
     'kanzhun_web': dict(js=CARDS_JS, link_re=r'kanzhun\.com/firm/', query=lambda kw: kw,
                         search=lambda kw: 'https://www.kanzhun.com/search/?keyword=' + quote(kw)),
     'jobui_web': dict(js=CARDS_JS, link_re=r'jobui\.com/company/', query=lambda kw: kw,
-                      search=lambda kw: 'https://www.jobui.com/cmp?keyword=' + quote(kw)),
+                      search=lambda kw: 'https://www.jobui.com/cmp?keyword=' + quote(kw),
+                      company_page=True),
     'zhihu_web': dict(js=ZHIHU_CARDS_JS, query=lambda kw: kw + ' 怎么样',
                       search=lambda kw: 'https://www.zhihu.com/search?type=content&q=' + quote(kw),
                       scroll=2),
@@ -270,9 +281,33 @@ def _collect_search_cards(source_id):
                 return [], 'completed', (f'{name}检索完成：该地点未见评分/评论条目'
                                          '（多数公司无 POI 评价属正常，不构成任何结论）。'), False
             return _calibration_partial(source_id, tab, data_dir, keyword)
+        extra = ''
+        if spec.get('company_page'):
+            # 职友集深读（2026-12-11）：搜索卡是名录摘要，进第一家命中的公司主页再收一条
+            # 整页材料（概况/排名/荣誉/工资分布/招聘/新闻）。一次有界深读：不翻页、不重试；
+            # 深读页撞墙不整源失败——卡片材料已到手，页面已被闸门顶到前台交人工。
+            try:
+                tab.get(rows[0]['url'], timeout=25)
+                _gated(tab)
+                page = tab.run_js(COMPANY_PAGE_JS)
+                text = str(page.get('text') or '').strip() if isinstance(page, dict) else ''
+                if len(text) >= 200:
+                    rows.insert(0, _review_row(source_id, keyword,
+                                               str(page.get('title') or rows[0]['title']),
+                                               tab.url, f'【公司主页深读】{text}'))
+                    rows = rows[:MAX_REVIEWS]
+                    extra = '，并深读首家命中公司主页 1 条'
+                else:
+                    logger.warning('职友集公司主页深读未取到正文：%s', tab.url)
+            except (_LoginWall, _Blocked):
+                extra = '；公司主页深读遇验证，已跳过（页面留在项目浏览器待人工处理）'
+                logger.warning('职友集公司主页深读被拦（保留检索卡材料）：%s', tab.url)
+            except Exception:
+                extra = '；公司主页深读未完成，已跳过'
+                logger.warning('职友集公司主页深读失败（保留检索卡材料）', exc_info=True)
         note = ('（POI 口径，非员工评价）' if source_id == 'amap_web'
                 else '（逐条原文见「公司资料库」页，来源类型选「自述」）')
-        return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条评价材料{note}。', False
+        return rows, 'completed', f'{name}检索完成：收集到 {len(rows)} 条评价材料{extra}{note}。', False
 
     return flow
 

@@ -164,8 +164,9 @@ SIGNAL_SOURCES = {
                       status='needs_verification', rules=['employee_review_sample'],
                       description='用项目浏览器搜索职友集的公司点评（公司检索走首页「找公司」表单目标'
                                   ' /cmp?keyword=，2026-12-10 实测可用；旧 /company/search/ 与 /search'
-                                  ' 均已 404）。该站有 IP 级验证码风控：撞验证码会停在前台等你点过再采，'
-                                  '通过后选择器如未解析到条目会存页面快照供校正。'),
+                                  ' 均已 404）。收完检索卡会深读第一家命中的公司主页再存一条整页材料'
+                                  '（概况/排名/荣誉/工资分布/招聘/新闻）。该站有 IP 级验证码风控：撞验证码'
+                                  '会停在前台等你点过再采，通过后选择器如未解析到条目会存页面快照供校正。'),
     'douyin_web': dict(name='抖音员工口碑', tier='free', transport='browser_page', implemented=True,
                        status='available', manual_only=True, rules=['employee_review_sample'],
                        description='用项目浏览器在抖音搜索公司相关视频（与面经采集同一登录态），把视频'

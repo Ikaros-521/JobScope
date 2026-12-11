@@ -86,18 +86,21 @@ def run_collection(repo, data_dir, source, query, location, limit, use_browser=F
 DETAIL_BATCH_LIMIT = 10
 
 
-def company_pending_details(repo, company):
+def company_pending_details(repo, company, sources=None):
     """该公司实体（名+别名）名下、支持详情读取（boss/智联）且尚未完整的岗位。
 
     company-research 的岗位渠道只存列表摘要；jd_specificity 与薪资分层要的完整 JD 得逐条读
-    详情页。实体口径与 reliability/local.py 一致：别名并集规范化精确比对，绝不模糊匹配。"""
+    详情页。实体口径与 reliability/local.py 一致：别名并集规范化精确比对，绝不模糊匹配。
+    sources（2026-12-11）：资料库检索带渠道勾选时只补所选渠道的岗位——用户本轮没勾 boss
+    就不该看到浏览器打开 boss（待补岗位是历史采集存量，留给勾了该渠道的轮次再补）。"""
     details = _module('job_details')
     entity = repo.resolve_company(company)
     raw = [entity['name'], *(entity.get('aliases') or [])]
     names = {repo.normalise_name(item) for item in raw if str(item or '').strip()}
+    allowed = set(details.DETAIL_SOURCES) if sources is None else set(details.DETAIL_SOURCES) & set(sources)
     return [job for job in repo.jobs()
             if repo.normalise_name(job.get('company', '')) in names
-            and job.get('source', '') in details.DETAIL_SOURCES
+            and job.get('source', '') in allowed
             and job.get('description_status') != 'complete'][:DETAIL_BATCH_LIMIT]
 
 

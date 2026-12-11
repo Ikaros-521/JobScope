@@ -73,7 +73,8 @@ def register(app, repo, data_dir):
                 raise HTTPException(400, f"未知的检索渠道：{'、'.join(unknown)}")
             plan = list(dict.fromkeys(data.channels))
         # Keep existing detail supplementation before signals and local statistics.
-        detail_ids = [job['id'] for job in collect_service.company_pending_details(repo, company)]
+        # 待补详情岗位按渠道勾选过滤（2026-12-11）：本轮没勾的渠道不开它的浏览器（含 boss 存量补读）。
+        detail_ids = [job['id'] for job in collect_service.company_pending_details(repo, company, sources=plan)]
         channel_tasks = [repo.create_task(source, company) for source in plan]
         tasks = list(channel_tasks)
         detail_task = repo.create_task('job_details', company) if detail_ids else None

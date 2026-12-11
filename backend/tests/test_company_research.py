@@ -171,6 +171,45 @@ def test_company_research_appends_job_details_finale(client, stub_channels, monk
     assert wait_task(client, bare[-1]['id'])['status'] == 'completed'
 
 
+def test_research_detail_finale_follows_channel_selection(client, stub_channels, monkeypatch):
+    """渠道勾选过滤待补详情（2026-12-11，用户反馈「没勾 boss 却打开了 boss」）：boss/智联
+    的存量缺口只在勾了对应渠道（或默认全渠道）时才进收尾池——收尾补读会开该渠道的浏览器，
+    用户本轮没勾就不该看到它开。"""
+    import threading
+    calls: list[dict] = []
+    details = types.ModuleType('jobscope.job_details')
+    details.DETAIL_SOURCES = {'boss': ('www.zhipin.com', r'/job_detail/[A-Za-z0-9_-]+\.html'),
+                              'zhaopin': ('www.zhaopin.com', r'/jobdetail/[A-Za-z0-9]+\.htm')}
+    details.batch_lock = threading.Lock()
+
+    def fake_run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None):
+        calls.append({'ids': list(ids or [])})
+        task.update(kind='job_details', status='completed', message=message or '完整JD补读完成', count=len(ids or []))
+        repo.update_task(task)
+    details.run_batch = fake_run_batch
+    monkeypatch.setitem(sys.modules, 'jobscope.job_details', details)
+
+    repo = client.app.state.repo
+    repo.save_job(dict(title='后端工程师', company='甲公司', location='杭州', salary='15-25K',
+                       description='仅列表摘要', description_status='listing',
+                       source='boss', url='https://www.zhipin.com/job_detail/x1.html'), 'boss')
+
+    # 只勾巨潮：boss 存量缺口不进收尾池，job_details 任务根本不建。
+    started = client.post('/api/company-research',
+                          json={'company': '甲公司', 'channels': ['cninfo'], 'signal_sources': []}).json()['tasks']
+    assert 'job_details' not in [t['source'] for t in started]
+    assert wait_task(client, started[-1]['id'])['status'] == 'completed'
+    assert calls == []
+
+    # 勾了 boss：缺口进收尾池并补读。
+    second = client.post('/api/company-research',
+                         json={'company': '甲公司', 'channels': ['boss'], 'signal_sources': []}).json()['tasks']
+    assert 'job_details' in [t['source'] for t in second]
+    final = wait_task(client, next(t['id'] for t in second if t['source'] == 'job_details'))
+    assert final['status'] == 'completed'
+    assert len(calls) == 1
+
+
 def test_research_defaults_only_ready_available_free_and_never_paid(client, stub_channels, monkeypatch):
     from jobscope.reliability import collectors
     from jobscope.reliability.sources import PaidClient

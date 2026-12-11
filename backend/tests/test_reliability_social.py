@@ -26,21 +26,29 @@ LOGIN_HTML = '<div>请登录后查看</div>' + PAD
 
 
 class SocialTab:
-    """按脚本内容分发 run_js 结果：卡片抽取 JS 回放 cards，滚动/其他脚本返回 None。"""
+    """按脚本内容分发 run_js 结果：卡片抽取 JS 回放 cards，滚动/其他脚本返回 None。
 
-    def __init__(self, cards, html=RESULTS_HTML, url='https://www.jobui.com/search?keyword=%E7%94%B2'):
+    page 回放职友集公司主页深读 JS（按 document.body.innerText 分发）；detail_html 在
+    导航到公司页（/company/）时切换正文，用于回放深读页撞验证码一类的风控态。"""
+
+    def __init__(self, cards, html=RESULTS_HTML, url='https://www.jobui.com/search?keyword=%E7%94%B2',
+                 page=None, detail_html=None):
         self.cards = cards
         self._html = html
         self.current = url
         self.visited = []
         self.closed = False
         self.activated = 0
+        self.page = page
+        self.detail_html = detail_html
         # DrissionPage 的前台顶起是 tab.set.activate()，桩对齐真实调用形态。
         self.set = SimpleNamespace(activate=lambda: setattr(self, 'activated', self.activated + 1))
 
     def get(self, url, timeout=None):
         self.visited.append(url)
         self.current = url
+        if '/company/' in url and self.detail_html is not None:
+            self._html = self.detail_html
 
     @property
     def url(self):
@@ -51,6 +59,8 @@ class SocialTab:
         return self._html
 
     def run_js(self, script, *args):
+        if isinstance(script, str) and 'document.body.innerText' in script:
+            return self.page
         if isinstance(script, str) and script.startswith('return'):
             return self.cards
         return None
@@ -128,6 +138,37 @@ def test_cards_without_the_company_name_are_dropped(monkeypatch):
     assert outcome['status'] == 'completed'
     [row] = outcome['signals']
     assert NAME in row['title'] or NAME in row['text']
+
+
+def test_jobui_deep_reads_first_matched_company_page(monkeypatch):
+    """职友集深读（2026-12-11，用户反馈「搜到了但不点进具体公司」）：收完检索卡后进
+    第一家命中的公司主页再收一条整页材料，插在结果首位；检索卡原样保留。"""
+    page = dict(title=f'{NAME}怎么样「{NAME}」- 职友集',
+                text='公司概况：性质 民营公司，规模 1000人以上，行业 互联网。'
+                     + '工资分布与研发需求摘要。' * 60)
+    tab = SocialTab([card(f'{NAME}点评', GOOD_TEXT)], page=page)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed', outcome['message']
+    # 深读目标是第一家命中卡片的公司页 URL。
+    assert tab.visited[-1].startswith('https://www.jobui.com/company/')
+    deep, *rest = outcome['signals']
+    assert '公司主页深读' in deep['text'] and deep['url'].startswith('https://www.jobui.com/company/')
+    assert '深读首家命中公司主页' in outcome['message']
+    assert len(rest) == 1  # 检索卡材料不丢
+
+
+def test_jobui_deep_read_blocked_keeps_card_rows(monkeypatch):
+    """深读页撞风控不整源失败：检索卡已到手照常返回，页面被闸门顶到前台交人工。"""
+    tab = SocialTab([card(f'{NAME}点评', GOOD_TEXT)],
+                    detail_html='<div>请完成安全验证：拖动滑块通过验证码</div>' + PAD)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed', outcome['message']
+    [row] = outcome['signals']
+    assert '公司主页深读' not in row['text']  # 只有检索卡
+    assert '深读遇验证' in outcome['message']
+    assert tab.activated == 1  # 闸门把深读页顶到了前台
 
 
 def test_rows_are_capped_at_ten_per_run(monkeypatch):
