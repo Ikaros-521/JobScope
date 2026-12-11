@@ -333,8 +333,14 @@ def confirm(repo, ids=None, auto_star=False):
     saved = [repo.save_job(_to_job(entry), 'boss') for entry in selected.values()]
     for entry, job in zip(selected.values(), saved):
         persist_company_statement(repo, job, entry.get('company_evidence'))
+    auto_started = 0
     if auto_star:
-        repo.update_jobs([job['id'] for job in saved], {'starred': True})
+        starred_ids = [job['id'] for job in saved]
+        repo.update_jobs(starred_ids, {'starred': True})
+        # 标星即评估（2026-12-11 D2）：此前钩子只挂在 PATCH /api/jobs，收藏同步「确认入库并加星」
+        # 绕过了它——最主要的标星路径从不触发自动评估。
+        from .analyze_runs import auto_analyze_for_stars
+        auto_started = auto_analyze_for_stars(repo, starred_ids)
     applied = sum(1 for entry in selected.values() if 'applied_at' in entry)
     if applied:
         repo.sync_applied([(job['id'], entry.get('applied_at') or '')
@@ -348,8 +354,10 @@ def confirm(repo, ids=None, auto_star=False):
     logger.info('捕获篮确认入库：%s 条（加星=%s 详情完整=%s 投递记录=%s）',
                 len(saved), bool(auto_star), complete, applied)
     tail = '详情已随导入读取，可直接评估' if complete else '可继续「补全详情」读取完整 JD'
+    if auto_started:
+        tail += f'；{auto_started} 个的评估适配已在后台开始（约 1–2 分钟）'
     applied_note = f'，其中 {applied} 条按 Boss 投递记录标记为已投递' if applied else ''
-    return {'status': 'ok', 'imported': len(saved), 'jobs': saved,
+    return {'status': 'ok', 'imported': len(saved), 'jobs': saved, 'auto_analysis_started': auto_started,
             'message': f'已导入 {len(saved)} 条 Boss 岗位{applied_note}；重复岗位自动归并，{tail}。'}
 
 

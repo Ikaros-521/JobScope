@@ -117,7 +117,7 @@ def _needs_assessment(job, report_job_ids):
 
 
 def _resume_for_job(repo, job):
-    """评估取材口径与 _try_start_auto_analyze 一致：岗位绑定存档优先，缺省全局简历。"""
+    """评估取材口径与 AnalyzeManager.try_start 一致：岗位绑定存档优先，缺省全局简历。"""
     pinned = repo.pinned_resume_version(job['id'])
     if pinned and pinned['markdown'].strip():
         return dict(text=pinned['markdown'], format='text', revision=pinned['id'],

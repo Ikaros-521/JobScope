@@ -87,7 +87,7 @@ class SystemSettingsInput(BaseModel):
     # 快照留最近 100 条。关闭后只增不减。
     auto_prune_enabled: bool = True
     # 标星即评估（2026-12-06 批次 2 D2）：新收藏的岗位自动后台起评估 run。
-    # 仅完整 JD + 已绑定分析模型才触发，每日上限 20 份（main.AUTO_ANALYZE_DAILY_CAP）。
+    # 仅完整 JD + 已绑定分析模型才触发，每日上限 20 份（analyze_runs.AUTO_ANALYZE_DAILY_CAP）。
     auto_analyze_on_star: bool = True
     # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。

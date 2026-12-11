@@ -983,11 +983,19 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             return dict(status='noop', executed=False, job_id=job['id'], title=job.get('title', ''),
                         company=job.get('company', ''), note='岗位已处于目标收藏状态，未做任何改动。')
         self.repo.update_jobs([job['id']], {'starred': starred})
+        auto_started = 0
+        if starred:
+            # 标星即评估（2026-12-11 D2）：Agent 收藏与手动标星同一语义——此前这里绕过了自动评估。
+            from .analyze_runs import auto_analyze_for_stars
+            auto_started = auto_analyze_for_stars(self.repo, [job['id']])
         note = ('已加入收藏：岗位进入收藏夹与机会管线，可在收藏页设置跟进状态与求职线。' if starred
                 else '已取消收藏；原管线状态与跟进信息已一并清除（取消收藏即移出管线），可在收藏页重新收藏。')
+        if auto_started:
+            note += '评估适配已在后台开始（约 1–2 分钟），出分后可在收藏页查看。'
         logger.info('Agent %s run=%s job=%s', name, state['run']['id'], job['id'])
         return dict(status='ok', executed=True, job_id=job['id'], title=job.get('title', ''),
-                    company=job.get('company', ''), starred=starred, note=note)
+                    company=job.get('company', ''), starred=starred,
+                    auto_analysis_started=auto_started, note=note)
 
     def _action_card(self, state, name, args):
         """assess_job / optimize_resume / interview_job：只生成随消息落库的跳转卡片，不执行评估、

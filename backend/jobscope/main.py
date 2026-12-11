@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from .analysis import analyze, parse_resume
-from .analyze_runs import AnalyzeManager
+from .analyze_runs import AUTO_ANALYZE_DAILY_CAP, AnalyzeManager, auto_analyze_for_stars
 from .outreach_runs import OutreachManager
 from .gap_narrative_runs import GapNarrativeManager
 from .resume_optimize_runs import ResumeOptimizeManager
@@ -107,6 +107,9 @@ def create_app(data_dir=None):
     bindings.migrate_legacy_activation(settings)
     runs = RunManager(repo)
     analyze_runs = AnalyzeManager(repo)
+    # 标星即评估的领域入口（analyze_runs.auto_analyze_for_stars）经它取管理器：PATCH 路由、
+    # 捕获篮确认加星、Agent favorite_add 三条标星路径共用同一个注册表与复用语义。
+    repo.analyze_runs = analyze_runs
     interview_runs = InterviewManager(repo)
     transcript_runs = TranscriptManager(repo)
     experience_runs = ExperienceManager(repo)
@@ -1027,7 +1030,8 @@ def create_app(data_dir=None):
         patch = {key: value for key, value in data.model_dump(exclude_none=True).items() if key != 'ids'}
         updated = repo.update_jobs(data.ids, patch)
         # 标星即评估（批次 2 D2）：本次确有新标星时后台起 run；数量随响应提示。
-        auto_started = _auto_analyze_for_stars(data.ids) if patch.get('starred') is True else 0
+        # 2026-12-11 D2 下沉为领域入口：收藏同步 / Agent 收藏走同一个函数。
+        auto_started = auto_analyze_for_stars(repo, data.ids) if patch.get('starred') is True else 0
         return {"updated": updated, "auto_analysis_started": auto_started}
 
     @app.post("/api/jobs/batch-delete")
@@ -1569,52 +1573,8 @@ def create_app(data_dir=None):
         return dict(report=latest_report, message=None)
 
     # ---- 评估适配流式运行：拆解/分组匹配/计分三阶段进度经 SSE 推送 ----
-
-    # 标星即评估的每日上限（批次 2 D2）：防刷护栏而非精确配额，按 UTC 日前缀近似。
-    AUTO_ANALYZE_DAILY_CAP = 20
-
-    def _try_start_auto_analyze(job):
-        """单岗位自动评估的闸门串：完整 JD + 已存简历才起 run。
-
-        与 analyze_preconditions 同一套前置，但不抛 HTTP——自动触发跳过而不是报错，
-        原因返回给调用方计数。返回 'started' | 'reused' | 'skipped_no_jd' | 'skipped_no_resume'。"""
-        status = job.get('description_status')
-        if status == 'listing' or (job.get('source') == 'boss' and status != 'complete'):
-            return 'skipped_no_jd'
-        pinned = repo.pinned_resume_version(job['id'])
-        if pinned and pinned['markdown'].strip():
-            resume = dict(text=pinned['markdown'], format='text', revision=pinned['id'],
-                          label=f"存档《{pinned['title']}》")
-        else:
-            resume = repo.resume()
-        if not resume['text'].strip():
-            return 'skipped_no_resume'
-        company_evidence = repo.evidence(company=job['company'], include_job_postings=False)
-        handle, reused = analyze_runs.start(job, resume, company_evidence)
-        return 'reused' if reused else 'started'
-
-    def _auto_analyze_for_stars(job_ids):
-        """标星即评估（批次 2 D2，拍板项 1 按推荐默认开）：新收藏岗位后台起评估 run。
-
-        四道闸：设置开关（auto_analyze_on_star，默认开）/ 已绑定分析模型 / 完整 JD /
-        每日上限 AUTO_ANALYZE_DAILY_CAP。已有报告的岗位跳过（不重评）；run 是后台
-        线程，这里只起跑并返回本轮启动数，前端经响应 auto_analysis_started 提示。"""
-        if not SystemSettingsStore(repo).effective().get('auto_analyze_on_star', True):
-            return 0
-        if not purpose_configured('analysis'):
-            return 0
-        from datetime import datetime, timezone
-        today_prefix = datetime.now(timezone.utc).date().isoformat()
-        started = 0
-        for job_id in list(dict.fromkeys(job_ids))[:50]:
-            if started >= AUTO_ANALYZE_DAILY_CAP - repo.count_reports_since(today_prefix):
-                break
-            job = repo.job(job_id)
-            if job is None or repo.list_reports(job['id'])[0]:
-                continue
-            if _try_start_auto_analyze(job) in ('started', 'reused'):
-                started += 1
-        return started
+    # 标星即评估的闸门与启动在 AnalyzeManager（try_start / auto_analyze_for_stars，
+    # analyze_runs.py）：单岗、批量、三条标星路径共用同一套前置与同一个注册表。
 
     @app.post("/api/analyze/runs")
     def start_analyze_run(data: AnalyzeInput):
@@ -1649,7 +1609,7 @@ def create_app(data_dir=None):
             if repo.list_reports(job['id'])[0]:
                 counters['skipped_has_report'] += 1
                 continue
-            outcome = _try_start_auto_analyze(job)
+            outcome = analyze_runs.try_start(job)
             if outcome in ('started', 'reused'):
                 counters['started'] += 1
             else:

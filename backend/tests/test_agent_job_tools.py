@@ -211,3 +211,30 @@ def test_interview_card_scope_and_missing_job(agent, job, other_job):
     assert agent._builtin(job_state, 'interview_job', dict(job_id=other_job['id']))['status'] == 'out_of_scope'
     allowed = agent._builtin(job_state, 'interview_job', dict(job_id=job['id']))
     assert allowed['action']['job_id'] == job['id']
+
+
+def test_favorite_add_triggers_auto_analysis_when_assembled_with_the_app(tmp_path, monkeypatch):
+    """D2 回归（2026-12-11）：Agent 收藏与手动标星同一语义。仓储上装配了评估管理器（create_app）
+    时 favorite_add 起后台评估；设置中心绑定的渠道在 Agent 线程里同样读得到。"""
+    from fastapi.testclient import TestClient
+    from jobscope.main import create_app
+    with TestClient(create_app(tmp_path)) as client:
+        repo = client.app.state.repo
+        assert client.put('/api/settings/models', json={'llm': dict(
+            mode='remote', url='https://fixture.example/v1', model='fixture', protocol='openai')}).status_code == 200
+        repo.save_resume('# 简历\nPython 后端', 'text')
+        seen = []
+
+        class _FakeHandle:
+            id = 'R-fake'
+
+        def start(self, job, resume, company_evidence):
+            seen.append(job['id'])
+            return _FakeHandle(), False
+        monkeypatch.setattr('jobscope.analyze_runs.AnalyzeManager.start', start)
+        agent = GeneralAgent(repo)
+        job = repo.save_job(dict(title='Java 后端工程师', company='甲公司', description='负责 Java 微服务开发',
+                                 salary='25-35K', location='杭州'), 'user_import')
+        result = agent._builtin(state_for(agent, scope_for('global')), 'favorite_add', dict(job_id=job['id']))
+        assert result['status'] == 'ok' and result['auto_analysis_started'] == 1
+        assert seen == [job['id']] and '评估适配已在后台开始' in result['note']

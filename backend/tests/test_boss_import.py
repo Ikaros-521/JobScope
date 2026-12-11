@@ -606,3 +606,78 @@ def test_applied_endpoint_runs_as_background_task(client, tmp_path, monkeypatch)
         time.sleep(0.05)
     assert task['status'] == 'needs_browser' and task['message'] == 'stub-start'
     assert task['kind'] == 'boss_import'
+
+
+# ── 标星即评估（2026-12-11 D2）：捕获篮「确认入库并加星」与手动标星同一语义 ──
+
+def _bind_analysis_model_in_settings(client):
+    """只走设置中心绑定（贴近真实使用），不设环境变量。"""
+    assert client.put('/api/settings/models', json={'llm': dict(
+        mode='remote', url='https://fixture.example/v1', model='fixture', protocol='openai')}).status_code == 200
+
+
+def _stub_analyze_start(monkeypatch, seen):
+    """不真跑评估管线：只记录哪些岗位被起跑（与 test_analyze_front 的桩法一致）。"""
+    class _FakeHandle:
+        id = 'R-fake'
+
+    def start(self, job, resume, company_evidence):
+        seen.append(job['id'])
+        return _FakeHandle(), False
+    monkeypatch.setattr('jobscope.analyze_runs.AnalyzeManager.start', start)
+
+
+def _complete_basket_item(external_id):
+    items, _ = boss_import.parse_links(f'/job_detail/{external_id}.html')
+    return dict(items[0], title='后端工程师', description='负责服务端开发与缓存优化', description_status='complete')
+
+
+def test_basket_confirm_with_auto_star_triggers_auto_analysis(client, tmp_path, monkeypatch):
+    """D2 回归：此前钩子只挂在 PATCH /api/jobs，收藏同步「确认入库并加星」绕过了「标星即评估」。"""
+    _bind_analysis_model_in_settings(client)
+    seen = []
+    _stub_analyze_start(monkeypatch, seen)
+    client.app.state.repo.save_resume('# 简历\nPython 后端', 'text')
+    boss_import.basket_add([_complete_basket_item('d2auto000001')], data_dir=tmp_path)
+    confirmed = client.post('/api/import/confirm', json={'auto_star': True}).json()
+    assert confirmed['auto_analysis_started'] == 1 and seen == [confirmed['jobs'][0]['id']]
+    assert '评估适配已在后台开始' in confirmed['message']
+
+    # 不加星：只入库，不起评估。
+    boss_import.basket_add([_complete_basket_item('d2auto000002')], data_dir=tmp_path)
+    plain = client.post('/api/import/confirm', json={'auto_star': False}).json()
+    assert plain['auto_analysis_started'] == 0 and len(seen) == 1
+
+    # 没有完整 JD（链接占位条目）：过不了 JD 闸，如实为 0。
+    boss_import.basket_add([_complete_basket_item('d2auto000003') | dict(description='仅列表摘要', description_status='listing')],
+                           data_dir=tmp_path)
+    listing = client.post('/api/import/confirm', json={'auto_star': True}).json()
+    assert listing['auto_analysis_started'] == 0 and len(seen) == 1
+
+
+def test_star_hook_reads_settings_center_model_from_a_worker_thread(client, tmp_path, monkeypatch):
+    """收藏同步跑在 worker 线程里，没有请求中间件挂的配置：钩子必须自己绑定设置中心的配置，
+    否则「已绑定分析模型」这道闸读环境变量兜底恒为假、静默跳过（与 D1 同类）。"""
+    import threading
+    _bind_analysis_model_in_settings(client)
+    seen = []
+    _stub_analyze_start(monkeypatch, seen)
+    repo = client.app.state.repo
+    repo.save_resume('# 简历\nPython 后端', 'text')
+    boss_import.basket_add([_complete_basket_item('d2thr0000001')], data_dir=tmp_path)
+    outcome = {}
+    thread = threading.Thread(target=lambda: outcome.update(boss_import.confirm(repo, auto_star=True)))
+    thread.start()
+    thread.join(timeout=10)
+    assert outcome['auto_analysis_started'] == 1 and len(seen) == 1
+
+
+def test_star_hook_failure_never_fails_the_star(client, tmp_path, monkeypatch):
+    """评估是标星的副作用：钩子内部任何异常都不许让入库/加星失败。"""
+    def broken(self, job_ids):
+        raise RuntimeError('钩子炸了')
+    monkeypatch.setattr('jobscope.analyze_runs.AnalyzeManager.auto_analyze_for_stars', broken)
+    boss_import.basket_add([_complete_basket_item('d2safe0000001')], data_dir=tmp_path)
+    confirmed = client.post('/api/import/confirm', json={'auto_star': True}).json()
+    assert confirmed['status'] == 'ok' and confirmed['auto_analysis_started'] == 0
+    assert client.get('/api/jobs?starred=true').json()['total'] == 1
