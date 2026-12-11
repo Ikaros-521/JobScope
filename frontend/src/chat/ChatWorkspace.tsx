@@ -24,6 +24,7 @@ import type {
   StoredMessage,
 } from "../api";
 import { toast } from "../toast";
+import { BaseModal } from "../BaseModal";
 import { BasicModeGuide } from "../BasicModeGuide";
 import type { BasicModeTarget } from "../AgentQuickEntry";
 import { AGENT_QUICK_PROMPTS } from "../AgentQuickEntry";
@@ -110,6 +111,8 @@ export function ChatWorkspace({
   const {
     sessions,
     sessionsLoading,
+    sessionsError,
+    refreshSessions,
     conversation,
     messages,
     scopeActions,
@@ -682,6 +685,8 @@ export function ChatWorkspace({
         <SessionList
           sessions={sessions}
           loading={sessionsLoading}
+          error={sessionsError}
+          onRetry={() => void refreshSessions()}
           activeId={conversation.id}
           collapsed={sessionsCollapsed}
           onOpen={(id) => {
@@ -1168,24 +1173,11 @@ export function ChatWorkspace({
       </section>
 
       {modeDialog && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setModeDialog(false);
-          }}
+        <BaseModal
+          className="mode-modal"
+          labelledBy="mode-dialog-title"
+          onClose={() => setModeDialog(false)}
         >
-          <section
-            className="modal paper-panel mode-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="mode-dialog-title"
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setModeDialog(false);
-              }
-            }}
-          >
             <div className="section-heading">
               <div>
                 <h2 id="mode-dialog-title">切换到「完全访问」？</h2>
@@ -1214,8 +1206,7 @@ export function ChatWorkspace({
                 确认切换
               </button>
             </div>
-          </section>
-        </div>
+        </BaseModal>
       )}
     </div>
   );

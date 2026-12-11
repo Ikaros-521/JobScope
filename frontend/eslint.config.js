@@ -24,6 +24,27 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       // 全角空格（U+3000）在用户可见文案里是有意的排版，不是手误
       'no-irregular-whitespace': ['error', { skipStrings: true, skipTemplates: true, skipComments: true, skipRegExps: true, skipJSXText: true }],
+      // ── 易用性批次 3（2026-12-11）：把三条交互约定钉死，防止回潮 ──
+      // 原生弹窗阻塞页面主线程、样式不随主题：确认类走 ConfirmDialog，其余弹窗走 BaseModal（AGENTS.md 前端交互约定）
+      'no-alert': 'error',
+      // 请求只许走 api.ts 的 api()/upload()/download()：直接 fetch 会绕过错误归一（ApiError）、
+      // 挂死超时与后端可达性状态，失败又会变回英文原样报错 + 假空态
+      'no-restricted-globals': ['error', { name: 'fetch', message: '请求一律走 api.ts 的 api()/upload()/download()，不要直接调 fetch。' }],
+      // 遮罩 / Esc / 焦点圈 / 焦点归还都在 BaseModal 里，不要再手写 .modal-backdrop
+      'no-restricted-syntax': ['error', {
+        selector: 'JSXAttribute[name.name="className"] > Literal[value=/\\bmodal-backdrop\\b/]',
+        message: '弹窗一律用 BaseModal（确认类用 ConfirmDialog），不要手写 .modal-backdrop。',
+      }],
     },
+  },
+  {
+    // 请求层的唯一入口，fetch 只允许出现在这里
+    files: ['**/src/api.ts'],
+    rules: { 'no-restricted-globals': 'off' },
+  },
+  {
+    // 弹窗外壳的唯一实现
+    files: ['**/src/BaseModal.tsx'],
+    rules: { 'no-restricted-syntax': 'off' },
   },
 )

@@ -6,6 +6,7 @@ import {
   date,
   deleteChatMemory,
   deleteProfileEntry,
+  errorMessage,
   listChatMemories,
   listProfileEntries,
   patchChatMemory,
@@ -16,6 +17,8 @@ import type { ChatMemory, ProfileCategory, ProfileEntry } from "./api";
 import { toast } from "./toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { updateSystemSettings, useSystemSettings } from "./systemSettingsStore";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import { Icon } from "./Icon";
 import { GapNarrativeEditor } from "./GapNarrativeEditor";
 
@@ -66,6 +69,7 @@ function ChatMemorySection() {
   useEffect(() => {
     void load();
   }, [load]);
+  useBackendReload(load);
 
   function run(key: string, action: () => Promise<void>) {
     setBusy(key);
@@ -227,16 +231,22 @@ export function ProfileView({
   // 按 AGENTS.md 走 ConfirmDialog；对话记忆等自动生成条目保留既有两步确认。
   const [confirmEntry, setConfirmEntry] = useState<ProfileEntry | null>(null);
 
+  // 读取失败的原因（批次 3）：此前失败后 entries 一直是 null，页面永远停在「正在读取资料库…」
+  const [loadError, setLoadError] = useState("");
   const load = useCallback(async () => {
     try {
       setEntries((await listProfileEntries()).entries);
+      setLoadError("");
     } catch (err) {
-      toast((err as Error).message, "error");
+      setEntries((current) => current ?? []);
+      setLoadError(errorMessage(err));
+      toast(errorMessage(err), "error");
     }
   }, []);
   useEffect(() => {
     void load();
   }, [load]);
+  useBackendReload(load);
 
   function run(key: string, action: () => Promise<void>) {
     setBusy(key);
@@ -561,6 +571,8 @@ export function ProfileView({
             <span className="spinner" />
             正在读取资料库…
           </div>
+        ) : loadError && grouped.length === 0 ? (
+          <LoadError message={loadError} onRetry={() => void load()} />
         ) : grouped.length === 0 ? (
           <div className="empty">
             <div className="empty-icon">

@@ -31,7 +31,7 @@ import { Pagination } from "./Pagination";
 import { EvidenceCard } from "./EvidenceCard";
 import { CityInput } from "./CityInput";
 import type { SavedLocation } from "./CityInput";
-import { Button, Empty, External } from "./ui";
+import { Button, Empty, External, LoadError } from "./ui";
 import { CompanyReference } from "./CompanyReference";
 import { ManualJobDescription } from "./ManualJobDescription";
 import { JobCard } from "./JobCard";
@@ -144,6 +144,7 @@ export function JobResearch({
     jobsInfo,
     jobsTotal,
     jobsLoading,
+    jobsError,
     jobFilters,
     loadJobs,
     patchLocalJob,
@@ -652,8 +653,10 @@ export function JobResearch({
   const selectedSource = sources.find((item) => item.id === source);
   const jobSources = sources.filter((item) => item.kind === "jobs");
   const hasArchiveFilters = Object.values(jobFilters.current).some(Boolean);
+  // 读失败不算「档案库是空的」：否则整块档案区都不渲染，页面只剩检索区，看着像什么都没有
+  // （批次 3 探测：接口全失败时岗位页是一块无声的空白）。读失败时照常渲染档案区，列表里给错误态。
   const emptyLibrary =
-    !booting && jobsTotal === 0 && !hasArchiveFilters && !job;
+    !booting && !jobsError && jobsTotal === 0 && !hasArchiveFilters && !job;
   // 键盘流（批次 2 D1 尾项）：列表容器获得焦点后 ↑↓ 移动高亮、Enter 打开、S 收藏。
   // 只在事件目标为容器自身时生效（卡内按钮/输入框的按键不劫持）；列表变化即复位。
   const jobListRef = useRef<HTMLDivElement | null>(null);
@@ -1508,6 +1511,16 @@ export function JobResearch({
                   ))}
                 </div>
               ) : jobs.length === 0 ? (
+                jobsError ? (
+                  <LoadError
+                    message={jobsError}
+                    onRetry={() =>
+                      void loadJobs(undefined, 1).catch(() => {
+                        /* 已落 jobsError */
+                      })
+                    }
+                  />
+                ) : (
                 <Empty
                   title={
                     hasArchiveFilters ? "没有符合条件的岗位" : "从一个机会开始"
@@ -1530,6 +1543,7 @@ export function JobResearch({
                     "检索真实岗位，或导入你正在考虑的职位。采集后的岗位会保存在这里。"
                   )}
                 </Empty>
+                )
               ) : (
                 <div
                   ref={jobListRef}

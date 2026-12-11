@@ -5,6 +5,8 @@
 - 幽灵令牌：--accent/--panel/--ink 等 8 个变量曾全站未定义却被引用 100 次，其中 4 处声明
   被浏览器静默丢弃；引用的 CSS 变量必须先有定义。
 - 任务轮询预算：浏览器作业先排队再执行，轮询循环的次数上限不许把排队时间算进去（2026-12-11）。
+- 弹窗 / 请求走统一外壳：原生弹窗、绕过 api.ts 的直接 fetch、手写 .modal-backdrop 都会绕开
+  错误归一、焦点与 Esc 约定（2026-12-11 批次 3）。
 """
 from pathlib import Path
 import re
@@ -77,3 +79,26 @@ def test_task_polling_loops_use_the_queue_aware_budget():
         elif 'taskPollBudget(' not in text:
             offenders.append(f'{name}: 轮询任务记录但没有 taskPollBudget')
     assert not offenders, '任务轮询没走排队感知的预算：\n' + '\n'.join(offenders)
+
+
+def test_dialogs_and_requests_go_through_the_shared_layers():
+    """弹窗与请求只许走统一外壳（2026-12-11 易用性批次 3）。
+
+    eslint 里有同样的三条规则（no-alert / 直接 fetch / 手写 .modal-backdrop），但只有跑
+    lint 才拦得住；这里再用 pytest 钉一道，全量回归一并守住：
+    - 原生弹窗阻塞页面主线程、样式不随主题（AGENTS.md「前端交互约定」）；
+    - 绕过 api() 的请求躲开错误归一、挂死超时与后端可达性，失败时又变回英文原样报错 + 假空态；
+    - 手写遮罩没有 Esc / Tab 焦点圈 / 关闭后焦点归还。"""
+    offenders = []
+    for path in sorted(ROOT.rglob('*.ts*')):
+        name = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding='utf-8')
+        for lineno, line in enumerate(text.split('\n'), 1):
+            # 负向断言排除本地同名函数的定义（如主体确认框里的 async function confirm）
+            if re.search(r'(?<!function )\b(window\.)?(alert|confirm|prompt)\(', line):
+                offenders.append(f'{name}:{lineno} 原生弹窗')
+            if name != 'api.ts' and re.search(r'\bfetch\(', line):
+                offenders.append(f'{name}:{lineno} 直接 fetch（绕过 api.ts 的错误归一）')
+            if name != 'BaseModal.tsx' and 'modal-backdrop' in line:
+                offenders.append(f'{name}:{lineno} 手写弹窗遮罩（应走 BaseModal / ConfirmDialog）')
+    assert not offenders, '弹窗 / 请求绕过了统一外壳：\n' + '\n'.join(offenders)

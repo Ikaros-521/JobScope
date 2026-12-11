@@ -9,6 +9,7 @@ import type {
 } from "./api";
 import { toast, dismissToast, failedTaskToast, taskSucceeded } from "./toast";
 import { Badge, Button, Empty } from "./ui";
+import { useBackendReload } from "./backendStatus";
 import { Icon } from "./Icon";
 import { CityInput } from "./CityInput";
 import type { SavedLocation } from "./CityInput";
@@ -93,12 +94,17 @@ export function SourcesView({
 }) {
   // 来源健康度：首次切到该页时拉一次，之后手动刷新（不自动轮询，与「任务记录」同一节奏）。
   const [sourceHealth, setSourceHealth] = useState<SourceHealth[] | null>(null);
+  const [healthAttempt, setHealthAttempt] = useState(0);
   useEffect(() => {
     if (!active || tab !== "health" || sourceHealth !== null) return;
     void getSourceHealth()
       .then((data) => setSourceHealth(data.sources))
       .catch((err) => toast((err as Error).message, "error"));
-  }, [active, tab, sourceHealth]);
+  }, [active, tab, sourceHealth, healthAttempt]);
+  // 后端恢复后重读来源健康度（批次 3）：读失败时它停在 null，此前要切一次页签才会再读
+  useBackendReload(() => {
+    if (sourceHealth === null) setHealthAttempt((value) => value + 1);
+  });
 
   const browserSources = sources.filter((item) => item.browser_collectable);
   const browserSourceItem = browserSources.find(

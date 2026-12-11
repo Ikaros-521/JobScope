@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
+  errorMessage,
   getMergeOverview,
   getTask,
   post,
@@ -8,6 +9,8 @@ import {
   taskPollBudget,
 } from "./api";
 import { dismissToast, toast } from "./toast";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import type {
   ConversationNavigation,
   Evidence,
@@ -279,6 +282,8 @@ export function EvidenceWorkspace({
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState("");
   const [itemsLoading, setItemsLoading] = useState(true);
+  // 资料列表读取失败的原因（批次 3）：此前读失败后条目为空，显示成「还没有符合条件的资料」
+  const [loadError, setLoadError] = useState("");
   const request = useRef(0);
   // 当前页记忆（2026-12-09 B4）：切走再回来原位刷新，不再被打回第 1 页。
   const pageRef = useRef(1);
@@ -362,6 +367,7 @@ export function EvidenceWorkspace({
       if (token === request.current) {
         setItems(data.evidence);
         setInfo(data);
+        setLoadError("");
         if (data.groups) setGroups(data.groups);
         if (data.kind_counts) setKindCounts(data.kind_counts);
         if (reveal) revealListTop();
@@ -370,11 +376,20 @@ export function EvidenceWorkspace({
       if (token === request.current) setItemsLoading(false);
     }
   }
+  // 首载 / 重试 / 后端恢复共用：失败落 loadError（条目为空时显示错误态），不再抛出
+  function fetchItems() {
+    return load(pageRef.current).catch((err) => {
+      const message = errorMessage(err);
+      setLoadError(message);
+      // 已有资料时保留旧列表（错误态只在列表为空时接手），用 toast 说明这一次没刷新成
+      if (items.length > 0) toast(message, "error");
+    });
+  }
+  useBackendReload(() => {
+    if (active) void fetchItems();
+  });
   useEffect(() => {
-    if (active)
-      void load(pageRef.current).catch((err) =>
-        toast((err as Error).message, "error"),
-      );
+    if (active) void fetchItems();
     return () => {
       request.current++;
     };
@@ -969,6 +984,8 @@ export function EvidenceWorkspace({
             <span className="spinner" />
             正在读取全部资料…
           </div>
+        ) : loadError && !items.length ? (
+          <LoadError message={loadError} onRetry={() => void fetchItems()} />
         ) : items.length ? (
           groupEvidenceVersions(items).map((group) => (
             <LibraryItem

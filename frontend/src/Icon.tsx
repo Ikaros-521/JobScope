@@ -134,6 +134,12 @@ const paths: Record<string, ReactNode> = {
       <circle cx="12" cy="12" r="1.5" fill="currentColor" />
     </>
   ),
+  alert: (
+    <>
+      <path d="M12 4 3 20h18L12 4Z" />
+      <path d="M12 10v5M12 17.2v.6" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {

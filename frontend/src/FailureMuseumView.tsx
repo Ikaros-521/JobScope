@@ -1,7 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Icon } from "./Icon";
-import { date, getFailureMuseum, listInterviewWeakPoints } from "./api";
+import {
+  date,
+  errorMessage,
+  getFailureMuseum,
+  listInterviewWeakPoints,
+} from "./api";
 import type { FailureMuseum, InterviewDrillRef } from "./api";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 
 // 失败博物馆（2026-11-23）：跨场次失分模式报告（规则版）+ 已标注场次一览。
 // 价值主张：孤立的失败是消耗，重复的失败被看见才是信号——报告只点名重复，
@@ -32,20 +39,25 @@ export function FailureMuseumView({
 }) {
   const [data, setData] = useState<FailureMuseum | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let alive = true;
-    void getFailureMuseum()
-      .then((value) => {
-        if (alive) setData(value);
-      })
-      .catch((err) => {
-        if (alive) setError((err as Error).message);
-      });
-    return () => {
-      alive = false;
-    };
+  // 首载 / 重试 / 后端恢复共用。此前读失败只出一条英文原样报错，页头永远停在「加载中…」
+  // 且没有重试（批次 3 探测：失败博物馆卡在加载态）。
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await getFailureMuseum());
+      setError("");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
   }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  useBackendReload(load);
 
   return (
     <div className="fm-page">
@@ -54,26 +66,36 @@ export function FailureMuseumView({
         <span className="revision-label">
           {data
             ? `已归档 ${data.report.total_sessions} 场 · 纯本地规则统计，不调用模型`
-            : "加载中…"}
+            : loading
+              ? "加载中…"
+              : "暂时读不到馆藏"}
         </span>
       </section>
-      {error && (
-        <div className="iv-error" role="alert">
-          <span>{error}</span>
-        </div>
-      )}
-      {!data && !error && (
+      {/* 已有馆藏时重读不撤下旧内容（重试 / 后端恢复不闪一次加载态） */}
+      {loading && !data ? (
         <div className="iv-state">
           加载博物馆…
           <span className="spinner" />
         </div>
-      )}
-      {data && (
-        <PatternBoard
-          data={data}
-          onOpenInterview={onOpenInterview}
-          onOpenReport={onOpenReport}
-        />
+      ) : !data ? (
+        <LoadError message={error} onRetry={() => void load()} />
+      ) : (
+        <>
+          {/* 已有馆藏、只是刷新失败：保留旧内容，顶部一条带重试的提示 */}
+          {error && (
+            <LoadError
+              compact
+              title="没能刷新"
+              message={error}
+              onRetry={() => void load()}
+            />
+          )}
+          <PatternBoard
+            data={data}
+            onOpenInterview={onOpenInterview}
+            onOpenReport={onOpenReport}
+          />
+        </>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   computeReliability,
@@ -17,6 +17,8 @@ import type {
   Task,
 } from "./api";
 import { toast, dismissToast } from "./toast";
+import { LoadError } from "./ui";
+import { useBackendReload } from "./backendStatus";
 import {
   addCompareCompany,
   removeCompareCompany,
@@ -210,11 +212,30 @@ export function CompanyCompare() {
     setHighlight(0);
   }, [suggestions]);
 
+  // 后端恢复后的重取信号（批次 3）：断连期间读失败的报告记成了 null、分层被清空，
+  // 不重取会一直显示成「还没有可绘制的维度分」，直到手动重选。
+  const [recoverTick, setRecoverTick] = useState(0);
+  // 读失败的范围（批次 3）：参考报告 / 岗位分层「没读到」时不许下「都还没有维度分、去补采」
+  // 的结论——那是读取失败，不是没有数据；读失败的公司也不进「一键补数据」的目标，
+  // 否则会对其实已有报告的公司白发起一轮多平台检索。
+  const [reportFailures, setReportFailures] = useState<string[]>([]);
+  const [layersFailed, setLayersFailed] = useState(false);
+  // 丢掉读失败的记账并重取：错误态的「重试」与后端恢复共用
+  const retryReads = useCallback(() => {
+    // null = 没有报告或读失败，分不出来，一并清掉重读（确实没有的再读一次也很便宜）
+    setReports((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(([, value]) => value !== null),
+      ),
+    );
+    setRecoverTick((value) => value + 1);
+  }, []);
   // 岗位分层概要随所选公司/门槛档位变化重取：薪资对比按 职类×经验×学历 分层，不依赖参考报告是否生成。
   useEffect(() => {
     if (!selected.length) {
       setLayers({});
       setLayersLoading(false);
+      setLayersFailed(false);
       return;
     }
     let active = true;
@@ -226,15 +247,20 @@ export function CompanyCompare() {
     const timer = window.setTimeout(() => {
       getCompanyLayers(selected, gate)
         .then((data) => {
-          if (active)
+          if (active) {
+            setLayersFailed(false);
             setLayers(
               Object.fromEntries(
                 data.companies.map((row) => [row.company, row]),
               ),
             );
+          }
         })
         .catch(() => {
-          if (active) setLayers({});
+          if (active) {
+            setLayers({});
+            setLayersFailed(true);
+          }
         })
         .finally(() => {
           if (active) setLayersLoading(false);
@@ -244,27 +270,40 @@ export function CompanyCompare() {
       active = false;
       clearTimeout(timer);
     };
-  }, [selected, gatePreset]);
+  }, [selected, gatePreset, recoverTick]);
 
   // 参考报告只拉缺失的：新加入（含从资料库跨页加入、刷新后从 localStorage 恢复）逐家补，
   // 已有结果（含重算后写回的）不覆盖，避免闪回 loading 态。
+  const reportRun = useRef(0);
   useEffect(() => {
+    // 每跑一轮换一个编号：上一轮还在路上的响应（含失败）作废，不会把新一轮的结果改回失败
+    const run = ++reportRun.current;
     for (const name of selected) {
       if (reports[name] !== undefined) continue;
       getReliability(name)
-        .then(({ report }) =>
+        .then(({ report }) => {
+          if (reportRun.current !== run) return;
           setReports((prev) =>
             prev[name] === undefined ? { ...prev, [name]: report } : prev,
-          ),
-        )
-        .catch(() =>
+          );
+          setReportFailures((prev) =>
+            prev.includes(name) ? prev.filter((item) => item !== name) : prev,
+          );
+        })
+        .catch(() => {
+          if (reportRun.current !== run) return;
           setReports((prev) =>
             prev[name] === undefined ? { ...prev, [name]: null } : prev,
-          ),
-        );
+          );
+          setReportFailures((prev) =>
+            prev.includes(name) ? prev : [...prev, name],
+          );
+        });
     }
     // reports 不进依赖：它只是「哪些已拉过」的记账，入依赖会在每次写回后重跑整段。
-  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+    // recoverTick 必须在：重试 / 后端恢复后这一段要重跑，清掉的 null 才会被重新去取。
+  }, [selected, recoverTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useBackendReload(retryReads);
 
   const rows = useMemo(
     () => selected.map((name) => ({ company: name, report: reports[name] })),
@@ -272,16 +311,21 @@ export function CompanyCompare() {
   );
   // 还有公司的报告在途：报告类图表的空窗期先说明数据在路上，别下「没有维度分」的结论
   const reportsLoading = selected.some((name) => reports[name] === undefined);
+  // 有读取没成功：图表空着时说的是「没读到」，不是「没有数据」
+  const reportsFailed = reportFailures.some((name) => selected.includes(name));
+  const readFailed = reportsFailed || layersFailed;
   // 「一键补数据」的目标：报告已读且没有综合分的公司（从未算过与「依据不足」都算缺数据）。
+  // 读失败的公司不算——它可能早就有报告，补采是白跑一轮多平台检索。
   const needsCollect = useMemo(
     () =>
       selected.filter((name) => {
+        if (reportFailures.includes(name)) return false;
         const report = reports[name];
         return (
           report !== undefined && (report === null || report.score == null)
         );
       }),
-    [selected, reports],
+    [selected, reports, reportFailures],
   );
 
   // 加入对比的唯一入口：下拉点选或回车选高亮项。刻意不做「按原文加入」——
@@ -466,9 +510,11 @@ export function CompanyCompare() {
   }
   const batchTitle = reportsLoading
     ? "参考报告还在读取，稍候即可一键补采"
-    : !needsCollect.length
-      ? "所选公司都已有综合参考分，无需补采"
-      : `对未出分的公司逐家发起多平台检索（公告+快查+岗位多渠道），收尾自动把该公司 BOSS/智联的列表岗位补读成完整 JD，完成后自动重算并刷新图表。本次补充：${needsCollect.join("、")}`;
+    : readFailed
+      ? "有公司的参考报告或岗位分层没能读出来——先点上方「重试」读回来，再决定要不要补采；读失败的公司不在本次补采范围里。"
+      : !needsCollect.length
+        ? "所选公司都已有综合参考分，无需补采"
+        : `对未出分的公司逐家发起多平台检索（公告+快查+岗位多渠道），收尾自动把该公司 BOSS/智联的列表岗位补读成完整 JD，完成后自动重算并刷新图表。本次补充：${needsCollect.join("、")}`;
 
   // ── 图表 option 全部由 rows/layers 推导；没有可用数据时面板退成一句提示，不画空坐标系。 ──
   const radarOption = useMemo<ChartOption | null>(() => {
@@ -1007,6 +1053,14 @@ export function CompanyCompare() {
         </section>
       ) : (
         <>
+          {/* 读失败（批次 3）：先说「没读到」并给重试，不让下面三张空图去下「没有数据」的结论 */}
+          {readFailed && (
+            <LoadError
+              compact
+              message="有公司的参考报告或岗位分层没能读出来，读回来之前先别按「没有数据」处理。"
+              onRetry={retryReads}
+            />
+          )}
           <div className="compare-grid">
             <section className="paper-panel compare-chart-panel">
               <div className="compare-chart-title">
@@ -1021,7 +1075,9 @@ export function CompanyCompare() {
                 <p className="compare-chart-empty">
                   {reportsLoading
                     ? "正在读取参考报告…"
-                    : "所选公司都还没有可绘制的维度分——材料不够时先用「一键补数据」补采，再重算。"}
+                    : reportsFailed
+                      ? "参考报告还没读全，先点上方「重试」。"
+                      : "所选公司都还没有可绘制的维度分——材料不够时先用「一键补数据」补采，再重算。"}
                 </p>
               )}
             </section>
@@ -1038,7 +1094,9 @@ export function CompanyCompare() {
                 <p className="compare-chart-empty">
                   {reportsLoading
                     ? "正在读取参考报告…"
-                    : "还没有公司出综合分——材料不够时先用「一键补数据」补采，再重算。"}
+                    : reportsFailed
+                      ? "参考报告还没读全，先点上方「重试」。"
+                      : "还没有公司出综合分——材料不够时先用「一键补数据」补采，再重算。"}
                 </p>
               )}
             </section>
@@ -1126,7 +1184,9 @@ export function CompanyCompare() {
                 <p className="compare-chart-empty">
                   {reportsLoading
                     ? "正在读取参考报告…"
-                    : "还没有公司有完整岗位描述（列表摘要不参与评估）。"}
+                    : layersFailed
+                      ? "岗位分层还没读出来，先点上方「重试」。"
+                      : "还没有公司有完整岗位描述（列表摘要不参与评估）。"}
                 </p>
               )}
             </section>

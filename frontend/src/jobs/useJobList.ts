@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, errorMessage } from "../api";
 import type { Job, PageInfo } from "../api";
 import { jobQuery } from "./shared";
 import { emptyPage } from "../Pagination";
@@ -29,6 +29,9 @@ export function useJobList(options: {
   const [jobsTotal, setJobsTotal] = useState(0);
   // 首次岗位列表未回前保持骨架屏：App 的全局 loading 只覆盖元数据，列表另有自己的就绪位。
   const [jobsLoading, setJobsLoading] = useState(true);
+  // 列表读取失败的原因（批次 3）：此前读失败后列表为空且没有任何提示（首载还是未处理的
+  // Promise 拒绝）；现在记下原因，列表空时由视图显示错误态 + 重试。
+  const [jobsError, setJobsError] = useState("");
   const jobFilters = useRef<JobFilters>({
     q: "",
     location: "",
@@ -49,36 +52,47 @@ export function useJobList(options: {
       const params = jobQuery(filters);
       params.set("page", String(page));
       const token = ++jobsRequest.current;
-      const data = await api<PageInfo & { jobs: Job[] }>(
-        `/jobs?${params.toString()}`,
-      );
-      if (token === jobsRequest.current) {
-        setJobs(data.jobs);
-        setJobsInfo(data);
-        const active = filters;
-        if (
-          !active.q &&
-          !active.location &&
-          !active.source &&
-          !active.salaryMin &&
-          !active.salaryMax &&
-          !active.starred &&
-          !active.pipeline &&
-          !active.jdComplete &&
-          !active.hasReport &&
-          !active.order
-        ) {
-          setJobsTotal(data.total);
-          options.onTotalChange(data.total);
+      try {
+        const data = await api<PageInfo & { jobs: Job[] }>(
+          `/jobs?${params.toString()}`,
+        );
+        if (token === jobsRequest.current) {
+          setJobs(data.jobs);
+          setJobsInfo(data);
+          setJobsError("");
+          const active = filters;
+          if (
+            !active.q &&
+            !active.location &&
+            !active.source &&
+            !active.salaryMin &&
+            !active.salaryMax &&
+            !active.starred &&
+            !active.pipeline &&
+            !active.jdComplete &&
+            !active.hasReport &&
+            !active.order
+          ) {
+            setJobsTotal(data.total);
+            options.onTotalChange(data.total);
+          }
         }
+        return data.jobs;
+      } catch (err) {
+        // 记下原因后照常抛出：调用方（筛选 / 刷新的 perform）的 toast 行为不变
+        if (token === jobsRequest.current) setJobsError(errorMessage(err));
+        throw err;
       }
-      return data.jobs;
     },
     [options.onTotalChange],
   );
 
   useEffect(() => {
-    void loadJobs().finally(() => setJobsLoading(false));
+    loadJobs()
+      .catch(() => {
+        /* 已落 jobsError，视图显示错误态 */
+      })
+      .finally(() => setJobsLoading(false));
   }, [loadJobs]);
 
   // 行级补丁（星标/管线状态/跟进信息）：乐观更新列表条目，详情侧由组件同步。
@@ -93,6 +107,7 @@ export function useJobList(options: {
     jobsInfo,
     jobsTotal,
     jobsLoading,
+    jobsError,
     jobFilters,
     loadJobs,
     patchLocalJob,

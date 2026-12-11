@@ -6,6 +6,7 @@ import { McpManager } from "./McpManager";
 import { SkillManager } from "./SkillManager";
 import type { MarketMcp, MarketSkill } from "./api";
 import { navigateTabs } from "./tabNavigation";
+import { useBackendReload } from "./backendStatus";
 
 type Tab = "mcp-market" | "mcp" | "skill-market" | "skills";
 
@@ -38,6 +39,8 @@ export function AgentExtensions() {
   useEffect(() => {
     void load();
   }, []);
+  // 后端恢复后重读（批次 3）：断连期间读失败会一直停在错误态，此前只能手动点「重试」
+  useBackendReload(() => void load());
   async function act(
     key: string,
     action: () => Promise<void>,

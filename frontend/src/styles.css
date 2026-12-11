@@ -11706,6 +11706,13 @@ mark.search-hit {
   padding: 8px 12px;
   font-size: 13px;
 } /* 错误色板并轨 */
+.log-error-banner .text-button {
+  min-height: 0;
+  padding: 0 4px;
+  font-size: inherit;
+  color: inherit;
+  text-decoration: underline;
+}
 .log-follow-chip {
   position: absolute;
   bottom: 14px;
@@ -15056,6 +15063,28 @@ mark.search-hit {
 }
 .error-boundary-panel {
   width: min(560px, 100%);
+}
+/* 视图级错误边界（2026-12-11 易用性批次 3）：单个视图塌掉只占它那一格，不铺满整屏，
+   侧栏与其它视图照常可用。 */
+.error-boundary-pane {
+  min-height: 40vh;
+}
+/* 加载失败态（批次 3）：与空态同一版式，图标换警示色——「没读到」和「还没有」一眼可分。 */
+.load-error .empty-icon {
+  color: var(--color-status-error);
+}
+/* 窄侧栏里的紧凑版：接替原来那条小字空态的位置，重试是行内文字键 */
+.load-error-compact {
+  padding: 8px 2px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.load-error-compact .text-button {
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
 }
 
 /* 骨架原语（2026-11-28）：列表加载期先给占位再上真数据；reduced-motion 下 shimmer 停走仅剩底色。 */

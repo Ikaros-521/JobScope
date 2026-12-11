@@ -25,6 +25,8 @@ import type {
 } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useRunStream } from "./useRunStream";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import { Icon } from "./Icon";
 import { toast } from "./toast";
 
@@ -243,11 +245,25 @@ export function PrepPlanView({
   useEffect(() => {
     void load();
   }, [load]);
-  useEffect(() => {
-    void api<PageInfo & { jobs: Job[] }>("/jobs?page=1&page_size=100")
-      .then((result) => setJobs(result.jobs || []))
-      .catch(() => setJobs([]));
+  // 岗位候选（选择器用）：读不到时留空，由主数据的错误态与全局断连提示说明情况
+  const loadJobs = useCallback(async () => {
+    try {
+      const result = await api<PageInfo & { jobs: Job[] }>(
+        "/jobs?page=1&page_size=100",
+      );
+      setJobs(result.jobs || []);
+    } catch {
+      /* 留空 */
+    }
   }, []);
+  useEffect(() => {
+    void loadJobs();
+  }, [loadJobs]);
+  // 后端恢复后自动重拉（批次 3）：此前断连后只能手动点「重试」，候选岗位更是永远读不回来
+  useBackendReload(() => {
+    void load();
+    void loadJobs();
+  });
   useEffect(() => {
     if (!data?.plan) return;
     const prefs = data.plan.prefs || DEFAULT_FORM;
@@ -494,17 +510,12 @@ export function PrepPlanView({
 
   const generating = Boolean(runId);
 
-  if (error)
+  // 读不到且没有旧计划可显示：错误态 + 重试（此前一报错就把已有计划一起藏掉）
+  if (error && !data)
     return (
       <section className="prep-view" aria-label="面试备战计划">
         <div className="paper-panel">
-          <div className="empty">
-            <h3>暂时读不到备战计划</h3>
-            <p>{error}</p>
-            <button className="button secondary" onClick={() => void load()}>
-              重试
-            </button>
-          </div>
+          <LoadError message={error} onRetry={() => void load()} />
         </div>
       </section>
     );
@@ -595,6 +606,10 @@ export function PrepPlanView({
 
   return (
     <section className="prep-view" aria-label="面试备战计划">
+      {/* 已有旧计划、只是刷新失败：保留旧内容，顶部一条提示 + 重试 */}
+      {error && (
+        <LoadError compact message={error} onRetry={() => void load()} />
+      )}
       <div className="paper-panel pp-intro">
         <div className="section-heading">
           <div>

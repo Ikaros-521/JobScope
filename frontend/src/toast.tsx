@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BACKEND_DOWN_MESSAGE, readableMessage } from "./api";
 
 type ToastKind = "notice" | "error";
 type ToastAction = { label: string; onClick: () => void };
@@ -14,6 +15,8 @@ type ToastItem = {
 let items: ToastItem[] = [];
 let nextId = 0;
 const listeners = new Set<() => void>();
+// 后端断连常驻提示（2026-12-11 批次 3）的编号；非 null 表示它正在显示。
+let backendNoticeId: number | null = null;
 
 function emit() {
   listeners.forEach((listener) => listener());
@@ -27,6 +30,15 @@ export function toast(
   action?: ToastAction,
   durationMs?: number,
 ): number {
+  // 提示是全站报错的收口：非字符串 / 空消息换成兜底文案，浏览器原生的英文报错按固定形状翻译
+  // （各处大量 `(err as Error).message` 直接送进来，在这里统一兜住，不必逐处改）。
+  if (typeof message !== "string" || !message.trim())
+    message = "操作没有完成，请稍后重试。";
+  else message = readableMessage(message);
+  // 后端断连期间每条失败请求报的都是同一句话：常驻提示已说明情况并带重试，
+  // 散碎的同句提示不再叠加（会把常驻提示挤掉，或把别的提示刷出去）。
+  if (!sticky && backendNoticeId !== null && message === BACKEND_DOWN_MESSAGE)
+    return backendNoticeId;
   const id = ++nextId;
   const kept = items.filter(
     (item) => !(item.message === message && item.kind === kind),
@@ -39,8 +51,23 @@ export function toast(
 }
 
 export function dismissToast(id: number) {
+  if (id === backendNoticeId) backendNoticeId = null;
   items = items.filter((item) => item.id !== id);
   emit();
+}
+
+/** 后端断连常驻提示：全站只保留这一条（带「重试」），重复调用不叠加。 */
+export function showBackendDown(retry: () => void) {
+  if (backendNoticeId !== null) return;
+  backendNoticeId = toast(BACKEND_DOWN_MESSAGE, "error", true, {
+    label: "重试",
+    onClick: retry,
+  });
+}
+/** 后端恢复后撤掉常驻提示。 */
+export function clearBackendDown() {
+  if (backendNoticeId === null) return;
+  dismissToast(backendNoticeId);
 }
 
 type TaskLike = { status: string; message: string };

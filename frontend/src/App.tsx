@@ -1,6 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { api, getSourceHealth } from "./api";
+import { api, errorMessage, getSourceHealth } from "./api";
 import type {
   BrowserStatus,
   ConversationNavigation,
@@ -29,6 +29,9 @@ import {
 } from "./dirtyGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { BrowserQueueChip } from "./BrowserQueueChip";
+import { BackendWatch, useBackendReachable } from "./backendStatus";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { LoadError } from "./ui";
 import { useCompareSelection } from "./compareSelectionStore";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { Icon } from "./Icon";
@@ -94,18 +97,28 @@ const PrepPlanView = lazy(() =>
 );
 
 // 懒视图的加载占位：本地 chunk 秒级到位，占位只是防瞬间白屏。
-function LazyPane({ children }: { children: ReactNode }) {
+// 外面套一层视图级错误边界（批次 3）：chunk 拉不到或视图渲染崩溃只塌这一格，
+// resetKey 跟着当前视图走——切走再切回自动重试，不必刷新整页。
+function LazyPane({
+  children,
+  resetKey,
+}: {
+  children: ReactNode;
+  resetKey: string;
+}) {
   return (
-    <Suspense
-      fallback={
-        <div className="loading-state">
-          <span className="spinner" />
-          正在加载工作区…
-        </div>
-      }
-    >
-      {children}
-    </Suspense>
+    <ErrorBoundary variant="pane" resetKey={resetKey}>
+      <Suspense
+        fallback={
+          <div className="loading-state">
+            <span className="spinner" />
+            正在加载工作区…
+          </div>
+        }
+      >
+        {children}
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -116,11 +129,16 @@ export default function App() {
   // 今日概览（2026-11-18）是每天的第一屏：待办、新增与备份提醒都在这里。
   // 带 #/<view> 深链打开时落深链视图（刷新/书签保位）。
   const [view, setViewState] = useState<ViewId>(() => viewFromHash() ?? "today");
+  // setView 会被只注册一次的 hashchange 监听的闭包持有：同视图判断必须读最新值，
+  // 否则闭包里的 view 永远停在首屏那一个——浏览器回退 / 手改地址回到首屏视图时不生效
+  // （地址栏已是 #/today，页面还停在别的视图；2026-12-11 批次 3 冒烟发现）。
+  const viewRef = useRef(view);
+  viewRef.current = view;
   // 未保存守卫（批次 3 D10）：任何编辑器处于脏态时切视图先弹确认；
   // 确认「放弃并离开」才真正切换，取消则留下（hash 被改过时回写当前视图）。
   const [navBlocked, setNavBlocked] = useState<ViewId | null>(null);
   function setView(next: ViewId) {
-    if (next === view) return;
+    if (next === viewRef.current) return;
     if (dirtyKeys().length > 0) {
       setNavBlocked(next);
       return;
@@ -383,8 +401,13 @@ export default function App() {
   const [browserLimit, setBrowserLimit] = useState(20);
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
   const [online, setOnline] = useState(false);
+  // 后端可达性（批次 3）：由请求层维护——任一请求网络失败即断连，任一 HTTP 响应即恢复。
+  const backendUp = useBackendReachable();
   const [modelConfigured, setModelConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
+  // 简历正文读取失败的原因（批次 3）：非空时简历视图显示错误态并收起编辑器——
+  // 此前读失败会显示成空编辑器，看着像简历没了，接着编辑保存还会把真简历覆盖掉。
+  const [resumeError, setResumeError] = useState("");
   // 壳层异步动作（数据与采集页的按钮、我的简历保存）共用一个 busy 键。
   const [shellBusy, setShellBusy] = useState("");
   async function perform(key: string, action: () => Promise<void>) {
@@ -392,7 +415,7 @@ export default function App() {
     try {
       await action();
     } catch (err) {
-      toast((err as Error).message, "error");
+      toast(errorMessage(err), "error");
     } finally {
       setShellBusy("");
     }
@@ -461,8 +484,17 @@ export default function App() {
     setTasksInfo(data);
   }
   const refreshMetadata = useCallback(async () => {
+    // 连接状态只跟 /health 走、它一回来就更新，不并入下面的 allSettled：其余元数据
+    // （/locations、来源健康）在库忙时可能慢好几拍，等它们凑齐才亮「已连接」，侧栏会在
+    // 后端恢复后还多挂一阵「等待本地服务」。
+    void api<{ status: string; model_configured: boolean }>("/health").then(
+      (value) => {
+        setOnline(true);
+        setModelConfigured(value.model_configured);
+      },
+      () => setOnline(false),
+    );
     const results = await Promise.allSettled([
-      api<{ status: string; model_configured: boolean }>("/health"),
       api<{ sources: Source[] }>("/sources"),
       api<PageInfo & { tasks: Task[] }>("/tasks?page_size=10"),
       api<BrowserStatus>("/browser/status"),
@@ -471,24 +503,38 @@ export default function App() {
       api<PageInfo>("/knowledge?page_size=1"),
       getSourceHealth(),
     ]);
-    if (results[0].status === "fulfilled") {
-      setOnline(true);
-      setModelConfigured(results[0].value.model_configured);
-    } else setOnline(false);
-    if (results[1].status === "fulfilled") setSources(results[1].value.sources);
-    if (results[2].status === "fulfilled") {
-      setTasks(results[2].value.tasks);
-      setTasksInfo(results[2].value);
+    if (results[0].status === "fulfilled") setSources(results[0].value.sources);
+    if (results[1].status === "fulfilled") {
+      setTasks(results[1].value.tasks);
+      setTasksInfo(results[1].value);
     }
-    if (results[3].status === "fulfilled") setBrowser(results[3].value);
+    if (results[2].status === "fulfilled") setBrowser(results[2].value);
+    if (results[3].status === "fulfilled")
+      setLocations(results[3].value.locations);
     if (results[4].status === "fulfilled")
-      setLocations(results[4].value.locations);
+      setCityPinyin(results[4].value.pinyin);
     if (results[5].status === "fulfilled")
-      setCityPinyin(results[5].value.pinyin);
+      setKnowledgeTotal(results[5].value.total);
     if (results[6].status === "fulfilled")
-      setKnowledgeTotal(results[6].value.total);
-    if (results[7].status === "fulfilled")
-      setSourceHealth(results[7].value.sources);
+      setSourceHealth(results[6].value.sources);
+  }, []);
+  // 简历正文的唯一读取入口：初次加载、读取失败后的「重试」、后端恢复共用。
+  // 失败只记原因不弹 toast——错误态显示在简历视图里，右下角另有后端断连的常驻提示。
+  const loadResume = useCallback(async () => {
+    setResumeError("");
+    try {
+      const resume = await api<{
+        text: string;
+        format: string;
+        revision?: number;
+      }>("/resume");
+      setResumeText(resume.text || "");
+      setResumeFormat(resume.format || "text");
+      setResumeRevision(resume.revision ?? null);
+      setResumeSaved(Boolean(resume.text));
+    } catch (err) {
+      setResumeError(errorMessage(err));
+    }
   }, []);
   useEffect(() => {
     let active = true;
@@ -497,18 +543,13 @@ export default function App() {
         // /resume 与元数据并行（2026-12-09 去等待 B4）：简历正文只有简历视图消费，
         // 此前串行在元数据之后卡住全局 loading 一整个往返；并行后首屏提前一轮 RTT。
         // resume 未到时 resumeText 为空，脏守卫天然不拦，无初值误拦风险。
-        const [, resume] = await Promise.all([
-          Promise.all([refreshMetadata(), refreshFavCount()]),
-          api<{ text: string; format: string; revision?: number }>("/resume"),
+        await Promise.all([
+          refreshMetadata(),
+          refreshFavCount(),
+          loadResume(),
         ]);
-        if (active) {
-          setResumeText(resume.text || "");
-          setResumeFormat(resume.format || "text");
-          setResumeRevision(resume.revision ?? null);
-          setResumeSaved(Boolean(resume.text));
-        }
       } catch (err) {
-        if (active) toast((err as Error).message, "error");
+        if (active) toast(errorMessage(err), "error");
       } finally {
         if (active) setLoading(false);
       }
@@ -517,7 +558,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [refreshMetadata, refreshFavCount]);
+  }, [refreshMetadata, refreshFavCount, loadResume]);
   async function saveResume(event: FormEvent) {
     event.preventDefault();
     await perform("resume", async () => {
@@ -633,8 +674,15 @@ export default function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <span className={`connection-dot ${online ? "connected" : ""}`} />
-          {online ? "本地工作区已连接" : "等待本地服务"}
+          {/* 断连时换一句更直白的话：此前一直是「等待本地服务」，看着像还在连而不是连不上 */}
+          <span
+            className={`connection-dot ${online && backendUp ? "connected" : ""}`}
+          />
+          {!backendUp
+            ? "连不上本地服务"
+            : online
+              ? "本地工作区已连接"
+              : "等待本地服务"}
           <button
             className="text-button sidebar-tutorial-button"
             onClick={() => setTutorialOpen(true)}
@@ -736,100 +784,106 @@ export default function App() {
           </div>
         </header>
         <div hidden={view !== "evidence"} className="evidence-view">
-          <EvidenceWorkspace
-            active={view === "evidence"}
-            refreshMetadata={refreshMetadata}
-            modelConfigured={modelConfigured}
-            onConfigureModel={configureModel}
-            onOpenLookup={(name) => {
-              setSourcesTab("lookup");
-              setLookupPrefill(name);
-              setView("sources");
-            }}
-            navigation={chatNavigation}
-            onNavigateConversation={navigateConversation}
-            onOpened={chatOpened}
-            onManageExtensions={() => openSettings("extensions")}
-            onOpenCompare={() => setView("compare")}
-            onOpenKnowledge={() => setView("knowledge")}
-            openCompanyChat={companyChatRequest}
-            openRecords={companyLibraryRequest}
-            onOpenJob={openJobFrom}
-            onWorkshop={openWorkshop}
-          />
+          <ErrorBoundary variant="pane" resetKey={view}>
+            <EvidenceWorkspace
+              active={view === "evidence"}
+              refreshMetadata={refreshMetadata}
+              modelConfigured={modelConfigured}
+              onConfigureModel={configureModel}
+              onOpenLookup={(name) => {
+                setSourcesTab("lookup");
+                setLookupPrefill(name);
+                setView("sources");
+              }}
+              navigation={chatNavigation}
+              onNavigateConversation={navigateConversation}
+              onOpened={chatOpened}
+              onManageExtensions={() => openSettings("extensions")}
+              onOpenCompare={() => setView("compare")}
+              onOpenKnowledge={() => setView("knowledge")}
+              openCompanyChat={companyChatRequest}
+              openRecords={companyLibraryRequest}
+              onOpenJob={openJobFrom}
+              onWorkshop={openWorkshop}
+            />
+          </ErrorBoundary>
         </div>
 
         {/* 岗位研究常驻挂载（hidden 切换）：筛选与选中状态在视图切换间保留；跨视图联动经下方信号。 */}
-        <JobResearch
-          active={view === "jobs"}
-          loading={loading}
-          sources={sources}
-          locations={locations}
-          cityPinyin={cityPinyin}
-          modelConfigured={modelConfigured}
-          resumeSaved={resumeSaved}
-          sourceNames={sourceNames}
-          sourceHealth={sourceHealth}
-          query={query}
-          onQueryChange={setQuery}
-          location={location}
-          onLocationChange={setLocation}
-          source={source}
-          onSourceChange={setSource}
-          refreshMetadata={refreshMetadata}
-          refreshFavorites={refreshFavCount}
-          onTotalChange={setJobsTotal}
-          onOpenSettings={openSettings}
-          onConfigureModel={configureModel}
-          onOpenSources={(tab, prefillCompany) => {
-            setSourcesTab(tab);
-            setLookupPrefill(prefillCompany || "");
-            setView("sources");
-          }}
-          onOpenCompanyChat={openCompanyChat}
-          onOpenLibrary={openLibrary}
-          onOpenGlobalAgent={openGlobalAgent}
-          onOpenCompare={() => setView("compare")}
-          onOpenKnowledge={() => setView("knowledge")}
-          onOpenResume={() => setView("resume")}
-          onOpenInterview={(jobId) => openInterview(jobId)}
-          onNavigateConversation={navigateConversation}
-          onConversationOpened={chatOpened}
-          onWorkshopPrefill={openWorkshop}
-          openRequest={jobOpenRequest}
-          onOpenHandled={() => setJobOpenRequest(null)}
-          bossImportRequest={bossImportRequest}
-          onBossImportHandled={() => setBossImportRequest(null)}
-          favoritesTick={favoritesTick}
-          refreshTick={refreshTick}
-        />
-
-        {view === "today" && (
-          <TodayView
-            onOpenJob={openJobFrom}
-            onOpenFavorites={() => setView("favorites")}
-            onOpenSources={() => {
-              setSourcesTab("collect");
+          <ErrorBoundary variant="pane" resetKey={view}>
+          <JobResearch
+            active={view === "jobs"}
+            loading={loading}
+            sources={sources}
+            locations={locations}
+            cityPinyin={cityPinyin}
+            modelConfigured={modelConfigured}
+            resumeSaved={resumeSaved}
+            sourceNames={sourceNames}
+            sourceHealth={sourceHealth}
+            query={query}
+            onQueryChange={setQuery}
+            location={location}
+            onLocationChange={setLocation}
+            source={source}
+            onSourceChange={setSource}
+            refreshMetadata={refreshMetadata}
+            refreshFavorites={refreshFavCount}
+            onTotalChange={setJobsTotal}
+            onOpenSettings={openSettings}
+            onConfigureModel={configureModel}
+            onOpenSources={(tab, prefillCompany) => {
+              setSourcesTab(tab);
+              setLookupPrefill(prefillCompany || "");
               setView("sources");
             }}
-            onOpenJobs={() => {
-              setJobOpenRequest({ kind: "list", token: Date.now() });
-              setView("jobs");
-            }}
-            onOpenSettings={() => openSettings("system")}
-            onPrescriptionNavigate={openPrescriptionTarget}
-            onOpenPrepPlan={() => setView("prep-plan")}
-            onOpenEvidence={() => setView("evidence")}
-            onOpenInterview={() => openInterview()}
-            modelConfigured={modelConfigured}
-            onAskAgent={openGlobalAgent}
-            onOpenModelSettings={() => openSettings("model")}
-            onModelConfigured={() => refreshMetadata()}
+            onOpenCompanyChat={openCompanyChat}
+            onOpenLibrary={openLibrary}
+            onOpenGlobalAgent={openGlobalAgent}
+            onOpenCompare={() => setView("compare")}
+            onOpenKnowledge={() => setView("knowledge")}
+            onOpenResume={() => setView("resume")}
+            onOpenInterview={(jobId) => openInterview(jobId)}
+            onNavigateConversation={navigateConversation}
+            onConversationOpened={chatOpened}
+            onWorkshopPrefill={openWorkshop}
+            openRequest={jobOpenRequest}
+            onOpenHandled={() => setJobOpenRequest(null)}
+            bossImportRequest={bossImportRequest}
+            onBossImportHandled={() => setBossImportRequest(null)}
+            favoritesTick={favoritesTick}
+            refreshTick={refreshTick}
           />
-        )}
+          </ErrorBoundary>
+
+          <ErrorBoundary variant="pane" resetKey={view}>
+          {view === "today" && (
+            <TodayView
+              onOpenJob={openJobFrom}
+              onOpenFavorites={() => setView("favorites")}
+              onOpenSources={() => {
+                setSourcesTab("collect");
+                setView("sources");
+              }}
+              onOpenJobs={() => {
+                setJobOpenRequest({ kind: "list", token: Date.now() });
+                setView("jobs");
+              }}
+              onOpenSettings={() => openSettings("system")}
+              onPrescriptionNavigate={openPrescriptionTarget}
+              onOpenPrepPlan={() => setView("prep-plan")}
+              onOpenEvidence={() => setView("evidence")}
+              onOpenInterview={() => openInterview()}
+              modelConfigured={modelConfigured}
+              onAskAgent={openGlobalAgent}
+              onOpenModelSettings={() => openSettings("model")}
+              onModelConfigured={() => refreshMetadata()}
+            />
+          )}
+          </ErrorBoundary>
 
         {view === "knowledge" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <KnowledgeView onCountChange={setKnowledgeTotal} />
           </LazyPane>
         )}
@@ -837,45 +891,47 @@ export default function App() {
         {view === "global" && (
           <>
             <h1 className="sr-only">全局对话</h1>
+            <ErrorBoundary variant="pane" resetKey={view}>
             <ChatWorkspace
-              scope={{ kind: "global" }}
-              modelConfigured={modelConfigured}
-              onConfigureModel={configureModel}
-              onManageExtensions={() => openSettings("extensions")}
-              onOpenKnowledge={() => setView("knowledge")}
-              navigation={
-                chatNavigation?.scope.kind === "global" ? chatNavigation : null
-              }
-              onNavigateConversation={navigateConversation}
-              onOpened={chatOpened}
-              prefill={chatPrompt}
-              onPrefillConsumed={() => setChatPrompt(null)}
-              onOpenJob={openJobFrom}
-              onWorkshop={openWorkshop}
-              onOpenInterview={(jobId) => openInterview(jobId)}
-              onBasicNavigate={(target) => {
-                if (target === "sources") {
-                  setSourcesTab("collect");
-                  setView("sources");
-                } else if (target === "jobs") {
-                  setJobOpenRequest({ kind: "list", token: Date.now() });
-                  setView("jobs");
-                } else if (target === "evidence") setView("evidence");
-                else setView("favorites");
-              }}
-              onModelConfigured={() => refreshMetadata()}
-            />
+                scope={{ kind: "global" }}
+                modelConfigured={modelConfigured}
+                onConfigureModel={configureModel}
+                onManageExtensions={() => openSettings("extensions")}
+                onOpenKnowledge={() => setView("knowledge")}
+                navigation={
+                  chatNavigation?.scope.kind === "global" ? chatNavigation : null
+                }
+                onNavigateConversation={navigateConversation}
+                onOpened={chatOpened}
+                prefill={chatPrompt}
+                onPrefillConsumed={() => setChatPrompt(null)}
+                onOpenJob={openJobFrom}
+                onWorkshop={openWorkshop}
+                onOpenInterview={(jobId) => openInterview(jobId)}
+                onBasicNavigate={(target) => {
+                  if (target === "sources") {
+                    setSourcesTab("collect");
+                    setView("sources");
+                  } else if (target === "jobs") {
+                    setJobOpenRequest({ kind: "list", token: Date.now() });
+                    setView("jobs");
+                  } else if (target === "evidence") setView("evidence");
+                  else setView("favorites");
+                }}
+                onModelConfigured={() => refreshMetadata()}
+              />
+          </ErrorBoundary>
           </>
         )}
 
         {view === "compare" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <CompanyCompare />
           </LazyPane>
         )}
 
         {view === "interview" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <InterviewView
               deepLink={interviewRequest}
               modelConfigured={modelConfigured}
@@ -886,13 +942,13 @@ export default function App() {
         )}
 
         {view === "prep-plan" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <PrepPlanView onOpenInterview={openInterview} />
           </LazyPane>
         )}
 
         {view === "favorites" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <FavoritesView
               onOpenJob={openJobFrom}
               onOpenCompare={() => setView("compare")}
@@ -918,6 +974,13 @@ export default function App() {
               )}
             </section>
             <div className="resume-layout">
+              {/* 读取失败时不摆一个空编辑器出来（像简历没了，还会被空内容覆盖）：先解决读取 */}
+              {resumeError ? (
+                <LoadError
+                  message={resumeError}
+                  onRetry={() => void loadResume()}
+                />
+              ) : (
               <form className="paper-panel resume-editor" onSubmit={saveResume}>
                 <div className="section-heading">
                   <h2>简历与事实档案</h2>
@@ -984,21 +1047,22 @@ export default function App() {
                   <Icon name="book" size={18} />
                   <p>
                     文件在本机提取文字，确认保存后仅保留文本。启用外部模型分析时，相关资料可能发送至你配置的模型服务。
-                  </p>
-                </div>
+                </p>
+              </div>
               </form>
+              )}
             </div>
           </>
         )}
 
         {view === "profile" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <ProfileView onImportViaChat={openGlobalAgent} />
           </LazyPane>
         )}
 
         {view === "workshop" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <ResumeWorkshop
               prefill={workshopPrefill}
               onPrefillConsumed={() => setWorkshopPrefill(null)}
@@ -1008,19 +1072,19 @@ export default function App() {
         )}
 
         {view === "runway" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <RunwayView />
           </LazyPane>
         )}
 
         {view === "jd-assessment" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <JdAssessmentView />
           </LazyPane>
         )}
 
         {view === "failure-museum" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <FailureMuseumView
               onOpenInterview={openInterview}
               onOpenReport={(sessionId) =>
@@ -1031,7 +1095,7 @@ export default function App() {
         )}
 
         {view === "sources" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <SourcesView
               active={view === "sources"}
               tab={sourcesTab}
@@ -1074,7 +1138,7 @@ export default function App() {
         )}
 
         {view === "logs" && (
-          <LazyPane>
+          <LazyPane resetKey={view}>
             <LogView />
           </LazyPane>
         )}
@@ -1120,7 +1184,7 @@ export default function App() {
               aria-labelledby="settings-model-tab"
               hidden={settingsTab !== "model"}
             >
-              <LazyPane>
+              <LazyPane resetKey={view}>
                 <ModelSettings onSaved={refreshMetadata} />
               </LazyPane>
             </div>
@@ -1130,7 +1194,7 @@ export default function App() {
               aria-labelledby="settings-system-tab"
               hidden={settingsTab !== "system"}
             >
-              <LazyPane>
+              <LazyPane resetKey={view}>
                 <SystemSettings />
               </LazyPane>
             </div>
@@ -1141,7 +1205,7 @@ export default function App() {
               hidden={settingsTab !== "extensions"}
               className="extensions-view"
             >
-              <LazyPane>
+              <LazyPane resetKey={view}>
                 <AgentExtensions />
               </LazyPane>
             </div>
@@ -1172,6 +1236,15 @@ export default function App() {
         />
       )}
       <Tutorial open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
+      {/* 后端断连看护（批次 3）：常驻提示 + 自动探活；恢复后各视图自行重拉，这里只补壳层那份 */}
+      <BackendWatch
+        onRecovered={() => {
+          void refreshMetadata();
+          void refreshFavCount();
+          setRefreshTick((tick) => tick + 1);
+          if (resumeError) void loadResume();
+        }}
+      />
     <GlobalSearch
       onOpenJob={openJobFrom}
       onOpenCompany={openCompanyChat}

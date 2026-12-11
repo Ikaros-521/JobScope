@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BaseModal } from "./BaseModal";
 import {
   date,
   getOutreachVersions,
@@ -110,103 +111,93 @@ export function OutreachEditor({
 
   const shown = versions.filter((item) => item.kind === kind);
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
+    <BaseModal
+      className="outreach-editor"
+      labelledBy="outreach-title"
+      onClose={onClose}
+      busy={Boolean(busy)}
     >
-      <section
-        className="modal paper-panel outreach-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="outreach-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !busy) onClose();
-        }}
-      >
-        <div className="section-heading">
-          <div>
-            <h2 id="outreach-title">触达话术</h2>
-          </div>
+      <div className="section-heading">
+        <div>
+          <h2 id="outreach-title">触达话术</h2>
+        </div>
+        <button
+          className="icon-button"
+          aria-label="关闭弹窗"
+          onClick={onClose}
+          disabled={Boolean(busy)}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+      <p className="muted body-small">
+        {job.title} · {job.company} · 发送仍在招聘站手动完成，这里只生成与记录
+      </p>
+      <div className="outreach-kinds" role="group" aria-label="话术类型">
+        {KINDS.map((item) => (
           <button
-            className="icon-button"
-            aria-label="关闭弹窗"
-            onClick={onClose}
-            disabled={Boolean(busy)}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-        <p className="muted body-small">
-          {job.title} · {job.company} · 发送仍在招聘站手动完成，这里只生成与记录
-        </p>
-        <div className="outreach-kinds" role="group" aria-label="话术类型">
-          {KINDS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              title={item.hint}
-              className={`pipeline-filter-chip${kind === item.id ? " active" : ""}`}
-              onClick={() => setKind(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-          <Button
-            className="button primary small outreach-generate"
+            key={item.id}
             type="button"
-            busy={busy === "generate"}
-            disabled={Boolean(busy)}
-            onClick={generate}
+            title={item.hint}
+            className={`pipeline-filter-chip${kind === item.id ? " active" : ""}`}
+            onClick={() => setKind(item.id)}
           >
-            生成
-            <Icon name="wand" size={14} />
-          </Button>
-        </div>
-        {shown.length === 0 ? (
-          <p className="muted body-small outreach-empty">
-            还没有「{KINDS.find((item) => item.id === kind)?.label}
-            」话术，点「生成」创建第一版。
-          </p>
-        ) : (
-          <ul className="outreach-versions">
-            {shown.map((item) => (
-              <li key={item.id} className={item.used_at ? "used" : ""}>
-                <p className="outreach-text">{item.text}</p>
-                <div className="outreach-meta">
-                  <span className="tiny-label">
-                    {ORIGIN_NAMES[item.origin] || item.origin} ·{" "}
-                    {date(item.created_at)}
-                    {item.used_at ? " · 已使用" : ""}
-                  </span>
-                  <span className="outreach-actions">
+            {item.label}
+          </button>
+        ))}
+        <Button
+          className="button primary small outreach-generate"
+          type="button"
+          busy={busy === "generate"}
+          disabled={Boolean(busy)}
+          onClick={generate}
+        >
+          生成
+          <Icon name="wand" size={14} />
+        </Button>
+      </div>
+      {shown.length === 0 ? (
+        <p className="muted body-small outreach-empty">
+          还没有「{KINDS.find((item) => item.id === kind)?.label}
+          」话术，点「生成」创建第一版。
+        </p>
+      ) : (
+        <ul className="outreach-versions">
+          {shown.map((item) => (
+            <li key={item.id} className={item.used_at ? "used" : ""}>
+              <p className="outreach-text">{item.text}</p>
+              <div className="outreach-meta">
+                <span className="tiny-label">
+                  {ORIGIN_NAMES[item.origin] || item.origin} ·{" "}
+                  {date(item.created_at)}
+                  {item.used_at ? " · 已使用" : ""}
+                </span>
+                <span className="outreach-actions">
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={Boolean(busy)}
+                    onClick={() => copy(item)}
+                  >
+                    复制
+                  </button>
+                  {!item.used_at && (
                     <button
                       type="button"
                       className="text-button"
                       disabled={Boolean(busy)}
-                      onClick={() => copy(item)}
+                      title="把这条发到了招聘站后标一下，A/B 对比靠它"
+                      onClick={() => markUsed(item)}
                     >
-                      复制
+                      标记已用
                     </button>
-                    {!item.used_at && (
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={Boolean(busy)}
-                        title="把这条发到了招聘站后标一下，A/B 对比靠它"
-                        onClick={() => markUsed(item)}
-                      >
-                        标记已用
-                      </button>
-                    )}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
+                  )}
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </BaseModal>
   );
 }

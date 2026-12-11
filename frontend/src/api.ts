@@ -2197,33 +2197,165 @@ export function getJobReport(jobId: string, reportId: string) {
   );
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
-  });
-  return readResponse<T>(response);
+// ---- 请求层错误口径（2026-12-11 易用性批次 3）----
+// 此前网络层失败原样抛 fetch 的英文（"Failed to fetch"），全站约 150 处
+// `toast(err.message)` / `setError(err.message)` 把它直接端给用户；视图又多数
+// `.catch(() => setX([]))`，后端没起来时页面显示成「还没有收藏」「知识库还是空的」。
+// 这里在源头把错误归一成结构化 ApiError：message 一律是可读中文，kind 供视图区分
+// 「后端连不上」与「业务报错」；可达性变化经 subscribeBackend 通知横幅与各视图。
+export type ApiErrorKind = "network" | "timeout" | "http" | "protocol";
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind;
+  readonly status: number;
+  constructor(kind: ApiErrorKind, message: string, status = 0) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+  }
 }
-export async function download(path: string, filename: string): Promise<void> {
-  const response = await fetch(`/api${path}`);
-  if (!response.ok) throw new Error("导出失败，请稍后重试。");
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
+export const BACKEND_DOWN_MESSAGE =
+  "连不上本地服务，请确认 JobScope 后端已启动后重试。";
+/** 请求挂死时的兜底超时：只防「永不返回」，不参与正常的慢快判断。取值高于服务端
+ *  自己的全部上限（模型非流式传输 600 秒、同步采集实测约 190 秒），正常的慢请求
+ *  不会被它截断；个别接口可用 api() 第三个参数放宽，传 0 关闭。 */
+export const API_TIMEOUT_MS = 10 * 60 * 1000;
+// 浏览器原生异常的英文原样报错（请求层之外的来源：剪贴板 / 麦克风等设备权限、
+// 定时器超时）。只按「XxxError: …」的固定形状整句翻译，不做子串猜测——后端透传的
+// 上游报错里也可能有 permission denied 之类字样，不能被误译成权限问题。
+const BROWSER_ERROR_MESSAGES: Record<string, string> = {
+  NotAllowedError: "浏览器没有授予所需权限，请在地址栏的权限设置里允许后重试。",
+  PermissionDeniedError:
+    "浏览器没有授予所需权限，请在地址栏的权限设置里允许后重试。",
+  NotFoundError: "没有找到可用的设备或文件，请检查是否已连接、是否还在后重试。",
+  NotReadableError: "设备被其他程序占用或不可用，请关闭占用它的程序后重试。",
+  SecurityError: "浏览器出于安全限制拒绝了这次操作。",
+  TimeoutError: "操作超时，请稍后重试。",
+  AbortError: "操作已取消。",
+};
+export function readableMessage(message: string): string {
+  const text = message.trim();
+  // 绕过请求层漏出来的网络原话（直接 fetch / 第三方代码抛的）
+  if (/^(TypeError: )?(Failed to fetch|Load failed|Network request failed)$/.test(text))
+    return BACKEND_DOWN_MESSAGE;
+  const name = /^([A-Za-z]+Error)(?::|$)/.exec(text)?.[1];
+  return (name && BROWSER_ERROR_MESSAGES[name]) || message;
 }
-async function readResponse<T>(response: Response): Promise<T> {
-  const text = await response.text();
+/** 任意抛出值 → 给用户看的一行中文；非 Error 的抛出值用兜底文案，浏览器原生英文报错按固定形状翻译。 */
+export function errorMessage(
+  error: unknown,
+  fallback = "操作没有完成，请稍后重试。",
+): string {
+  if (!(error instanceof Error) || !error.message.trim()) return fallback;
+  return error instanceof ApiError ? error.message : readableMessage(error.message);
+}
+/** 后端连不上（网络断 / 超时 / 网关类 5xx）：视图据此显示错误态而不是空列表。 */
+export function isBackendDownError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.kind === "network" ||
+      error.kind === "timeout" ||
+      error.status >= 502)
+  );
+}
+
+let backendDown = false;
+const reachabilityListeners = new Set<(down: boolean) => void>();
+export function backendReachable(): boolean {
+  return !backendDown;
+}
+function markBackend(down: boolean) {
+  if (down === backendDown) return;
+  backendDown = down;
+  reachabilityListeners.forEach((listener) => listener(down));
+}
+/** 订阅后端可达性变化；返回取消订阅函数。恢复（down=false）时视图据此自动重拉。 */
+export function subscribeBackend(
+  listener: (down: boolean) => void,
+): () => void {
+  reachabilityListeners.add(listener);
+  return () => {
+    reachabilityListeners.delete(listener);
+  };
+}
+/** 主动探活（全局横幅的重试 / 自动恢复用）：绕开 api() 以免递归记状态。 */
+export async function checkBackend(): Promise<boolean> {
+  const budget = timeoutBudget(5000);
+  let response: Response;
+  try {
+    response = await fetch("/api/health", {
+      cache: "no-store",
+      signal: budget.signal(),
+    });
+  } catch {
+    markBackend(true);
+    return false;
+  }
+  markBackend(!response.ok);
+  return response.ok;
+}
+
+function timeoutBudget(ms: number) {
+  const signal =
+    ms > 0 &&
+    typeof AbortSignal !== "undefined" &&
+    "timeout" in AbortSignal
+      ? AbortSignal.timeout(ms)
+      : undefined;
+  return {
+    timedOut: () => signal?.aborted === true,
+    // 调用方自带 signal 时合并；内核不支持合并则只保留调用方的（行为同改造前）。
+    signal(caller?: AbortSignal | null): AbortSignal | undefined {
+      if (!signal) return caller ?? undefined;
+      if (!caller) return signal;
+      return "any" in AbortSignal ? AbortSignal.any([caller, signal]) : caller;
+    },
+  };
+}
+// 收到任何 HTTP 响应都说明后端进程在；只有网关类 5xx（后端已不在这个端口上应答）算断连。
+function noteResponse(status: number) {
+  markBackend(status >= 502);
+}
+// 把 fetch / 读响应阶段的任意抛出值归一成 ApiError，并同步可达性。
+// 调用方自己取消的（其 signal 已中止且不是超时）原样抛出，不冒充「后端连不上」。
+function toApiError(
+  error: unknown,
+  budget: ReturnType<typeof timeoutBudget>,
+  callerSignal?: AbortSignal | null,
+): unknown {
+  if (error instanceof ApiError) {
+    markBackend(isBackendDownError(error));
+    return error;
+  }
+  if (budget.timedOut()) {
+    markBackend(true);
+    return new ApiError(
+      "timeout",
+      "请求超时：后端长时间没有返回，可能正忙或已无响应，请稍后重试。",
+    );
+  }
+  if (callerSignal?.aborted) return error;
+  if (error instanceof Error && error.name === "AbortError") return error;
+  markBackend(true);
+  return new ApiError("network", BACKEND_DOWN_MESSAGE);
+}
+async function readResponse<T>(
+  response: Response,
+  budget: ReturnType<typeof timeoutBudget>,
+): Promise<T> {
+  let text: string;
   let data: Record<string, unknown>;
   try {
+    text = await response.text();
     data = JSON.parse(text);
-  } catch {
-    throw new Error(
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw toApiError(error, budget);
+    throw new ApiError(
+      response.ok ? "protocol" : "network",
       response.ok
         ? "服务返回了无法读取的数据。"
         : "无法连接后端服务，请检查服务是否已启动。",
+      response.status,
     );
   }
   if (!response.ok) {
@@ -2234,18 +2366,74 @@ async function readResponse<T>(response: Response): Promise<T> {
         : Array.isArray(detail)
           ? detail.map((item: { msg?: string }) => item.msg).join("；")
           : `请求失败（${response.status}）`;
-    throw new Error(message);
+    throw new ApiError("http", message, response.status);
   }
   return data as T;
 }
+export async function api<T>(
+  path: string,
+  options?: RequestInit,
+  timeoutMs = API_TIMEOUT_MS,
+): Promise<T> {
+  const budget = timeoutBudget(timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      ...options,
+      signal: budget.signal(options?.signal),
+      headers: { "Content-Type": "application/json", ...options?.headers },
+    });
+  } catch (error) {
+    throw toApiError(error, budget, options?.signal);
+  }
+  noteResponse(response.status);
+  try {
+    return await readResponse<T>(response, budget);
+  } catch (error) {
+    throw toApiError(error, budget, options?.signal);
+  }
+}
+export async function download(path: string, filename: string): Promise<void> {
+  const budget = timeoutBudget(API_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { signal: budget.signal() });
+  } catch (error) {
+    throw toApiError(error, budget);
+  }
+  noteResponse(response.status);
+  if (!response.ok) {
+    throw toApiError(
+      new ApiError("http", "导出失败，请稍后重试。", response.status),
+      budget,
+    );
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 export async function upload<T>(path: string, file: Blob): Promise<T> {
-  return readResponse<T>(
-    await fetch(`/api${path}`, {
+  const budget = timeoutBudget(API_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
       method: "POST",
       body: file,
+      signal: budget.signal(),
       headers: { "Content-Type": "application/octet-stream" },
-    }),
-  );
+    });
+  } catch (error) {
+    throw toApiError(error, budget);
+  }
+  noteResponse(response.status);
+  try {
+    return await readResponse<T>(response, budget);
+  } catch (error) {
+    throw toApiError(error, budget);
+  }
 }
 export const post = <T>(path: string, body: unknown = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(body) });
@@ -3661,14 +3849,26 @@ export async function synthesizeTts(
   },
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await fetch("/api/tts/synthesize", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+  // 语音合成可被调用方主动停止：调用方 signal 已中止时原样抛出（调用方按 AbortError 识别）。
+  const budget = timeoutBudget(API_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch("/api/tts/synthesize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: budget.signal(signal),
+    });
+  } catch (error) {
+    throw toApiError(error, budget, signal);
+  }
+  noteResponse(response.status);
   if (!response.ok) {
-    await readResponse<never>(response);
+    try {
+      await readResponse<never>(response, budget);
+    } catch (error) {
+      throw toApiError(error, budget, signal);
+    }
   }
   return response.blob();
 }

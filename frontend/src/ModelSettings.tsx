@@ -21,6 +21,8 @@ import type {
   ModelPurpose,
 } from "./api";
 import { toast } from "./toast";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { navigateTabs } from "./tabNavigation";
 import { ChannelOpticsFields } from "./ChannelOpticsFields";
@@ -205,6 +207,13 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
       active = false;
     };
   }, [loadAttempt]);
+  // 后端恢复后自动重新加载（批次 3）：只在读失败时触发，已加载的配置表单不动（可能有未保存修改）
+  useBackendReload(() => {
+    if (loadError) {
+      setLoadError(null);
+      setLoadAttempt((current) => current + 1);
+    }
+  });
 
   function refreshBindings() {
     return getBindings().then(setBindings);
@@ -706,20 +715,14 @@ export function ModelSettings({ onSaved }: { onSaved: () => Promise<void> }) {
       </section>
       {loadError ? (
         <section className="paper-panel">
-          <div role="alert">
-            <h2>暂时无法读取模型配置</h2>
-            <p>{loadError}</p>
-          </div>
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => {
+          <LoadError
+            title="暂时无法读取模型配置"
+            message={loadError}
+            onRetry={() => {
               setLoadError(null);
               setLoadAttempt((current) => current + 1);
             }}
-          >
-            重新加载
-          </button>
+          />
         </section>
       ) : (
         <div className="model-settings-shell">

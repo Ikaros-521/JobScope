@@ -11,6 +11,7 @@ import {
   deleteExperience,
   deleteInterviewSession,
   deleteInterviewTranscript,
+  errorMessage,
   finishInterview,
   getInterviewMessages,
   getInterviewSession,
@@ -22,6 +23,8 @@ import {
   requestInterviewReference,
   sendInterviewTurn,
 } from "./api";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import type {
   ExperienceSummary,
   InterviewDrillRef,
@@ -118,6 +121,12 @@ export default function InterviewView({
   const [runProgress, setRunProgress] = useState<RunProgress>(null);
   const [reportFeed, setReportFeed] = useState<ReportFeed>(null);
   const [error, setError] = useState("");
+  // 侧栏三张列表的读取失败原因（批次 3）：读不到时显示错误态 + 重试，不再显示成「还没有…」
+  const [listErrors, setListErrors] = useState({
+    mock: "",
+    real: "",
+    jingli: "",
+  });
   // 删除确认（2026-12-06）：三类内容资产删除前点名对象并写明连带范围。
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteTarget | null>(
     null,
@@ -190,16 +199,20 @@ export default function InterviewView({
   const refreshSessions = useCallback(async () => {
     try {
       setSessions((await listInterviewSessions()).sessions);
-    } catch {
-      /* 列表失败不阻塞面试间 */
+      setListErrors((current) => ({ ...current, mock: "" }));
+    } catch (err) {
+      /* 列表失败不阻塞面试间；列表空时显示错误态 + 重试 */
+      setListErrors((current) => ({ ...current, mock: errorMessage(err) }));
     }
   }, []);
 
   const refreshTranscripts = useCallback(async () => {
     try {
       setTranscripts((await listInterviewTranscripts()).transcripts);
-    } catch {
-      /* 列表失败不阻塞工作区 */
+      setListErrors((current) => ({ ...current, real: "" }));
+    } catch (err) {
+      /* 列表失败不阻塞工作区；列表空时显示错误态 + 重试 */
+      setListErrors((current) => ({ ...current, real: errorMessage(err) }));
     }
   }, []);
 
@@ -208,10 +221,29 @@ export default function InterviewView({
       const data = await listExperiences();
       setExperiences(data.experiences);
       setAsrInstalled(data.asr_installed);
-    } catch {
-      /* 列表失败不阻塞工作区 */
+      setListErrors((current) => ({ ...current, jingli: "" }));
+    } catch (err) {
+      /* 列表失败不阻塞工作区；列表空时显示错误态 + 重试 */
+      setListErrors((current) => ({ ...current, jingli: errorMessage(err) }));
     }
   }, []);
+
+  const loadPersonas = useCallback(async () => {
+    try {
+      const data = await listInterviewPersonas();
+      setPersonas(data.cards);
+      setStyles(data.styles);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, []);
+  // 后端恢复后把面试官卡与三张列表一起重拉（断连期间它们可能读成了空）
+  useBackendReload(() => {
+    void loadPersonas();
+    void refreshSessions();
+    void refreshTranscripts();
+    void refreshExperiences();
+  });
 
   useEffect(() => {
     if (side === "real") void refreshTranscripts();
@@ -520,15 +552,10 @@ export default function InterviewView({
   );
 
   useEffect(() => {
-    void listInterviewPersonas()
-      .then((data) => {
-        setPersonas(data.cards);
-        setStyles(data.styles);
-      })
-      .catch((err) => setError((err as Error).message));
+    void loadPersonas();
     void refreshSessions();
     return closeStream;
-  }, [refreshSessions, closeStream]);
+  }, [loadPersonas, refreshSessions, closeStream]);
 
   // 岗位详情/评估缺口/备战计划深链：打开新建面板并预选岗位；focus 是备战专项，注入出题 weak_focus。
   // drill（失败博物馆/备战计划任务卡的「错题强化」直达）进「错题强化官」并预选错题——数组字段
@@ -976,11 +1003,18 @@ export default function InterviewView({
               </button>
             </div>
             <div className="interview-session-list">
-              {sessions.length === 0 && (
-                <p className="muted body-small">
-                  还没有场次。选一位面试官开一场。
-                </p>
-              )}
+              {sessions.length === 0 &&
+                (listErrors.mock ? (
+                  <LoadError
+                    compact
+                    message={listErrors.mock}
+                    onRetry={() => void refreshSessions()}
+                  />
+                ) : (
+                  <p className="muted body-small">
+                    还没有场次。选一位面试官开一场。
+                  </p>
+                ))}
               {sessions.map((item) => (
                 <div
                   key={item.id}
@@ -1031,11 +1065,18 @@ export default function InterviewView({
               </button>
             </div>
             <div className="interview-session-list">
-              {transcripts.length === 0 && (
-                <p className="muted body-small">
-                  还没有逐字稿。把外部 ASR 转写的面试文本粘进来开始复盘。
-                </p>
-              )}
+              {transcripts.length === 0 &&
+                (listErrors.real ? (
+                  <LoadError
+                    compact
+                    message={listErrors.real}
+                    onRetry={() => void refreshTranscripts()}
+                  />
+                ) : (
+                  <p className="muted body-small">
+                    还没有逐字稿。把外部 ASR 转写的面试文本粘进来开始复盘。
+                  </p>
+                ))}
               {transcripts.map((item) => (
                 <div
                   key={item.id}
@@ -1091,11 +1132,18 @@ export default function InterviewView({
               </button>
             </div>
             <div className="interview-session-list">
-              {experiences.length === 0 && (
-                <p className="muted body-small">
-                  还没有面经。去抖音搜一搜同公司/岗位的面经视频。
-                </p>
-              )}
+              {experiences.length === 0 &&
+                (listErrors.jingli ? (
+                  <LoadError
+                    compact
+                    message={listErrors.jingli}
+                    onRetry={() => void refreshExperiences()}
+                  />
+                ) : (
+                  <p className="muted body-small">
+                    还没有面经。去抖音搜一搜同公司/岗位的面经视频。
+                  </p>
+                ))}
               {experiences.map((item) => (
                 <div
                   key={item.id}

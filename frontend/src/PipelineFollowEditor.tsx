@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BaseModal } from "./BaseModal";
 import type { FormEvent } from "react";
 import { date, patchJobs } from "./api";
 import type { Job } from "./api";
@@ -63,97 +64,82 @@ export function PipelineFollowEditor({
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        className="modal paper-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="follow-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !busy) onClose();
-        }}
-      >
-        <div className="section-heading">
-          <div>
-            <h2 id="follow-title">跟进安排</h2>
-          </div>
+    <BaseModal labelledBy="follow-title" onClose={onClose} busy={busy}>
+      <div className="section-heading">
+        <div>
+          <h2 id="follow-title">跟进安排</h2>
+        </div>
+        <button
+          className="icon-button"
+          aria-label="关闭弹窗"
+          onClick={onClose}
+          disabled={busy}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+      <p className="muted body-small">
+        {job.title} · {job.company}
+        {job.pipeline_status_changed_at
+          ? ` · 最近状态变化 ${date(job.pipeline_status_changed_at)}`
+          : ""}
+      </p>
+      <form onSubmit={submit}>
+        <label className="field-label" htmlFor="follow-note">
+          下一步行动
+        </label>
+        <input
+          id="follow-note"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          maxLength={300}
+          autoFocus
+          placeholder="例如：周三前投递 / 等 HR 回复二面时间"
+        />
+        <label className="field-label" htmlFor="follow-due">
+          截止日（可选，出现在「今日概览」待办）
+        </label>
+        <input
+          id="follow-due"
+          type="date"
+          value={due}
+          onChange={(event) => setDue(event.target.value)}
+        />
+        <label className="field-label" htmlFor="follow-track">
+          求职线（可选，漏斗按线分开算转化率）
+        </label>
+        <select
+          id="follow-track"
+          value={track}
+          onChange={(event) => setTrack(event.target.value)}
+        >
+          <option value="">未设线</option>
+          {Object.entries(TRACK_NAMES).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <div className="modal-actions">
           <button
-            className="icon-button"
-            aria-label="关闭弹窗"
+            type="button"
+            className="button secondary"
             onClick={onClose}
             disabled={busy}
           >
-            <Icon name="close" />
+            取消
           </button>
-        </div>
-        <p className="muted body-small">
-          {job.title} · {job.company}
-          {job.pipeline_status_changed_at
-            ? ` · 最近状态变化 ${date(job.pipeline_status_changed_at)}`
-            : ""}
-        </p>
-        <form onSubmit={submit}>
-          <label className="field-label" htmlFor="follow-note">
-            下一步行动
-          </label>
-          <input
-            id="follow-note"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            maxLength={300}
-            autoFocus
-            placeholder="例如：周三前投递 / 等 HR 回复二面时间"
-          />
-          <label className="field-label" htmlFor="follow-due">
-            截止日（可选，出现在「今日概览」待办）
-          </label>
-          <input
-            id="follow-due"
-            type="date"
-            value={due}
-            onChange={(event) => setDue(event.target.value)}
-          />
-          <label className="field-label" htmlFor="follow-track">
-            求职线（可选，漏斗按线分开算转化率）
-          </label>
-          <select
-            id="follow-track"
-            value={track}
-            onChange={(event) => setTrack(event.target.value)}
+          <Button
+            className="button primary"
+            type="submit"
+            busy={busy}
+            disabled={busy}
           >
-            <option value="">未设线</option>
-            {Object.entries(TRACK_NAMES).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="button secondary"
-              onClick={onClose}
-              disabled={busy}
-            >
-              取消
-            </button>
-            <Button
-              className="button primary"
-              type="submit"
-              busy={busy}
-              disabled={busy}
-            >
-              保存
-              <Icon name="check" size={16} />
-            </Button>
-          </div>
-        </form>
-      </section>
-    </div>
+            保存
+            <Icon name="check" size={16} />
+          </Button>
+        </div>
+      </form>
+    </BaseModal>
   );
 }

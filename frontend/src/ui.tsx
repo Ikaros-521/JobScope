@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
-import { safeUrl } from "./api";
+import { BACKEND_DOWN_MESSAGE, checkBackend, safeUrl } from "./api";
+import { useBackendReachable } from "./backendStatus";
 import { Icon } from "./Icon";
 
-// App 与各视图共享的最小组件面（2026-11-17 自 App.tsx 拆出）：纯展示原子，无状态无请求。
+// App 与各视图共享的最小组件面（2026-11-17 自 App.tsx 拆出）：纯展示原子，无请求。
 // 任务/来源状态的中文表随 Badge 搬来；新增视图直接从这里取，不要在 App 里再长副本。
+// 唯一例外是 Empty 订阅后端可达性（2026-12-11 批次 3）：后端连不上时不许说「还没有」。
 
 export const statusNames: Record<string, string> = {
   completed: "已完成",
@@ -41,6 +43,55 @@ export function Button({
     </button>
   );
 }
+// 加载失败态（2026-12-11 易用性批次 3）：四态（加载 / 空 / 错误 / 就绪）里的「错误」。
+// 此前多数视图读失败后落到空列表，显示成「还没有数据」——那是谎报；这里明确说
+// 「没能加载出来」并给重试。message 用 errorMessage(err) 取；onRetry 缺省只提示不重试。
+// compact 给窄侧栏用（原来是一条小字空态的位置），整块版式给主内容区用。
+export function LoadError({
+  title = "没能加载出来",
+  message,
+  onRetry,
+  compact = false,
+}: {
+  /** 默认「没能加载出来」；有更具体的说法时传入（如「暂时无法读取模型配置」） */
+  title?: string;
+  message: string;
+  onRetry?: () => void;
+  compact?: boolean;
+}) {
+  if (compact)
+    return (
+      <p className="load-error-compact" role="alert">
+        {title}：{message}{" "}
+        {onRetry ? (
+          <button
+            type="button"
+            className="text-button"
+            onClick={onRetry}
+            aria-label="重试加载"
+          >
+            重试
+          </button>
+        ) : null}
+      </p>
+    );
+  return (
+    <div className="empty load-error" role="alert">
+      <div className="empty-icon">
+        <Icon name="alert" />
+      </div>
+      <h3>{title}</h3>
+      <p>{message}</p>
+      {onRetry ? (
+        <div className="today-empty-actions">
+          <button type="button" className="button primary" onClick={onRetry}>
+            重试
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 export function Empty({
   title,
   children,
@@ -50,6 +101,15 @@ export function Empty({
   children: ReactNode;
   icon?: string;
 }) {
+  // 后端连不上时空列表不是「还没有」：改渲染错误态。恢复后各视图自动重拉（useBackendReload）。
+  const reachable = useBackendReachable();
+  if (!reachable)
+    return (
+      <LoadError
+        message={BACKEND_DOWN_MESSAGE}
+        onRetry={() => void checkBackend()}
+      />
+    );
   return (
     <div className="empty">
       <div className="empty-icon">

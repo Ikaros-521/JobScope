@@ -34,6 +34,8 @@ import type {
 } from "./api";
 import { toast } from "./toast";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BaseModal } from "./BaseModal";
+import { useBackendReload } from "./backendStatus";
 import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import {
   listRecycleBin,
@@ -148,6 +150,8 @@ function BackupPanel() {
   useEffect(() => {
     void load();
   }, []);
+  // 后端恢复后重读（批次 3）：断连期间读不到的开关会一直显示成未知状态
+  useBackendReload(() => void load());
 
   async function toggleSetting(patch: Partial<SystemSettingsPayload>, rollback: () => void) {
     try {
@@ -344,22 +348,11 @@ function BackupPanel() {
         </ul>
       )}
       {pendingRestore && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy)
-              setPendingRestore(null);
-          }}
+        <BaseModal
+          labelledBy="restore-title"
+          onClose={() => setPendingRestore(null)}
+          busy={Boolean(busy)}
         >
-          <section
-            className="modal paper-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="restore-title"
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !busy) setPendingRestore(null);
-            }}
-          >
             <div className="section-heading">
               <div>
                 <h2 id="restore-title">确认恢复备份</h2>
@@ -396,8 +389,7 @@ function BackupPanel() {
                 {busy === "restore" ? "正在恢复…" : "确认恢复"}
               </button>
             </div>
-          </section>
-        </div>
+        </BaseModal>
       )}
     </div>
   );
@@ -431,6 +423,8 @@ function RecycleBinPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+  // 后端恢复后重读（批次 3）：断连期间回收站会显示成「空的」，实际条目都还在
+  useBackendReload(load);
 
   function run(key: string, action: () => Promise<void>) {
     setBusy(key);

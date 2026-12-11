@@ -20,7 +20,9 @@ import type {
 import { toast } from "./toast";
 import { Button } from "./ui";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BaseModal } from "./BaseModal";
 import { navigateTabs } from "./tabNavigation";
+import { useBackendReload } from "./backendStatus";
 import { AssessmentCrossSection, WorkStylePaper } from "./WorkStyleAssessment";
 
 // 反向JD测评页（2026-11-22 首版；2026-11-24 取舍卷题型改 best-worst 选题，并新增第二种考卷「工作风格卷」）。
@@ -103,6 +105,12 @@ export function JdAssessmentView() {
       setHistory(splitHistory([]));
     });
   }, [load]);
+  // 后端恢复后重取历史（批次 3）：断连期间读失败的历史会一直显示成「还没测过」
+  useBackendReload(() => {
+    void load().catch(() => {
+      /* 仍在断连：等下一次恢复信号 */
+    });
+  });
 
   const onBusy = useCallback((value: boolean) => setBusy(value), []);
   const onSubmitted = useCallback(() => {
@@ -833,19 +841,12 @@ function BwsPaper({
         />
       )}
       {prefillOpen && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !prefillBusy)
-              setPrefillOpen(false);
-          }}
+        <BaseModal
+          className="confirm-modal jd-prefill-modal"
+          labelledBy="jd-prefill-title"
+          onClose={() => setPrefillOpen(false)}
+          busy={prefillBusy}
         >
-          <section
-            className="modal paper-panel confirm-modal jd-prefill-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="jd-prefill-title"
-          >
             <h2 id="jd-prefill-title">写入求职偏好</h2>
             <p className="muted body-small">
               以下条目将写入个人资料库（preference 类，启用即进评估事实池，
@@ -920,8 +921,7 @@ function BwsPaper({
                 写入所选
               </Button>
             </div>
-          </section>
-        </div>
+        </BaseModal>
       )}
     </>
   );

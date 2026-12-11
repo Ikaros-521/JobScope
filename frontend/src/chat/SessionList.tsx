@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { date } from "../api";
 import type { ConversationSummary } from "../api";
+import { LoadError } from "../ui";
 
 export function SessionList({
   sessions,
   loading,
+  error,
+  onRetry,
   activeId,
   onOpen,
   onRename,
@@ -13,6 +16,9 @@ export function SessionList({
 }: {
   sessions: ConversationSummary[];
   loading?: boolean;
+  /** 会话列表读取失败的原因（批次 3）：列表空时显示错误态 + 重试，而不是「还没有会话记录」 */
+  error?: string;
+  onRetry?: () => void;
   activeId: string | null;
   onOpen: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -54,11 +60,14 @@ export function SessionList({
           正在读取会话记录…
         </p>
       )}
-      {!loading && sessions.length === 0 && (
-        <p className="chat-sessions-empty">
-          还没有会话记录。发送第一条消息后会自动保存到这里。
-        </p>
-      )}
+      {!loading && sessions.length === 0 &&
+        (error ? (
+          <LoadError compact message={error} onRetry={onRetry} />
+        ) : (
+          <p className="chat-sessions-empty">
+            还没有会话记录。发送第一条消息后会自动保存到这里。
+          </p>
+        ))}
       {sessions.length > 5 && (
         <input
           className="session-filter"

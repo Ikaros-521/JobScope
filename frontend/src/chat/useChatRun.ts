@@ -6,6 +6,7 @@ import {
   startCompressRun,
   deleteConversation,
   deleteConversationMessage,
+  errorMessage,
   getConversation,
   listConversations,
   openRunStream,
@@ -26,6 +27,7 @@ import type {
   StoredMessage,
   ToolStep,
 } from "../api";
+import { useBackendReload } from "../backendStatus";
 
 export type RunState = {
   id: string;
@@ -88,6 +90,8 @@ export function useChatRun(
   const [sessions, setSessions] = useState<ConversationSummary[]>([]);
   // 列表在途时给「正在读取」而不是空态：慢请求与"没有历史"必须可区分
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  // 会话列表读取失败的原因（批次 3）：读不到时列表显示错误态 + 重试，不再显示成「还没有会话记录」
+  const [sessionsError, setSessionsError] = useState("");
   const [conversation, setConversation] = useState<ChatConversation>({
     id: null,
     title: "新对话",
@@ -195,8 +199,10 @@ export function useChatRun(
     setSessionsLoading(true);
     try {
       setSessions((await listConversations(current)).conversations);
-    } catch {
-      /* 会话列表失败不阻塞对话 */
+      setSessionsError("");
+    } catch (err) {
+      /* 会话列表失败不阻塞对话；列表空时显示错误态 + 重试 */
+      setSessionsError(errorMessage(err));
     } finally {
       setSessionsLoading(false);
     }
@@ -206,6 +212,7 @@ export function useChatRun(
     void refreshSessions();
     return closeStream;
   }, [refreshSessions]);
+  useBackendReload(() => void refreshSessions());
 
   const attach = useCallback(
     (runId: string) => {
@@ -857,6 +864,7 @@ export function useChatRun(
   return {
     sessions,
     sessionsLoading,
+    sessionsError,
     conversation,
     messages,
     scopeActions,

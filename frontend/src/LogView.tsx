@@ -85,20 +85,23 @@ export function LogView() {
   }, [source]);
 
   // 轮询：页面隐藏或用户暂停时跳过；失败静默，下一轮继续。
+  const pollOnce = useCallback(() => {
+    getLogs(afterRef.current, 1000, source)
+      .then((data) => {
+        apply(data);
+        setError("");
+      })
+      .catch(() => {
+        /* 轮询失败不打断页面；首载失败时错误条还在，下一轮（或点「重试」）会再试 */
+      });
+  }, [source, apply]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (paused || document.hidden) return;
-      getLogs(afterRef.current, 1000, source)
-        .then((data) => {
-          apply(data);
-          setError("");
-        })
-        .catch(() => {
-          /* 轮询失败不打断页面 */
-        });
+      pollOnce();
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [paused, source, apply]);
+  }, [paused, pollOnce]);
 
   // 跟随模式：贴底时每批新日志都滚到底；用户上滚就停跟随并累计「未读」数。
   useEffect(() => {
@@ -244,7 +247,14 @@ export function LogView() {
             </button>
           </span>
         </form>
-        {error && <div className="log-error-banner">日志读取失败：{error}</div>}
+        {error && (
+          <div className="log-error-banner" role="alert">
+            日志读取失败：{error}{" "}
+            <button type="button" className="text-button" onClick={pollOnce}>
+              重试
+            </button>
+          </div>
+        )}
         <div
           className="log-stream"
           ref={streamRef}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { date, getRunway, safeUrl, saveRunway } from "./api";
+import { date, errorMessage, getRunway, safeUrl, saveRunway } from "./api";
 import type { RunwayClaim, RunwayPayload } from "./api";
 import { toast } from "./toast";
-import { Button } from "./ui";
+import { Button, LoadError } from "./ui";
+import { useBackendReload } from "./backendStatus";
 import { Icon } from "./Icon";
 
 // 生存跑道（2026-11-22 P2）：长期求职者比较 Offer 的真实约束是现金流——
@@ -72,11 +73,15 @@ export function RunwayView() {
   const [data, setData] = useState<RunwayPayload | null>(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [busy, setBusy] = useState(false);
+  // 读取失败的原因（批次 3）：此前失败后页面显示成「还没填过」+ 空表单——像数据没了，
+  // 照着空表单再填一遍还会覆盖已存的参数。读不到时先给错误态 + 重试，不摆空表单。
+  const [loadError, setLoadError] = useState("");
 
   const load = useCallback(async () => {
     try {
       const payload = await getRunway();
       setData(payload);
+      setLoadError("");
       const profile = payload.profile;
       if (profile) {
         setDraft({
@@ -91,12 +96,17 @@ export function RunwayView() {
         });
       }
     } catch (err) {
-      toast((err as Error).message, "error");
+      setLoadError(errorMessage(err));
+      toast(errorMessage(err), "error");
     }
   }, []);
   useEffect(() => {
     void load();
   }, [load]);
+  // 后端恢复后只在读失败时重拉：已加载时表单里可能有用户没保存的修改，不能被重置
+  useBackendReload(() => {
+    if (loadError) void load();
+  });
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -138,209 +148,221 @@ export function RunwayView() {
       <section className="page-intro compact">
         <h1 className="sr-only">生存跑道</h1>
         <span className="revision-label">
-          {profile ? `更新于 ${date(profile.updated_at)}` : "还没填过"} ·
-          数据只存本机，不进模型分析
+          {loadError
+            ? "暂时读不到已保存的参数"
+            : profile
+              ? `更新于 ${date(profile.updated_at)}`
+              : "还没填过"}{" "}
+          · 数据只存本机，不进模型分析
         </span>
       </section>
       <section className="paper-panel runway-panel" aria-label="生存跑道面板">
-        <div className="section-heading">
-          <div>
-            <h2>跑道现状</h2>
-            <p className="body-small muted">
-              只在两个时刻有用：决定「还能挑多久」和「Offer
-              能不能接」。不做提醒、不做催办。
-            </p>
-          </div>
-        </div>
-        {profile && derived ? (
+        {loadError ? (
+          <LoadError message={loadError} onRetry={() => void load()} />
+        ) : (
           <>
-            <div className="runway-figures">
-              <div
-                className="runway-stat"
-                title="可用存款 ÷ 月支出；两个数都填了才算得出来"
-              >
-                <b>{monthsText(derived.runway_months) || "—"}</b>
-                <span>跑道（按当前月支出）</span>
-              </div>
-              <div
-                className="runway-stat"
-                title="社保最后缴纳月到今天的整月数；断缴影响以当地政策为准"
-              >
-                <b>
-                  {derived.paused_months === null
-                    ? "—"
-                    : `${derived.paused_months} 个月`}
-                </b>
-                <span>社保已停缴</span>
-              </div>
-              <div
-                className="runway-stat"
-                title="失业金申领状态；提示见下方，均为通用口径"
-              >
-                <b>{CLAIM_LABELS[profile.unemployment_claim] || "没填"}</b>
-                <span>失业金状态</span>
+            <div className="section-heading">
+              <div>
+                <h2>跑道现状</h2>
+                <p className="body-small muted">
+                  只在两个时刻有用：决定「还能挑多久」和「Offer
+                  能不能接」。不做提醒、不做催办。
+                </p>
               </div>
             </div>
-            {hints.length > 0 && (
-              <div className="runway-hints">
-                {hints.map((hint) => (
-                  <p key={hint}>{hint}</p>
-                ))}
+            {profile && derived ? (
+              <>
+                <div className="runway-figures">
+                  <div
+                    className="runway-stat"
+                    title="可用存款 ÷ 月支出；两个数都填了才算得出来"
+                  >
+                    <b>{monthsText(derived.runway_months) || "—"}</b>
+                    <span>跑道（按当前月支出）</span>
+                  </div>
+                  <div
+                    className="runway-stat"
+                    title="社保最后缴纳月到今天的整月数；断缴影响以当地政策为准"
+                  >
+                    <b>
+                      {derived.paused_months === null
+                        ? "—"
+                        : `${derived.paused_months} 个月`}
+                    </b>
+                    <span>社保已停缴</span>
+                  </div>
+                  <div
+                    className="runway-stat"
+                    title="失业金申领状态；提示见下方，均为通用口径"
+                  >
+                    <b>{CLAIM_LABELS[profile.unemployment_claim] || "没填"}</b>
+                    <span>失业金状态</span>
+                  </div>
+                </div>
+                {hints.length > 0 && (
+                  <div className="runway-hints">
+                    {hints.map((hint) => (
+                      <p key={hint}>{hint}</p>
+                    ))}
+                  </div>
+                )}
+                <details className="runway-guide">
+                  <summary>失业金怎么领：通用申领指引（点开看）</summary>
+                  <div className="runway-guide-body">
+                    <h4>三个条件</h4>
+                    <ul>
+                      {CLAIM_GUIDE.conditions.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    <h4>四步流程</h4>
+                    <ol>
+                      {CLAIM_GUIDE.steps.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ol>
+                    <h4>申领渠道（任选其一）</h4>
+                    <ul>
+                      {CLAIM_GUIDE.channels.map((item) => (
+                        <li key={item.label}>
+                          {item.url && safeUrl(item.url) ? (
+                            <>
+                              「{item.label}」：
+                              <a
+                                href={safeUrl(item.url)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {safeUrl(item.url)?.replace(/^https?:\/\//, "")}
+                              </a>
+                            </>
+                          ) : (
+                            item.label
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <h4>几个坑</h4>
+                    <ul>
+                      {CLAIM_GUIDE.notes.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </details>
+                {profile.notes && (
+                  <p className="tiny-label runway-note">
+                    备注：{profile.notes}
+                  </p>
+                )}
+                <p className="tiny-label runway-disclaimer">
+                  政策类提示均为通用口径，以当地人社部门为准。
+                </p>
+              </>
+            ) : (
+              <div className="inline-empty">
+                填一下下面的参数，这里会算出跑道与社保状态。
               </div>
             )}
-            <details className="runway-guide">
-              <summary>失业金怎么领：通用申领指引（点开看）</summary>
-              <div className="runway-guide-body">
-                <h4>三个条件</h4>
-                <ul>
-                  {CLAIM_GUIDE.conditions.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-                <h4>四步流程</h4>
-                <ol>
-                  {CLAIM_GUIDE.steps.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ol>
-                <h4>申领渠道（任选其一）</h4>
-                <ul>
-                  {CLAIM_GUIDE.channels.map((item) => (
-                    <li key={item.label}>
-                      {item.url && safeUrl(item.url) ? (
-                        <>
-                          「{item.label}」：
-                          <a
-                            href={safeUrl(item.url)}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {safeUrl(item.url)?.replace(/^https?:\/\//, "")}
-                          </a>
-                        </>
-                      ) : (
-                        item.label
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                <h4>几个坑</h4>
-                <ul>
-                  {CLAIM_GUIDE.notes.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
+            <div className="runway-divider" />
+            <div className="section-heading runway-form-heading">
+              <div>
+                <h2>我的参数</h2>
+                <p className="body-small muted">全部选填；金额只在本页可见。</p>
               </div>
-            </details>
-            {profile.notes && (
-              <p className="tiny-label runway-note">备注：{profile.notes}</p>
-            )}
-            <p className="tiny-label runway-disclaimer">
-              政策类提示均为通用口径，以当地人社部门为准。
-            </p>
+            </div>
+            <form className="runway-form" onSubmit={submit}>
+              <label className="runway-field">
+                <span>月支出</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={draft.monthly_expense}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setDraft({ ...draft, monthly_expense: event.target.value })
+                  }
+                  placeholder="如 8000"
+                />
+              </label>
+              <label className="runway-field">
+                <span>可用存款</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={draft.savings}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setDraft({ ...draft, savings: event.target.value })
+                  }
+                  placeholder="如 100000"
+                />
+              </label>
+              <label className="runway-field">
+                <span>社保最后缴纳月</span>
+                <input
+                  type="month"
+                  value={draft.social_security_last_month}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      social_security_last_month: event.target.value,
+                    })
+                  }
+                />
+              </label>
+              <label className="runway-field">
+                <span>失业金状态</span>
+                <select
+                  value={draft.unemployment_claim}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      unemployment_claim: event.target.value as RunwayClaim,
+                    })
+                  }
+                >
+                  {CLAIM_OPTIONS.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="runway-field runway-field-wide">
+                <span>备注</span>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={draft.notes}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setDraft({ ...draft, notes: event.target.value })
+                  }
+                  placeholder="如：房租年底到期 / 有副业收入每月约 2000"
+                />
+              </label>
+              <div className="runway-footer">
+                <p className="tiny-label runway-privacy">
+                  <Icon name="check" size={13} />
+                  这些数字只存进本机数据库；不进简历、不进评估、不发给任何模型。其他页面只会出现「跑道约
+                  N 个月」这类推导值。
+                </p>
+                <Button
+                  className="button primary"
+                  type="submit"
+                  busy={busy}
+                  disabled={busy}
+                >
+                  保存
+                  <Icon name="check" size={16} />
+                </Button>
+              </div>
+            </form>
           </>
-        ) : (
-          <div className="inline-empty">
-            填一下下面的参数，这里会算出跑道与社保状态。
-          </div>
         )}
-        <div className="runway-divider" />
-        <div className="section-heading runway-form-heading">
-          <div>
-            <h2>我的参数</h2>
-            <p className="body-small muted">全部选填；金额只在本页可见。</p>
-          </div>
-        </div>
-        <form className="runway-form" onSubmit={submit}>
-          <label className="runway-field">
-            <span>月支出</span>
-            <input
-              type="number"
-              min={0}
-              step={100}
-              value={draft.monthly_expense}
-              spellCheck={false}
-              onChange={(event) =>
-                setDraft({ ...draft, monthly_expense: event.target.value })
-              }
-              placeholder="如 8000"
-            />
-          </label>
-          <label className="runway-field">
-            <span>可用存款</span>
-            <input
-              type="number"
-              min={0}
-              step={1000}
-              value={draft.savings}
-              spellCheck={false}
-              onChange={(event) =>
-                setDraft({ ...draft, savings: event.target.value })
-              }
-              placeholder="如 100000"
-            />
-          </label>
-          <label className="runway-field">
-            <span>社保最后缴纳月</span>
-            <input
-              type="month"
-              value={draft.social_security_last_month}
-              onChange={(event) =>
-                setDraft({
-                  ...draft,
-                  social_security_last_month: event.target.value,
-                })
-              }
-            />
-          </label>
-          <label className="runway-field">
-            <span>失业金状态</span>
-            <select
-              value={draft.unemployment_claim}
-              onChange={(event) =>
-                setDraft({
-                  ...draft,
-                  unemployment_claim: event.target.value as RunwayClaim,
-                })
-              }
-            >
-              {CLAIM_OPTIONS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="runway-field runway-field-wide">
-            <span>备注</span>
-            <textarea
-              rows={3}
-              maxLength={500}
-              value={draft.notes}
-              spellCheck={false}
-              onChange={(event) =>
-                setDraft({ ...draft, notes: event.target.value })
-              }
-              placeholder="如：房租年底到期 / 有副业收入每月约 2000"
-            />
-          </label>
-          <div className="runway-footer">
-            <p className="tiny-label runway-privacy">
-              <Icon name="check" size={13} />
-              这些数字只存进本机数据库；不进简历、不进评估、不发给任何模型。其他页面只会出现「跑道约
-              N 个月」这类推导值。
-            </p>
-            <Button
-              className="button primary"
-              type="submit"
-              busy={busy}
-              disabled={busy}
-            >
-              保存
-              <Icon name="check" size={16} />
-            </Button>
-          </div>
-        </form>
       </section>
     </section>
   );

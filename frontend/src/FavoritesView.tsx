@@ -8,6 +8,7 @@ import {
 import {
   api,
   date,
+  errorMessage,
   getPipelineReview,
   getTask,
   patchJobs,
@@ -17,6 +18,8 @@ import {
   startDetailBatch,
   taskPollBudget,
 } from "./api";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import type {
   Job,
   OfferComparison,
@@ -445,6 +448,8 @@ export function FavoritesView({
   const [jobs, setJobs] = useState<Job[]>([]);
   const [info, setInfo] = useState<PageInfo>(emptyPage);
   const [loading, setLoading] = useState(true);
+  // 列表读取失败的原因（批次 3）：此前读失败直接落到空列表，显示成「还没有收藏的岗位」
+  const [loadError, setLoadError] = useState("");
   // 页签记忆（批次 3 D10）：记住上次的管线筛选（关键词/来源不记，避免意外残留）。
   const [draft, setDraft] = useState(() => {
     let pipeline = "";
@@ -515,18 +520,38 @@ export function FavoritesView({
     });
     params.set("page", String(page));
     const token = ++requestToken.current;
-    const data = await api<PageInfo & { jobs: Job[] }>(
-      `/jobs?${params.toString()}`,
-    );
-    if (token === requestToken.current) {
-      data.jobs.forEach((item) =>
-        selectedCompanies.current.set(item.id, item.company),
+    try {
+      const data = await api<PageInfo & { jobs: Job[] }>(
+        `/jobs?${params.toString()}`,
       );
-      setJobs(data.jobs);
-      setInfo(data);
+      if (token === requestToken.current) {
+        data.jobs.forEach((item) =>
+          selectedCompanies.current.set(item.id, item.company),
+        );
+        setJobs(data.jobs);
+        setInfo(data);
+        setLoadError("");
+      }
+      return data.jobs;
+    } catch (err) {
+      // 读失败记下原因并照常抛出（调用方的 toast 不变）；列表空时显示错误态而不是「还没有收藏」
+      if (token === requestToken.current) setLoadError(errorMessage(err));
+      throw err;
     }
-    return data.jobs;
   }, []);
+
+  // 首载 / 重试 / 后端恢复共用的入口：失败已落 loadError，这里只负责收尾
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      await load();
+    } catch {
+      /* 已落 loadError */
+    } finally {
+      setLoading(false);
+    }
+  }, [load]);
+  useBackendReload(fetchList);
 
   const loadReview = useCallback(async () => {
     try {
@@ -537,14 +562,14 @@ export function FavoritesView({
   }, []);
 
   useEffect(() => {
-    void load().finally(() => setLoading(false));
+    void fetchList();
     void loadReview();
     return () => {
       window.clearInterval(recheckTimer.current);
       window.clearTimeout(appliedTimer.current);
       window.clearTimeout(favoritesTimer.current);
     };
-  }, [load, loadReview]);
+  }, [fetchList, loadReview]);
 
   // Boss 同步完成提示（2026-12-09）：后台消息里说「已入捕获篮」/「请到捕获篮确认」的，
   // 附带「去捕获篮」动作——条目要确认入库才会出现在库里，别让它压在篮子里没人看见。
@@ -1071,6 +1096,8 @@ export function FavoritesView({
               </div>
             ))}
           </div>
+        ) : loadError && jobs.length === 0 ? (
+          <LoadError message={loadError} onRetry={() => void fetchList()} />
         ) : jobs.length === 0 ? (
           <div className="empty">
             <div className="empty-icon">

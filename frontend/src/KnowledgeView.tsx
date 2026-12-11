@@ -6,6 +6,7 @@ import {
   createKnowledgeImport,
   date,
   deleteKnowledge,
+  errorMessage,
   getKnowledge,
   getKnowledgeChunks,
   getKnowledgeImport,
@@ -29,6 +30,9 @@ import type {
 import { toast } from "./toast";
 import { Pagination, emptyPage } from "./Pagination";
 import { Icon } from "./Icon";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
+import { BaseModal } from "./BaseModal";
 
 // 知识库页面：手写条目 + 文件上传统一为分块文档。搜索与 Agent 的 knowledge_search 走同一条
 // FTS/向量通道，所以这里的搜索结果就是对话检索的预览；分块与检索模式在页内设置即可生效。
@@ -80,6 +84,8 @@ export function KnowledgeView({
   const [settings, setSettings] = useState<KnowledgeSettings | null>(null);
   const [meta, setMeta] = useState<KnowledgeStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  // 列表读取失败的原因（批次 3）：此前读失败后条目为空，显示成「知识库还是空的」
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState("");
   const [editor, setEditor] = useState<{
     id: string | null;
@@ -121,12 +127,17 @@ export function KnowledgeView({
       setInfo(data);
       setMeta((current) => (current ? { ...current, ...data } : data));
       onCountChange?.(data.total);
+      setLoadError("");
     } catch (err) {
-      toast((err as Error).message, "error");
+      if (token !== request.current) return;
+      setLoadError(errorMessage(err));
+      // 列表还是空的时候错误态接手说明；已有条目则保留旧列表，只用 toast 提示没刷新成
+      if (entries.length > 0) toast(errorMessage(err), "error");
     } finally {
       if (token === request.current) setLoading(false);
     }
   }
+  useBackendReload(() => void load());
   useEffect(() => {
     void load();
     getKnowledgeSettings()
@@ -787,6 +798,8 @@ export function KnowledgeView({
             <span className="spinner" />
             正在读取知识库…
           </div>
+        ) : loadError && entries.length === 0 ? (
+          <LoadError message={loadError} onRetry={() => void load()} />
         ) : entries.length === 0 ? (
           <EmptyState
             title={query || tag ? "没有匹配的知识文档" : "知识库还是空的"}
@@ -818,243 +831,194 @@ export function KnowledgeView({
       </section>
 
       {preview && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setPreview(null);
-          }}
+        <BaseModal
+          className="knowledge-preview"
+          labelledBy="knowledge-preview-title"
+          onClose={() => setPreview(null)}
+          busy={Boolean(busy)}
         >
-          <section
-            className="modal paper-panel knowledge-preview"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="knowledge-preview-title"
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setPreview(null);
-              }
-            }}
-          >
-            <div className="section-heading">
-              <div>
-                <h2 id="knowledge-preview-title">{preview.doc.title}</h2>
-              </div>
-              <button
-                className="icon-button"
-                aria-label="关闭预览"
-                onClick={() => setPreview(null)}
-              >
-                <Icon name="close" />
-              </button>
+          <div className="section-heading">
+            <div>
+              <h2 id="knowledge-preview-title">{preview.doc.title}</h2>
             </div>
-            <p className="muted body-small knowledge-preview-meta">
-              {preview.doc.source === "upload"
-                ? `上传 · ${preview.doc.file_name} · ${(preview.doc.file_size! / 1024).toFixed(1)} KB · `
-                : "手动录入 · "}
-              {STRATEGY_LABELS[preview.doc.chunk_strategy] ||
-                preview.doc.chunk_strategy}{" "}
-              分块 · {preview.doc.chunk_size}/{preview.doc.chunk_overlap} ·{" "}
-              {preview.doc.chunk_count} 块 · 更新于{" "}
-              {date(preview.doc.updated_at)}
-            </p>
-            <div
-              className="knowledge-preview-tabs"
-              role="tablist"
-              aria-label="预览方式"
+            <button
+              className="icon-button"
+              aria-label="关闭预览"
+              onClick={() => setPreview(null)}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={preview.mode === "text"}
-                className={preview.mode === "text" ? "active" : ""}
-                onClick={() => void switchPreviewMode("text")}
-              >
-                全文
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={preview.mode === "chunks"}
-                className={preview.mode === "chunks" ? "active" : ""}
-                onClick={() => void switchPreviewMode("chunks")}
-              >
-                分块视图
-              </button>
+              <Icon name="close" />
+            </button>
+          </div>
+          <p className="muted body-small knowledge-preview-meta">
+            {preview.doc.source === "upload"
+              ? `上传 · ${preview.doc.file_name} · ${(preview.doc.file_size! / 1024).toFixed(1)} KB · `
+              : "手动录入 · "}
+            {STRATEGY_LABELS[preview.doc.chunk_strategy] ||
+              preview.doc.chunk_strategy}{" "}
+            分块 · {preview.doc.chunk_size}/{preview.doc.chunk_overlap} ·{" "}
+            {preview.doc.chunk_count} 块 · 更新于 {date(preview.doc.updated_at)}
+          </p>
+          <div
+            className="knowledge-preview-tabs"
+            role="tablist"
+            aria-label="预览方式"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={preview.mode === "text"}
+              className={preview.mode === "text" ? "active" : ""}
+              onClick={() => void switchPreviewMode("text")}
+            >
+              全文
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={preview.mode === "chunks"}
+              className={preview.mode === "chunks" ? "active" : ""}
+              onClick={() => void switchPreviewMode("chunks")}
+            >
+              分块视图
+            </button>
+          </div>
+          {preview.mode === "text" ? (
+            <div className="knowledge-preview-body">{preview.doc.content}</div>
+          ) : (
+            <div className="knowledge-preview-chunks">
+              {preview.chunks.length ? (
+                preview.chunks.map((chunk) => (
+                  <article key={chunk.ordinal} className="knowledge-chunk-card">
+                    <span className="knowledge-chunk-index">
+                      块 {chunk.ordinal + 1}
+                    </span>
+                    <span className="muted body-small">
+                      {chunk.characters} 字符
+                    </span>
+                    <p>{chunk.text}</p>
+                  </article>
+                ))
+              ) : (
+                <div className="loading-state">
+                  <span className="spinner" />
+                  正在读取分块…
+                </div>
+              )}
             </div>
-            {preview.mode === "text" ? (
-              <div className="knowledge-preview-body">
-                {preview.doc.content}
-              </div>
-            ) : (
-              <div className="knowledge-preview-chunks">
-                {preview.chunks.length ? (
-                  preview.chunks.map((chunk) => (
-                    <article
-                      key={chunk.ordinal}
-                      className="knowledge-chunk-card"
-                    >
-                      <span className="knowledge-chunk-index">
-                        块 {chunk.ordinal + 1}
-                      </span>
-                      <span className="muted body-small">
-                        {chunk.characters} 字符
-                      </span>
-                      <p>{chunk.text}</p>
-                    </article>
-                  ))
-                ) : (
-                  <div className="loading-state">
-                    <span className="spinner" />
-                    正在读取分块…
-                  </div>
-                )}
-              </div>
-            )}
+          )}
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => {
+                setPreview(null);
+                void openEditor(preview.doc.id);
+              }}
+            >
+              <Icon name="settings" size={15} />
+              编辑
+            </button>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => setPreview(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </BaseModal>
+      )}
+
+      {editor && (
+        <BaseModal
+          labelledBy="knowledge-editor-title"
+          onClose={() => setEditor(null)}
+          busy={Boolean(busy)}
+        >
+          <div className="section-heading">
+            <div>
+              <h2 id="knowledge-editor-title">{editorTitle}</h2>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="关闭弹窗"
+              onClick={() => setEditor(null)}
+              disabled={Boolean(busy)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          <p className="muted body-small">
+            保存后即可在对话中检索引用；条目属于你本人的自述材料，Agent
+            会如实标注来源，不会当成外部事实。
+          </p>
+          <form onSubmit={saveEditor}>
+            <label className="field-label" htmlFor="knowledge-title">
+              标题 <span>*</span>
+            </label>
+            <input
+              id="knowledge-title"
+              value={editor.title}
+              onChange={(event) =>
+                setEditor({ ...editor, title: event.target.value })
+              }
+              required
+              maxLength={200}
+              autoFocus
+              placeholder="如：甲公司二面复盘"
+            />
+            <label className="field-label" htmlFor="knowledge-tags">
+              标签（逗号分隔，可选）
+            </label>
+            <input
+              id="knowledge-tags"
+              value={editor.tags}
+              onChange={(event) =>
+                setEditor({ ...editor, tags: event.target.value })
+              }
+              maxLength={400}
+              placeholder="面试, 甲公司"
+            />
+            <label className="field-label" htmlFor="knowledge-content">
+              知识内容 <span>*</span>
+            </label>
+            <textarea
+              id="knowledge-content"
+              value={editor.content}
+              onChange={(event) =>
+                setEditor({ ...editor, content: event.target.value })
+              }
+              required
+              rows={9}
+              maxLength={200000}
+              spellCheck={false}
+              placeholder={
+                "记录事实与结论，保留具体细节。例如：\n· 二面重点是 RAG 评测与成本控制\n· 团队 12 人，技术栈以 Python 为主"
+              }
+            />
+            <div className="editor-footer">
+              <span>{editor.content.length.toLocaleString()} 字符</span>
+            </div>
             <div className="modal-actions">
               <button
                 type="button"
                 className="button secondary"
-                onClick={() => {
-                  setPreview(null);
-                  void openEditor(preview.doc.id);
-                }}
-              >
-                <Icon name="settings" size={15} />
-                编辑
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                onClick={() => setPreview(null)}
-              >
-                关闭
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {editor && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setEditor(null);
-          }}
-        >
-          <section
-            className="modal paper-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="knowledge-editor-title"
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !busy) {
-                event.stopPropagation();
-                setEditor(null);
-              }
-              if (event.key === "Tab") {
-                const focusable = Array.from(
-                  event.currentTarget.querySelectorAll<HTMLElement>(
-                    "button:not(:disabled), input:not(:disabled), textarea:not(:disabled)",
-                  ),
-                );
-                const first = focusable[0],
-                  last = focusable[focusable.length - 1];
-                if (event.shiftKey && document.activeElement === first) {
-                  event.preventDefault();
-                  last?.focus();
-                } else if (!event.shiftKey && document.activeElement === last) {
-                  event.preventDefault();
-                  first?.focus();
-                }
-              }
-            }}
-          >
-            <div className="section-heading">
-              <div>
-                <h2 id="knowledge-editor-title">{editorTitle}</h2>
-              </div>
-              <button
-                className="icon-button"
-                aria-label="关闭弹窗"
                 onClick={() => setEditor(null)}
                 disabled={Boolean(busy)}
               >
-                <Icon name="close" />
+                取消
+              </button>
+              <button
+                className="button primary"
+                type="submit"
+                disabled={Boolean(busy)}
+              >
+                {busy ? <span className="spinner" /> : null}
+                {editor.id ? "保存修改" : "保存知识"}
               </button>
             </div>
-            <p className="muted body-small">
-              保存后即可在对话中检索引用；条目属于你本人的自述材料，Agent
-              会如实标注来源，不会当成外部事实。
-            </p>
-            <form onSubmit={saveEditor}>
-              <label className="field-label" htmlFor="knowledge-title">
-                标题 <span>*</span>
-              </label>
-              <input
-                id="knowledge-title"
-                value={editor.title}
-                onChange={(event) =>
-                  setEditor({ ...editor, title: event.target.value })
-                }
-                required
-                maxLength={200}
-                autoFocus
-                placeholder="如：甲公司二面复盘"
-              />
-              <label className="field-label" htmlFor="knowledge-tags">
-                标签（逗号分隔，可选）
-              </label>
-              <input
-                id="knowledge-tags"
-                value={editor.tags}
-                onChange={(event) =>
-                  setEditor({ ...editor, tags: event.target.value })
-                }
-                maxLength={400}
-                placeholder="面试, 甲公司"
-              />
-              <label className="field-label" htmlFor="knowledge-content">
-                知识内容 <span>*</span>
-              </label>
-              <textarea
-                id="knowledge-content"
-                value={editor.content}
-                onChange={(event) =>
-                  setEditor({ ...editor, content: event.target.value })
-                }
-                required
-                rows={9}
-                maxLength={200000}
-                spellCheck={false}
-                placeholder={
-                  "记录事实与结论，保留具体细节。例如：\n· 二面重点是 RAG 评测与成本控制\n· 团队 12 人，技术栈以 Python 为主"
-                }
-              />
-              <div className="editor-footer">
-                <span>{editor.content.length.toLocaleString()} 字符</span>
-              </div>
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="button secondary"
-                  onClick={() => setEditor(null)}
-                  disabled={Boolean(busy)}
-                >
-                  取消
-                </button>
-                <button
-                  className="button primary"
-                  type="submit"
-                  disabled={Boolean(busy)}
-                >
-                  {busy ? <span className="spinner" /> : null}
-                  {editor.id ? "保存修改" : "保存知识"}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+          </form>
+        </BaseModal>
       )}
     </div>
   );

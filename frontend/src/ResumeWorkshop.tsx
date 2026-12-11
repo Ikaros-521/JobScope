@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   api,
   date,
+  errorMessage,
   listResumeTemplates,
   previewResumeDocument,
   listResumeVersions,
@@ -30,6 +31,8 @@ import { ResumeDiff } from "./ResumeDiff";
 import { toast } from "./toast";
 import { registerDirtyGuard, unregisterDirtyGuard } from "./dirtyGuard";
 import { useRunStream } from "./useRunStream";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 
 // 岗位详情页「优化简历」跳转预填：带上岗位定位，进入后自动选中该岗位。
 // instructions（P1 闭环，2026-11-19）：评估报告「带着缺口优化」传入的重点说明。
@@ -111,6 +114,8 @@ export function ResumeWorkshop({
 }) {
   const [templates, setTemplates] = useState<ResumeTemplate[]>([]);
   const [versions, setVersions] = useState<ResumeVersionSummary[]>([]);
+  // 版本列表读取失败的原因（批次 3）：读不到时显示错误态，而不是「还没有定制版本」
+  const [versionsError, setVersionsError] = useState("");
   const [resumeCharacters, setResumeCharacters] = useState<number | null>(null);
   const [current, setCurrent] = useState<ResumeVersion | null>(null);
   // 排版设置（字体/字号/行距/页边距/一页纸）：随版本保存，预览与导出共用。
@@ -162,11 +167,12 @@ export function ResumeWorkshop({
   const jobResultsRef = useRef<HTMLUListElement | null>(null);
   const previewToken = useRef(0);
 
-  useEffect(() => {
+  // 首载与后端恢复共用：模板 / 简历字数 / 取材条目都是辅助信息，失败回落默认值，
+  // 由版本列表的错误态与全局断连提示说明情况。
+  function loadBase() {
     listResumeTemplates()
       .then((data) => setTemplates(data.templates))
       .catch(() => setTemplates([]));
-    void refreshVersions();
     api<{ text: string }>("/resume")
       .then((data) => setResumeCharacters(data.text.trim().length))
       .catch(() => setResumeCharacters(null));
@@ -179,14 +185,26 @@ export function ResumeWorkshop({
         ),
       )
       .catch(() => setProfileEntries([]));
+  }
+  useEffect(() => {
+    loadBase();
+    void refreshVersions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useBackendReload(() => {
+    loadBase();
+    void refreshVersions();
+  });
 
+  // 版本列表读取失败的原因（批次 3）：此前读失败静默成空列表，显示成「还没有定制版本」
   async function refreshVersions() {
     try {
       setVersions((await listResumeVersions()).versions);
-    } catch {
-      /* 列表加载失败保持原状，操作反馈走 toast */
+      setVersionsError("");
+    } catch (err) {
+      // 已有版本时保留原列表、toast 提示没刷新成；还没有版本时显示错误态
+      if (versions.length > 0) toast(errorMessage(err), "error");
+      else setVersionsError(errorMessage(err));
     }
   }
 
@@ -617,11 +635,20 @@ export function ResumeWorkshop({
                   !companyFilter || version.company === companyFilter,
               );
               return visible.length === 0 ? (
-                <Empty
-                  title={companyFilter ? "该公司还没有存档" : "还没有定制版本"}
-                >
-                  在右侧选择目标岗位并开始优化，每次优化都会保存为一个可二次编辑的版本，并自动设为该岗位的评估用简历。
-                </Empty>
+                versionsError ? (
+                  <LoadError
+                    message={versionsError}
+                    onRetry={() => void refreshVersions()}
+                  />
+                ) : (
+                  <Empty
+                    title={
+                      companyFilter ? "该公司还没有存档" : "还没有定制版本"
+                    }
+                  >
+                    在右侧选择目标岗位并开始优化，每次优化都会保存为一个可二次编辑的版本，并自动设为该岗位的评估用简历。
+                  </Empty>
+                )
               ) : (
                 visible.map((version) => (
                   <div

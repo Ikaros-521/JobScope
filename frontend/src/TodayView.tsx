@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, createBackup, date, daysSince, getDashboard, patchJobs, relativeDays } from "./api";
+import { api, createBackup, date, daysSince, errorMessage, getDashboard, patchJobs, relativeDays } from "./api";
 import type { Job } from "./api";
+import { useBackendReload } from "./backendStatus";
+import { LoadError } from "./ui";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
 import { OutreachEditor } from "./OutreachEditor";
 import type {
@@ -102,13 +104,14 @@ export function TodayView({
       setData(await getDashboard());
       setError("");
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+  useBackendReload(load);
 
   async function fetchJob(id: string): Promise<Job | null> {
     try {
@@ -168,14 +171,12 @@ export function TodayView({
       .finally(() => setBusy(false));
   }
 
-  if (error)
+  // 读不到且没有旧数据可显示：错误态 + 重试（此前只有一句原样报错，没有重试，批次 3 补）
+  if (error && !data)
     return (
       <section className="today-view" aria-label="今日概览">
         <div className="paper-panel">
-          <div className="empty">
-            <h3>暂时读不到概览</h3>
-            <p>{error}</p>
-          </div>
+          <LoadError message={error} onRetry={() => void load()} />
         </div>
       </section>
     );
@@ -217,6 +218,10 @@ export function TodayView({
 
   return (
     <section className="today-view" aria-label="今日概览">
+      {/* 已有旧概览、只是刷新失败：保留旧内容，顶部一条提示 + 重试 */}
+      {error && (
+        <LoadError compact message={error} onRetry={() => void load()} />
+      )}
       <AgentQuickEntry
         modelConfigured={modelConfigured}
         onAskAgent={onAskAgent}

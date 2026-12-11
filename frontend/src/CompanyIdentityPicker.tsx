@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "./ui";
-import { confirmCompanyIdentity, safeUrl } from "./api";
+import { BaseModal } from "./BaseModal";
+import { confirmCompanyIdentity, errorMessage, safeUrl } from "./api";
 import { toast } from "./toast";
 
 // 主体确认面板（2026-12-04）：同名多主体是常态，名字只是搜索词、统一社会信用代码才是身份。
@@ -60,17 +61,14 @@ export function CompanyIdentityPicker({
       onConfirmed(result.message);
       onClose();
     } catch (err) {
-      toast((err as Error).message, "error");
+      toast(errorMessage(err), "error");
     } finally {
       setBusy(false);
     }
   }
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !busy) onClose();
-    }}>
-      <section className="modal paper-panel confirm-modal" role="dialog" aria-modal="true" aria-labelledby="identity-picker-title">
-        <h2 id="identity-picker-title">确认目标公司主体</h2>
+    <BaseModal className="confirm-modal" labelledBy="identity-picker-title" onClose={onClose} busy={busy}>
+      <h2 id="identity-picker-title">确认目标公司主体</h2>
         <p className="muted body-small">
           「{company}」检索到 {candidates.length} 家候选。名字只是搜索词，请点选你要查的那家公司
           （以统一社会信用代码为准），确认后后续采集将始终对准这家公司。城市只作参考，不代表你要找的那家。
@@ -114,7 +112,6 @@ export function CompanyIdentityPicker({
           </Button>
           <Button onClick={onClose} disabled={busy}>取消</Button>
         </div>
-      </section>
-    </div>
+    </BaseModal>
   );
 }
