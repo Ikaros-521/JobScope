@@ -1053,16 +1053,9 @@ export type ReliabilityHistory = {
 };
 // 采集类端点的 status 词表（collectors/local）；抽取端点另有 skipped、degraded，所以这里不收成闭集。
 export type SignalActionResult = { status: string; message: string };
-export type SignalCollectResult = SignalActionResult & {
-  signals: unknown[];
-  task?: Task;
-};
-export type SignalExtractResult = SignalActionResult & {
-  accepted: number;
-  signals: unknown[];
-  evidence: number;
-  task: Task;
-};
+// 单来源采集 / 抽取默认后台执行（2026-12-11 D3）：端点只做入参校验，随后立即返回排队中的任务，
+// 结果经 settleTask 轮询任务记录拿到（status、message、count 都在任务上）。
+export type QueuedSignalAction = { task: Task; queued: true };
 export type SignalFieldMapping = Record<string, Record<string, string[]>[]>;
 export type SignalSourceDraft = {
   mode: "disabled" | "enabled";
@@ -1560,8 +1553,11 @@ export function startCompanyResearch(
     ...(channels ? { channels } : {}),
   });
 }
-export function collectCompanySignals(company: string, source: string) {
-  return post<SignalCollectResult>(
+export function collectCompanySignals(
+  company: string,
+  source: string,
+): Promise<QueuedSignalAction> {
+  return post<QueuedSignalAction>(
     `/companies/${encodeURIComponent(company)}/signals/collect`,
     { source },
   );
@@ -1588,10 +1584,41 @@ export function readCompanyIdentity(company: string) {
     `/companies/${encodeURIComponent(company)}/identity`,
   );
 }
-export function extractCompanySignals(company: string, limit = 12) {
-  return post<SignalExtractResult>(
+export function extractCompanySignals(
+  company: string,
+  limit = 12,
+): Promise<QueuedSignalAction> {
+  return post<QueuedSignalAction>(
     `/companies/${encodeURIComponent(company)}/signals/extract`,
     { limit },
+  );
+}
+// 等后台任务到终态（2026-12-11 D3）：单来源采集 / 抽取改成了「立即返回任务、后台执行」，
+// 界面轮询任务记录即可拿到真实的 status 与 message。500ms 起步、封顶 2s；超过 10 分钟按最后一次
+// 拿到的任务原样返回（浏览器 / 模型来源有自己的超时，任务一定会被后端收尾，这里只是兜底）。
+export async function settleTask(taskId: string): Promise<Task> {
+  let current: Task | null = null;
+  const deadline = Date.now() + 10 * 60 * 1000;
+  for (let delay = 500; ; delay = Math.min(delay * 1.5, 2000)) {
+    try {
+      current = (await getTask(taskId)).task;
+    } catch {
+      // 任务记录瞬间读不到（库正忙）：按未就绪处理，继续等到期限。
+    }
+    if (current && current.status !== "running") return current;
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return (
+    current ?? {
+      id: taskId,
+      source: "",
+      query: "",
+      status: "failed",
+      message: "任务记录暂时读取不到，请到任务列表查看结果",
+      created_at: new Date().toISOString(),
+      count: 0,
+    }
   );
 }
 export function listSignalSources() {

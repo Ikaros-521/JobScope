@@ -68,7 +68,7 @@ def test_extraction_and_analysis_follow_own_bindings(client, monkeypatch):
                               request=httpx.Request('POST', url))
 
     monkeypatch.setattr(httpx.Client, 'post', post)
-    extracted = client.post('/api/companies/甲公司/signals/extract', json=dict(limit=5))
+    extracted = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict(limit=5))
     assert extracted.status_code == 200
     request = captured[-1]
     assert request['url'] == 'https://extract.example/v1/chat/completions'
@@ -97,7 +97,7 @@ def test_extraction_disabled_skips_without_model_call(client, monkeypatch):
         return original(self, url, **kwargs)
 
     monkeypatch.setattr(httpx.Client, 'post', post)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict(limit=5)).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict(limit=5)).json()
     assert result['status'] == 'skipped' and calls == []
 
 

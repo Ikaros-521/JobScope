@@ -31,3 +31,22 @@ def test_no_ghost_css_tokens():
     used = set(re.findall(r'var\(\s*(--[a-zA-Z0-9-]+)', all_css))
     ghost = sorted(used - defined)
     assert not ghost, '引用了未定义的 CSS 令牌（声明会被浏览器静默丢弃）：\n' + '\n'.join(ghost)
+
+
+def test_slow_signal_actions_stay_in_background():
+    """单来源采集 / 抽取默认后台执行（2026-12-11 D3，AGENTS.md「耗时操作一律后台化」）。
+
+    后端保留 wait=true 仅供脚本 / 自动化；界面不许用它（等于把 4~127 秒的浏览器与模型调用
+    重新拉回请求里干等），调用方必须经 settleTask 轮询任务。"""
+    offenders = []
+    for path in sorted(ROOT.rglob('*.ts')):
+        if path.name == 'api.ts':
+            continue
+        text = path.read_text(encoding='utf-8')
+        calls = len(re.findall(r'\b(collectCompanySignals|extractCompanySignals)\(', text))
+        if calls and 'settleTask(' not in text:
+            offenders.append(f'{path.relative_to(ROOT)}: 调用了采集/抽取但没有 settleTask')
+    api_text = (ROOT / 'api.ts').read_text(encoding='utf-8')
+    for match in re.finditer(r'signals/(?:collect|extract)[^`"\']*wait', api_text):
+        offenders.append(f'api.ts:{api_text[:match.start()].count(chr(10)) + 1} 界面端点不得带 wait')
+    assert not offenders, '慢采集/抽取回退成了同步等待：\n' + '\n'.join(offenders)

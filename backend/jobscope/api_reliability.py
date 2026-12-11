@@ -237,15 +237,62 @@ def register(app, repo, data_dir):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @app.post('/api/companies/{company}/signals/collect')
-    def collect_company_signals(data: SignalCollectInput, company: str = PathParam(min_length=1, max_length=300)):
-        from .reliability.collection import SourceUnavailable, collect_source
+    def run_in_background(task, action, working_message):
+        """单来源采集 / 抽取的后台执行（2026-12-11 D3）。
+
+        任务在响应前就建好（前端立刻轮询得到「采集中/抽取中」）；worker 线程显式绑定模型配置
+        （llm 来源与抽取靠它，见 company_research 的 D1 说明）；未预期异常也把任务收尾成
+        failed，不留永远「采集中」的僵尸。返回 {task, queued}。"""
+        from .settings import ModelSettings, use_config
+        task.update(message=working_message, updated_at=now())
+        repo.update_task(task)
+
+        def worker():
+            try:
+                with use_config(ModelSettings(repo).effective()):
+                    action()
+            except Exception:
+                logger.exception('后台采集/抽取失败 task=%s', task['id'])
+                task.update(status='failed', message='采集或抽取未完成，请检查来源配置后重试', updated_at=now())
+                repo.update_task(task)
+
         try:
-            return collect_source(repo, data_dir, company, data.source, data.credit_code)
+            threading.Thread(target=worker, daemon=True, name='signal-action').start()
+        except Exception:
+            task.update(status='failed', message='后台任务未能启动，请重试', updated_at=now())
+            repo.update_task(task)
+        return {'task': task, 'queued': True}
+
+    @app.post('/api/companies/{company}/signals/collect')
+    def collect_company_signals(data: SignalCollectInput, company: str = PathParam(min_length=1, max_length=300),
+                                wait: bool = Query(False)):
+        """单来源信号采集。默认后台执行：入参校验（400/409/422）仍在请求内同步完成，其余立即
+        返回 {task, queued}，调用方轮询 /api/tasks/{id} 到终态。
+
+        2026-12-11 D3：浏览器与模型来源要 4~127 秒，原先在请求线程里同步跑完再返回——前端干等、
+        线程池被占（p90 92~127 秒）。wait=true 仅供脚本 / 自动化显式等完整结果（同一条
+        collect_source 管线，不另起编排），界面不得使用（tests/test_frontend_style.py 守卫）。"""
+        from .reliability.collection import SourceUnavailable, collect_source, validate_source
+        from .reliability.sources import SignalSourceStore
+        try:
+            validate_source(SignalSourceStore(repo), data.source)
+            task = repo.create_task('signal_' + data.source, repo.resolve_company(company, data.credit_code)['name'])
         except SourceUnavailable as exc:
             raise HTTPException(exc.status_code, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+
+        def run():
+            return collect_source(repo, data_dir, company, data.source, data.credit_code, task=task)
+
+        if wait:
+            try:
+                return run()
+            except SourceUnavailable as exc:
+                raise HTTPException(exc.status_code, str(exc)) from None
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+        return run_in_background(task, run, '采集中')
 
     @app.post('/api/companies/{company}/identity')
     def confirm_company_identity(data: ConfirmIdentityInput, company: str = PathParam(min_length=1, max_length=300)):
@@ -286,18 +333,32 @@ def register(app, repo, data_dir):
                            '后续 Google Patents 采集按登记名与这些申请人并集检索。'}
 
     @app.post('/api/companies/{company}/signals/extract')
-    def extract_company_signals(data: SignalExtractInput, company: str = PathParam(min_length=1, max_length=300)):
+    def extract_company_signals(data: SignalExtractInput, company: str = PathParam(min_length=1, max_length=300),
+                                wait: bool = Query(False)):
         """把已存材料喂给抽取器：手动导入的公告与材料不会自己变成信号。
 
         管线在 reliability.service.run_signal_extract（与 Agent 的 signal_extract 工具共用），
-        这里只做 HTTP 包装；identity 是管线给工具层的内部信息，不进响应。"""
+        这里只做 HTTP 包装；identity 是管线给工具层的内部信息，不进响应。
+        默认后台执行并立即返回 {task, queued}（2026-12-11 D3：一次模型调用 8~130 秒）；
+        wait=true 仅供脚本 / 自动化，语义同采集端点。"""
         from .reliability.service import run_signal_extract
         try:
-            result = run_signal_extract(repo, company, data.credit_code, limit=data.limit, max_tokens=data.max_tokens)
+            task = repo.create_task('reliability_extract', repo.resolve_company(company, data.credit_code)['name'])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        result.pop('identity', None)
-        return result
+
+        def run():
+            result = run_signal_extract(repo, company, data.credit_code, limit=data.limit, max_tokens=data.max_tokens,
+                                        task=task)
+            result.pop('identity', None)
+            return result
+
+        if wait:
+            try:
+                return run()
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        return run_in_background(task, run, '抽取中')
 
     @app.get('/api/reliability/sources')
     def reliability_sources():

@@ -95,7 +95,7 @@ def test_latest_report_is_none_until_a_run_happened(client):
 
 def test_company_path_param_is_bounded_and_blank_is_rejected(client):
     assert client.post('/api/companies/%20/reliability', json=dict()).status_code == 422
-    assert client.post('/api/companies/%20/signals/collect', json=dict(source='jobscope_jobs')).status_code == 422
+    assert client.post('/api/companies/%20/signals/collect?wait=true', json=dict(source='jobscope_jobs')).status_code == 422
     assert client.post(f"/api/companies/{'甲' * 301}/reliability", json=dict()).status_code == 422
     assert client.get('/api/companies/%20/reliability').status_code == 422
 
@@ -135,12 +135,12 @@ def test_enabling_a_paid_source_without_a_key_is_400(client):
 
 
 def test_collect_refuses_sources_the_user_has_not_switched_on(client):
-    paid = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    paid = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert paid.status_code == 409 and '密钥' in paid.json()['detail']
     assert client.put('/api/reliability/sources/gsxt', json=dict(mode='disabled')).status_code == 200
-    disabled = client.post('/api/companies/甲公司/signals/collect', json=dict(source='gsxt'))
+    disabled = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='gsxt'))
     assert disabled.status_code == 409
-    assert client.post('/api/companies/甲公司/signals/collect', json=dict(source='not_a_source')).status_code == 400
+    assert client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='not_a_source')).status_code == 400
 
 
 def test_llm_industry_collect_persists_a_judgement_and_scores_the_industry(client, monkeypatch):
@@ -156,7 +156,7 @@ def test_llm_industry_collect_persists_a_judgement_and_scores_the_industry(clien
                                        '依据：模型知识。（模型判断，非实时数据）')])
 
     monkeypatch.setattr(llm_industry, 'collect', fake_collect)
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='llm_industry')).json()
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='llm_industry')).json()
     assert result['status'] == 'completed' and result['task']['count'] == 1
     stored = client.get('/api/evidence', params=dict(company='甲公司')).json()['evidence'][0]
     assert stored['source'] == 'llm_industry' and stored['kind'] == 'llm_judgment'
@@ -173,7 +173,7 @@ def test_collect_reports_an_honest_status_without_touching_the_network(client, m
     # 2026-11-15 起三个浏览器来源入口全部暂停：显式选择直接 409 并说明原因，绝不发起请求。
     from jobscope.reliability.sources import SIGNAL_SOURCES
     for source in ('gsxt', 'credit_china', 'court_records'):
-        blocked = client.post('/api/companies/甲公司/signals/collect', json=dict(source=source))
+        blocked = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source=source))
         assert blocked.status_code == 409 and '暂停' in blocked.json()['detail']
     # 无会话时采集器会自动拉起项目浏览器（与岗位采集入口同一行为）；测试里替换成必败的
     # 假启动，断言诚实上报，绝不在测试机上开真 Chrome。浏览器通路的诚实状态用信用中国验证
@@ -183,13 +183,13 @@ def test_collect_reports_an_honest_status_without_touching_the_network(client, m
     monkeypatch.setattr(browser_module, 'start',
                         lambda data_dir=None, source='boss': {'installed': True, 'running': False,
                                                               'message': '项目 Chrome 启动失败；请关闭占用同一配置目录的浏览器后重试。'})
-    browser = client.post('/api/companies/甲公司/signals/collect', json=dict(source='credit_china')).json()
+    browser = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='credit_china')).json()
     # 本机有没有装 DrissionPage / 拉起是否成功，两种真实结果都可能出现。
     assert browser['status'] in {'needs_login', 'unsupported'}
     assert browser['signals'] == [] and browser['message']
     # 本地来源登记着五条规则，就必须真的算出东西，不能一直退成 unsupported。
     # 这家测试公司还没有已存岗位：R1/R2 连统计量都构不成，材料计数类照常出数。
-    local = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    local = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
     assert local['status'] == 'completed'
     assert {item['rule'] for item in local['signals']} == {
         'salary_quote_coverage', 'disclosure_available', 'industry_media_count'}
@@ -214,7 +214,7 @@ def test_local_collection_is_traceable_and_never_needs_the_browser(client, tmp_p
     def coverage(signals, rule):
         return next(item for item in signals if item['rule'] == rule)
 
-    first = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    first = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
     salary = coverage(first['signals'], 'salary_quote_coverage')
     assert salary['value'] == {'known': 1, 'total': 2} and salary['source_class'] == 'platform'
     stored = {item['id']: item for item in client.get('/api/evidence', params=dict(company='甲公司')).json()['evidence']}
@@ -225,7 +225,7 @@ def test_local_collection_is_traceable_and_never_needs_the_browser(client, tmp_p
     assert salary['collected_at'] and salary['evidence_id'] == evidence['id']
     # 自己写下的口径记录不能被自己再数一遍：按钮点第二次，公告计数不许 +1，证据与信号条数也不许增长。
     before = client.get('/api/evidence', params=dict(company='甲公司')).json()['total']
-    second = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    second = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
     assert client.get('/api/evidence', params=dict(company='甲公司')).json()['total'] == before
     assert second['signals'][0]['evidence_id'] == salary['evidence_id']
     assert coverage(second['signals'], 'disclosure_available')['value'] == {'count': 1}
@@ -253,7 +253,7 @@ def test_collect_stores_the_page_the_signal_came_from(client, monkeypatch):
             source_class='official', observed_at='2015-04-01', url=visited, source=source)])
 
     monkeypatch.setattr(collectors, 'collect', fake_collect)
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='credit_china')).json()
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='credit_china')).json()
     signal = result['signals'][0]
     stored = client.get('/api/evidence', params=dict(company='甲公司')).json()['evidence'][0]
     assert signal['evidence_id'] == stored['id']
@@ -288,7 +288,7 @@ def test_a_paid_source_without_opt_in_never_reaches_the_fetch_path(client, monke
         raise AssertionError('未启用的付费来源不该进入取数路径')
 
     monkeypatch.setattr(paid, 'collect', boom)
-    assert client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc')).status_code == 409
+    assert client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc')).status_code == 409
 
 
 def test_a_paid_source_marked_enabled_but_keyless_is_still_not_collected(client, tmp_path, monkeypatch):
@@ -306,7 +306,7 @@ def test_a_paid_source_marked_enabled_but_keyless_is_still_not_collected(client,
     with store.repo.connection() as conn:
         conn.execute('INSERT OR REPLACE INTO signal_sources VALUES (?,?)',
                      ('qcc', json.dumps(dict(mode='enabled', tier='paid', url=PAID_URL))))
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert result.status_code == 409 and '密钥' in result.json()['detail']
 
 
@@ -318,7 +318,7 @@ def test_an_enabled_paid_source_collects_and_never_stores_the_key(client, monkey
 
     monkeypatch.setattr(collectors, 'collect', no_browser)
     enable_paid(client, monkeypatch)
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert result.status_code == 200
     body = result.json()
     assert body['status'] == 'completed'
@@ -340,7 +340,7 @@ def test_an_enabled_paid_source_collects_and_never_stores_the_key(client, monkey
 
 def test_paid_signals_are_the_first_thing_that_can_actually_score_stability(client, monkeypatch):
     enable_paid(client, monkeypatch)
-    client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     report = client.post('/api/companies/甲公司/reliability', json=dict()).json()
     stability = next(item for item in report['dimensions'] if item['dimension'] == 'stability')
     assert stability['score'] is not None and report['score'] is not None
@@ -350,16 +350,16 @@ def test_paid_signals_are_the_first_thing_that_can_actually_score_stability(clie
 
 def test_recollecting_the_same_paid_payload_does_not_grow_the_evidence_trail(client, monkeypatch):
     enable_paid(client, monkeypatch)
-    first = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc')).json()
+    first = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc')).json()
     total = client.get('/api/evidence', params=dict(company='甲公司')).json()['total']
-    second = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc')).json()
+    second = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc')).json()
     assert client.get('/api/evidence', params=dict(company='甲公司')).json()['total'] == total
     assert [item['evidence_id'] for item in second['signals']] == [item['evidence_id'] for item in first['signals']]
 
 
 def test_a_paid_response_that_is_not_an_object_is_reported_without_any_signal(client, monkeypatch):
     enable_paid(client, monkeypatch, payload='网关返回了一段 HTML')
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc')).json()
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc')).json()
     assert result['status'] == 'unsupported' and result['signals'] == []
     assert result['message']
     assert client.get('/api/evidence', params=dict(company='甲公司')).json()['total'] == 0
@@ -374,8 +374,8 @@ def test_paid_records_are_not_fed_back_into_the_model_as_material(client, monkey
 
     monkeypatch.setattr(extract, 'extract', no_model)
     enable_paid(client, monkeypatch)
-    client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'skipped' and result['evidence'] == 0
 
 
@@ -406,7 +406,7 @@ def test_twelve_local_jobs_score_pay_and_professional_offline(client, tmp_path):
                            salary='25-35K', description='负责运维\n经验：3-5年\n学历：本科',
                            url=f'https://jobs.example.com/o{index}', description_status='listing'), 'test_jobs')
 
-    collected = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    collected = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
     assert collected['status'] == 'completed'
     assert {item['rule'] for item in collected['signals']} == {
         'salary_quote_coverage', 'disclosure_available', 'pay_vs_city_median', 'jd_specificity',
@@ -433,7 +433,7 @@ def test_twelve_local_jobs_score_pay_and_professional_offline(client, tmp_path):
     # 幂等：同一输入重复重算 input_hash 不变（P0 修过的行为不许退化）。
     first_hash = report['input_hash']
     assert client.post('/api/companies/甲公司/reliability', json=dict()).json()['input_hash'] == first_hash
-    again = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    again = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
     assert [item['evidence_id'] for item in again['signals']] == [item['evidence_id'] for item in collected['signals']]
 
 
@@ -479,7 +479,7 @@ def test_extracted_team_size_statements_aggregate_into_one_signal(client, tmp_pa
         dict(rule='team_size_statement', dimension='people', value={'size': 45}, evidence_id=second['id']),
     ]), ensure_ascii=False)
     mock_model(monkeypatch, content)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'completed' and result['accepted'] == 1
     saved = result['signals'][0]
     assert saved['value'] == {'median_size': 37.5, 'statements': 2, 'compatible': 2}
@@ -517,7 +517,7 @@ def test_extract_aggregation_includes_stored_primitive_staff_range(client, tmp_p
         dict(rule='team_size_statement', dimension='people', value={'size': 9000}, evidence_id=jd['id']),
     ]), ensure_ascii=False)
     mock_model(monkeypatch, content)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'completed'
     saved = next(item for item in result['signals'] if item['rule'] == 'team_size_statement')
     # 两条公司级自述（登记人员规模 10000 + JD 约 9000）相容聚合。
@@ -544,7 +544,7 @@ def test_complete_job_descriptions_enter_the_extractor_but_summaries_do_not(clie
         dict(rule='team_size_statement', dimension='people', value={'size': 3}, evidence_id=summary_evidence['id']),
     ]), ensure_ascii=False)
     mock_model(monkeypatch, content)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['evidence'] == 1 and result['status'] == 'completed'
     # 摘要那一条被整批校验拒掉：evidence_id 不在传入材料里；完整 JD 那条只有一份自述，不成聚合、原样入库。
     assert '不在传入的证据里' in result['message']
@@ -595,7 +595,7 @@ def test_public_api_advanced_paid_configuration_and_omitted_values(client, monke
         return {'registered_on': '2015-04-01'}
 
     monkeypatch.setattr(PaidClient, 'fetch', fetch)
-    response = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    response = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert response.json()['status'] == 'partial'
     assert len(response.json()['signals']) == 1 and seen == [('Token ', 'keyword')]
     assert response.json()['task']['count'] == 1
@@ -621,14 +621,14 @@ def test_public_api_allows_enabled_key_without_url_but_blocks_collection(client,
     monkeypatch.setattr(PaidClient, 'fetch', lambda *args: pytest.fail('not ready source must not call HTTP'))
     saved = client.put('/api/reliability/sources/qcc', json=dict(mode='enabled', key=SECRET)).json()
     assert saved['mode'] == 'enabled' and not saved['ready'] and '接口地址' in saved['unavailable_reason']
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert result.status_code == 409
     assert client.app.state.repo.tasks() == []
     assert client.app.state.repo.find_company('甲公司') is None
 
 
 def test_unknown_source_is_rejected_without_tasks(client):
-    assert client.post('/api/companies/甲公司/signals/collect', json=dict(source='unknown')).status_code == 400
+    assert client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='unknown')).status_code == 400
     assert client.app.state.repo.tasks() == []
 
 
@@ -640,7 +640,7 @@ def test_credit_and_court_sources_stay_implemented_but_suspended(client):
         assert sources[source]['mode'] == 'enabled'
         assert sources[source]['status'] == 'needs_verification'
         assert '暂停' in sources[source]['unavailable_reason']
-        blocked = client.post('/api/companies/甲公司/signals/collect', json=dict(source=source))
+        blocked = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source=source))
         assert blocked.status_code == 409
 
 
@@ -651,7 +651,7 @@ def test_manual_collect_records_final_task_even_without_signals(client, monkeypa
     # 本用例测任务收尾记录，不测暂停：临时摘掉信用中国的 suspended 标记。
     monkeypatch.delitem(SIGNAL_SOURCES['credit_china'], 'suspended')
     monkeypatch.setattr(collectors, 'collect', lambda *args, **kwargs: dict(status=status, message='来源结果说明', signals=[]))
-    result = client.post('/api/companies/甲公司/signals/collect', json=dict(source='credit_china')).json()
+    result = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='credit_china')).json()
     assert result['status'] == status and result['signals'] == []
     task = client.get('/api/tasks/' + result['task']['id']).json()['task']
     assert task['status'] == status and task['source'] == 'signal_credit_china' and task['count'] == 0
@@ -667,7 +667,7 @@ def test_unexpected_collector_exception_is_finalized_and_secret_free(client, mon
         raise RuntimeError('Authorization: Bearer ' + SECRET)
 
     monkeypatch.setattr(paid, 'collect', fail)
-    response = client.post('/api/companies/甲公司/signals/collect', json=dict(source='qcc'))
+    response = client.post('/api/companies/甲公司/signals/collect?wait=true', json=dict(source='qcc'))
     assert response.status_code == 200 and response.json()['status'] == 'failed'
     assert response.json()['task']['status'] == 'failed' and response.json()['task']['count'] == 0
     assert SECRET not in response.text and SECRET not in client.get('/api/tasks').text
@@ -683,7 +683,7 @@ def test_partial_persistence_count_is_honest_and_identity_credit_code_is_preserv
                   source_class='official', url='https://example.com/company', observed_at='2018-01-01')
     monkeypatch.setattr(collectors, 'collect', lambda *args, **kwargs: dict(
         status='completed', message='读到信号', signals=[signal, {**signal, 'value': None}]))
-    response = client.post('/api/companies/甲 公司/signals/collect',
+    response = client.post('/api/companies/甲 公司/signals/collect?wait=true',
                            json=dict(source='credit_china', credit_code='91110000' + 'MA01ABCD7X')).json()
     assert response['status'] == 'partial' and response['task']['count'] == len(response['signals']) == 1
     entity = client.app.state.repo.find_company('甲公司', '91110000' + 'MA01ABCD7X')
@@ -693,7 +693,7 @@ def test_partial_persistence_count_is_honest_and_identity_credit_code_is_preserv
 
 def test_extract_without_a_model_skips_and_still_records_the_run(client):
     evidence = add_material(client)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict())
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict())
     assert result.status_code == 200
     body = result.json()
     assert body['status'] == 'skipped' and body['accepted'] == 0
@@ -708,7 +708,7 @@ def test_extract_records_degraded_status_and_keeps_the_raw(client, monkeypatch):
     model_on(monkeypatch)
     mock_model(monkeypatch, '这家公司整体不错，员工评价也挺好')
     add_material(client)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'degraded' and result['accepted'] == 0 and result['signals'] == []
     task = extract_tasks(client)[0]
     assert task['status'] == 'degraded' and task['count'] == 0
@@ -722,7 +722,7 @@ def test_extract_accepted_signal_carries_the_evidence_kind_source_class(client, 
     content = json.dumps(dict(signals=[dict(rule='disclosure_available', dimension='operations',
                                             value={'count': 3}, evidence_id=evidence['id'])]), ensure_ascii=False)
     mock_model(monkeypatch, content)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'completed' and result['accepted'] == 1
     saved = result['signals'][0]
     assert saved['rule'] == 'disclosure_available' and saved['value'] == {'count': 3}
@@ -744,7 +744,7 @@ def test_extract_returns_every_rejection_reason(client, monkeypatch):
         dict(rule='is_it_a_good_company', dimension='stability', value={'x': 1}, evidence_id=evidence['id']),
     ]), ensure_ascii=False)
     mock_model(monkeypatch, content)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'completed' and result['accepted'] == 0 and result['signals'] == []
     assert 'evidence_id' in result['message'] and '未注册' in result['message']
 
@@ -753,7 +753,7 @@ def test_extract_with_no_material_skips_without_calling_the_model(client, monkey
     model_on(monkeypatch)
     calls = []
     mock_model(monkeypatch, '{"signals":[]}', calls)
-    result = client.post('/api/companies/甲公司/signals/extract', json=dict()).json()
+    result = client.post('/api/companies/甲公司/signals/extract?wait=true', json=dict()).json()
     assert result['status'] == 'skipped' and result['accepted'] == 0 and result['evidence'] == 0
     assert calls == [] and extract_tasks(client)[0]['status'] == 'skipped'
 
@@ -979,3 +979,92 @@ def test_patent_applicants_over_limit_rejected(client):
     too_many = client.post(f'/api/companies/{BRANCH_FULL}/patent-applicants',
                            json=dict(names=[f'关联主体{i}有限公司' for i in range(6)]))
     assert too_many.status_code == 422
+
+
+# ── 默认后台执行（2026-12-11 D3）：单来源采集 / 抽取不再在请求线程里同步跑完 ──
+
+def _queued(client, path, payload):
+    """端点立即返回 {task, queued}；这里轮询到终态，返回 (立即拿到的任务, 最终任务)。"""
+    import time
+    body = client.post(path, json=payload).json()
+    assert body['queued'] is True and body['task']['status'] == 'running'
+    for _ in range(400):
+        task = client.get(f"/api/tasks/{body['task']['id']}").json()['task']
+        if task['status'] != 'running':
+            return body['task'], task
+        time.sleep(0.02)
+    raise AssertionError('后台任务没有到达终态')
+
+
+def test_single_source_actions_run_in_background_by_default(client, monkeypatch):
+    """校验仍在请求内同步完成（400/409/422：不建任务、不起线程）；合法请求立即拿到 running
+    任务，worker 把它推进到终态；产物与 wait 模式一致（同一条 collect_source 管线）。"""
+    with monkeypatch.context() as patch:
+        def forbidden(*args, **kwargs):
+            raise AssertionError('校验失败不该起线程')
+        patch.setattr('jobscope.api_reliability.threading.Thread', forbidden)
+        assert client.post('/api/companies/甲公司/signals/collect', json=dict(source='not_a_source')).status_code == 400
+        assert client.post('/api/companies/甲公司/signals/collect', json=dict(source='gsxt')).status_code == 409
+        assert client.post('/api/companies/%20/signals/collect', json=dict(source='jobscope_jobs')).status_code == 422
+        assert client.post('/api/companies/%20/signals/extract', json=dict()).status_code == 422
+    assert client.app.state.repo.tasks() == []
+
+    initial, final = _queued(client, '/api/companies/乙公司/signals/collect', dict(source='jobscope_jobs'))
+    assert final['status'] == 'completed' and final['count'] == 3 and final['id'] == initial['id']
+    synced = client.post('/api/companies/丙公司/signals/collect?wait=true', json=dict(source='jobscope_jobs')).json()
+    assert synced['task']['count'] == final['count'] and synced['task']['source'] == final['source']
+    assert 'queued' not in synced  # wait 模式同步返回完整结果，不带排队标记
+
+
+def test_endpoint_returns_before_slow_work_finishes(client, monkeypatch):
+    """接口立即返回：慢来源（浏览器 / 模型 4~127 秒）不再让请求线程干等。"""
+    import time
+    from jobscope.reliability import collection
+    original = collection.collect_source
+
+    def slow(*args, **kwargs):
+        time.sleep(0.6)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(collection, 'collect_source', slow)
+    started = time.perf_counter()
+    body = client.post('/api/companies/甲公司/signals/collect', json=dict(source='jobscope_jobs')).json()
+    assert time.perf_counter() - started < 0.4 and body['queued'] is True
+    for _ in range(200):
+        task = client.get(f"/api/tasks/{body['task']['id']}").json()['task']
+        if task['status'] != 'running':
+            break
+        time.sleep(0.02)
+    assert task['status'] == 'completed'
+
+
+def test_background_actions_see_the_model_bound_in_settings(client, monkeypatch):
+    """worker 线程读的是设置中心的渠道（不是请求上下文）：否则后台路径上的 AI 行业判断与
+    材料抽取恒为「未配置模型，跳过」（与 D1 同类）。"""
+    def post(self, url, **kwargs):
+        if isinstance(self, TestClient):
+            return REAL_POST(self, url, **kwargs)
+        user = kwargs['json']['messages'][-1]['content']
+        body = {'signals': []} if '"rules"' in user else dict(
+            industry='通信设备', trend='上行', summary='需求保持增长。', basis='依据已存材料。')
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {
+            'content': json.dumps(body, ensure_ascii=False)}}]}, request=httpx.Request('POST', url))
+    monkeypatch.setattr(httpx.Client, 'post', post)
+    assert client.put('/api/settings/models', json={'llm': dict(
+        mode='remote', url='https://fixture.example/v1', model='fixture', protocol='openai')}).status_code == 200
+    _initial, industry = _queued(client, '/api/companies/甲公司/signals/collect', dict(source='llm_industry'))
+    assert industry['status'] == 'completed' and industry['count'] == 1
+    add_material(client)
+    _initial, extracted = _queued(client, '/api/companies/甲公司/signals/extract', dict())
+    assert extracted['status'] == 'completed' and extracted['kind'] == 'reliability_extract'
+
+
+def test_background_failure_finalizes_the_task(client, monkeypatch):
+    """worker 里的未预期异常也把任务收尾成 failed，不留永远「采集中」的僵尸。"""
+    from jobscope.reliability import collection
+
+    def boom(*args, **kwargs):
+        raise RuntimeError('采集器炸了')
+    monkeypatch.setattr(collection, 'collect_source', boom)
+    _initial, final = _queued(client, '/api/companies/甲公司/signals/collect', dict(source='jobscope_jobs'))
+    assert final['status'] == 'failed' and '采集或抽取未完成' in final['message']
+    assert '采集器炸了' not in final['message']  # 异常原文不进任务记录

@@ -7,6 +7,7 @@ import {
   extractCompanySignals,
   getReliability,
   getReliabilityHistory,
+  settleTask,
 } from "../api";
 import type {
   Evidence,
@@ -250,10 +251,13 @@ export function useJobDetail(deps: {
     const label = kind === "coverage" ? "盘点已有资料" : "提取资料数字";
     await deps.perform("reliability", async () => {
       // 采集与抽取的 status、message 一律照后端原文显示，不改写、不美化。
-      const result =
+      // 端点立即返回排队中的任务（2026-12-11 D3：抽取是一次模型调用，8~130 秒，不再占着
+      // 请求线程），这里轮询到终态再取任务上的 status 与 message。
+      const queued =
         kind === "coverage"
           ? await collectCompanySignals(company, "jobscope_jobs")
           : await extractCompanySignals(company);
+      const result = await settleTask(queued.task.id);
       if (
         generation !== deps.jobGeneration.current ||
         id !== deps.activeJobId.current

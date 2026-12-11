@@ -4,6 +4,7 @@ import {
   computeReliability,
   getReliabilityHistory,
   listSignalSources,
+  settleTask,
 } from "./api";
 import type {
   ReliabilityHistory,
@@ -352,16 +353,11 @@ export function SignalCollector({
           );
         let task: Task;
         try {
-          const result = await collectCompanySignals(company, id);
-          task = result.task || {
-            id: id,
-            source: `signal_${id}`,
-            query: company,
-            status: result.status,
-            message: result.message,
-            count: result.signals.length,
-            created_at: new Date().toISOString(),
-          };
+          // 端点立即返回排队中的任务（2026-12-11 D3：浏览器 / 模型来源要 4~127 秒，不再占着
+          // 请求线程干等），这里轮询到终态；入参校验（400/409/422）仍由 POST 同步报错。
+          // 切页只停止界面更新，后端任务照常跑完、记录照常落库。
+          const queued = await collectCompanySignals(company, id);
+          task = await settleTask(queued.task.id);
         } catch (err) {
           task = {
             id,
