@@ -17,7 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
-from . import browser
+from . import browser, browser_queue
+from .browser_queue import OTHER_PROCESS_MESSAGE, QueueExit, task_progress
 from .connectors import CITY_CODES, DEFAULT_DATA, loads_payload, map_boss, plain
 from .job_details import persist_company_statement, read_detail_on_tab
 from .repository import digest, now
@@ -366,12 +367,11 @@ def list_tabs(data_dir=None):
     port = browser._connection(data_dir)
     if not port:
         return {'status': 'needs_browser', 'tabs': [], 'message': '项目浏览器未运行；请先在「数据与采集」打开专用浏览器并登录 Boss。'}
-    if not browser._lock.acquire(blocking=False):
-        return {'status': 'backoff', 'tabs': [], 'message': '浏览器任务正在运行，请稍后重试。'}
     try:
-        with browser.session_lock(data_dir) as acquired:
+        # 浏览器被占用就排队（优先道：用户正开着面板等这个列表），排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label='枚举 Boss 标签页', wait=browser_queue.QUICK_WAIT, priority=True) as acquired:
             if not acquired:
-                return {'status': 'backoff', 'tabs': [], 'message': '另一个进程正在使用项目浏览器，请稍后重试。'}
+                return {'status': 'backoff', 'tabs': [], 'message': OTHER_PROCESS_MESSAGE}
             from DrissionPage import Chromium
             tabs = []
             for tab in Chromium(f'127.0.0.1:{port}').get_tabs():
@@ -382,10 +382,10 @@ def list_tabs(data_dir=None):
                              'url': url[:500], 'title': str(getattr(tab, 'title', '') or '')[:200]})
             return {'status': 'ok', 'tabs': tabs,
                     'message': '' if tabs else '项目浏览器里没有打开的 Boss 页面；先在浏览器中打开 zhipin.com 的岗位列表或收藏页。'}
+    except QueueExit as exc:
+        return {'status': exc.status, 'tabs': [], 'message': str(exc)}
     except Exception:
         return {'status': 'failed', 'tabs': [], 'message': '读取浏览器标签页失败；请确认项目会话仍在运行。'}
-    finally:
-        browser._lock.release()
 
 
 def capture_page(data_dir=None, tab_id=''):
@@ -393,12 +393,11 @@ def capture_page(data_dir=None, tab_id=''):
     port = browser._connection(data_dir)
     if not port:
         return {'status': 'needs_browser', 'added': 0, 'message': '项目浏览器未运行；请先打开专用浏览器并登录 Boss。'}
-    if not browser._lock.acquire(blocking=False):
-        return {'status': 'backoff', 'added': 0, 'message': '浏览器任务正在运行，请稍后重试。'}
     try:
-        with browser.session_lock(data_dir) as acquired:
+        # 同 list_tabs：优先道排队（只读一下当前页，等当前持有者做完即可）。
+        with browser.session_turn(data_dir, label='捕获当前页', wait=browser_queue.QUICK_WAIT, priority=True) as acquired:
             if not acquired:
-                return {'status': 'backoff', 'added': 0, 'message': '另一个进程正在使用项目浏览器，请稍后重试。'}
+                return {'status': 'backoff', 'added': 0, 'message': OTHER_PROCESS_MESSAGE}
             from DrissionPage import Chromium
             target = None
             for tab in Chromium(f'127.0.0.1:{port}').get_tabs():
@@ -422,17 +421,17 @@ def capture_page(data_dir=None, tab_id=''):
             note = '；存在链接但未解析出有效卡片，可能混入非岗位链接' if len(items) < len(cards) else ''
             return {'status': 'ok', 'added': outcome['added'], 'updated': outcome['updated'],
                     'message': f'本页捕获 {len(items)} 条岗位：新增 {outcome["added"]}、合并 {outcome["updated"]}{note}。'}
+    except QueueExit as exc:
+        return {'status': exc.status, 'added': 0, 'message': str(exc)}
     except Exception:
         logger.exception('捕获当前页失败 tab=%s', tab_id)
         return {'status': 'failed', 'added': 0, 'message': '读取页面失败；请确认项目浏览器仍在运行。'}
-    finally:
-        browser._lock.release()
 
 
 # ---- P1：逛即采集（浏览的副产品）------------------------------------------------
 # 现有 listen 模式的常驻化：只接住用户浏览 tab 自己发出的 joblist.json 响应（带着用户的
 # 定位/筛选/排序），逐包解析入篮。不持锁收包——listen 队列只属于这些 tab，采集/详情任务
-# 用各自的新 tab，互不干扰；只在枚举 tab 与启停 listen 时短暂拿 browser._lock。
+# 用各自的新 tab，互不干扰；只在枚举 tab 与启停 listen 时短暂领一个浏览器号（优先道）。
 
 BROWSE_LISTEN = 'wapi/zpgeek/search/joblist.json'
 
@@ -504,8 +503,10 @@ def _browse_worker(data_dir):
                 _set_browse(running=False, message='项目浏览器已关闭，逛即采集停止；重新打开并登录 Boss 后可再次开启。')
                 return
             tabs = []
-            with browser._lock:
-                with browser.session_lock(data_dir) as acquired:
+            try:
+                # wait=None：一直排到轮到为止（每个循环只占几秒），停止要求经 should_stop 在排队期就能叫停。
+                with browser.session_turn(data_dir, label='逛即采集', wait=None, priority=True,
+                                          should_stop=stop.is_set) as acquired:
                     if acquired:
                         try:
                             from DrissionPage import Chromium
@@ -518,6 +519,9 @@ def _browse_worker(data_dir):
                                     pass
                         except Exception:
                             tabs = []
+            except QueueExit:
+                # browse_stop 置位：排队中被叫停，直接收尾。
+                break
             if stop.is_set():
                 break
             if not tabs:
@@ -539,13 +543,19 @@ def _browse_worker(data_dir):
                         except Exception:
                             pass
     finally:
-        with browser._lock:
-            for tab in live_tabs:
-                try:
-                    tab.listen.stop()
-                except Exception:
-                    pass
+        # 先把状态落成「已停止」：browse_stop 只 join 5 秒，收尾若还在排队不能拖住用户再次开启。
         _set_browse(running=False)
+        if live_tabs:
+            try:
+                with browser.session_turn(data_dir, label='逛即采集收尾', wait=browser_queue.QUICK_WAIT, priority=True):
+                    for tab in live_tabs:
+                        try:
+                            tab.listen.stop()
+                        except Exception:
+                            pass
+            except Exception:
+                # 浏览器被别的任务长时间占着：监听随页面关闭自然结束，这里不硬等。
+                logger.info('逛即采集收尾时浏览器被占用，未显式停掉页面监听')
 
 
 def browse_start(data_dir=None):
@@ -737,13 +747,14 @@ def _library_detail_states(repo, external_ids):
     return states
 
 
-def import_favorites(repo, task, data_dir=None, max_pages=10):
+def import_favorites(repo, task, data_dir=None, max_pages=10, wait=browser_queue.QUEUE_WAIT):
     """一键收藏导入：定位收藏页 → 逐页抽卡入篮 → page 参数翻页 → 顺带读取岗位详情。
 
     详情顺带读取（2026-11-20）：新开 tab 逐条走 job_details 通路（校验/登录墙/下架识别同款），
     完整 JD 与公司自述随捕获一起进篮，确认入库即落库，无需再跑「补全详情」。
     去重两道闸：库里已有完整详情（browser_dom）的岗位整条跳过（不入篮不重读）；
     篮子里已带完整详情的（上次中断遗留）跳过详情读取。下架岗位保留列表摘要并计数。
+    wait：浏览器被占用时的排队上限（秒）；对话内调用给短预算，页面 / 定时入口用默认值。
     """
     port = browser._connection(data_dir)
     if not port:
@@ -752,16 +763,16 @@ def import_favorites(repo, task, data_dir=None, max_pages=10):
         port = browser._connection(data_dir)
         if not port:
             return {'status': 'needs_browser', 'message': started.get('message') or '请先启动项目浏览器并登录 Boss。'}
-    if not browser._lock.acquire(blocking=False):
-        return {'status': 'backoff', 'message': '浏览器任务正在运行，请等待完成。'}
     tab = None
     detail_tab = None
     keep_detail_tab = False
     outcome = {'status': 'failed', 'message': '收藏导入未完成。'}
     try:
-        with browser.session_lock(data_dir) as acquired:
+        # 浏览器被占用就排队（先来后到），位次写进任务消息；排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label='Boss 收藏导入', wait=wait,
+                                  **task_progress(repo, task, working='收藏导入进行中')) as acquired:
             if not acquired:
-                return {'status': 'backoff', 'message': '另一个进程正在使用项目浏览器。'}
+                return {'status': 'backoff', 'message': OTHER_PROCESS_MESSAGE}
             from DrissionPage import Chromium
             chromium = Chromium(f'127.0.0.1:{port}')
             tab = chromium.new_tab()
@@ -882,6 +893,9 @@ def import_favorites(repo, task, data_dir=None, max_pages=10):
                        'message': f'收藏导入完成：捕获 {len(seen) - skipped} 条（跳过已在库 {skipped} 条），'
                                   f'详情完整 {detailed} 条{unavailable_note}{stall_note}；请到捕获篮确认入库。'}
             return outcome
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，一行都没读。
+        return {'status': exc.status, 'message': str(exc)}
     except Exception:
         logger.exception('收藏导入中断')
         outcome = {'status': 'failed', 'message': '收藏导入中断；已捕获的条目保留在捕获篮。'}
@@ -899,7 +913,6 @@ def import_favorites(repo, task, data_dir=None, max_pages=10):
                 tab.close()
             except Exception:
                 pass
-        browser._lock.release()
 
 
 # ---- P1：投递记录同步（2026-11-23）--------------------------------------------------
@@ -1027,13 +1040,14 @@ def _read_applied_page(tab, attempts=2):
     return items, False, 'dom' if items else 'empty'
 
 
-def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
+def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None, wait=browser_queue.QUEUE_WAIT):
     """Boss 投递记录同步：「已投递」逐页读取 → 库里的岗位回填「已投递」（真实投递时刻）→ 不在库的入篮。
 
     库内回填走 repository.sync_applied（状态只升不降 + 事件回溯），不经捕获篮——平台说「简历已发送」
     是既成事实，不需要再确认一次；不在库的岗位进捕获篮（imported_via='applied'），确认入库时落库并标记。
     should_stop：合作式取消检查点（2026-12-05 审计遗留 1）——入口与每页开读前轮询，命中即按
-    interrupted 收尾；不做硬杀（浏览器锁/监听照常清理），已回填的不受影响。页面/定时入口不传，行为不变。
+    interrupted 收尾；不做硬杀（浏览器锁/监听照常清理），已回填的不受影响。排队等浏览器期间同样生效。
+    页面/定时入口不传，行为不变。wait：浏览器被占用时的排队上限（秒），对话内调用给短预算。
     """
     if should_stop is not None and should_stop():
         return {'status': 'interrupted', 'message': '已按停止要求中止：本轮未启动浏览器、未读取任何记录。'}
@@ -1043,14 +1057,14 @@ def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
         port = browser._connection(data_dir)
         if not port:
             return {'status': 'needs_browser', 'message': started.get('message') or '请先启动项目浏览器并登录 Boss。'}
-    if not browser._lock.acquire(blocking=False):
-        return {'status': 'backoff', 'message': '浏览器任务正在运行，请等待完成。'}
     tab = None
     outcome = {'status': 'failed', 'message': '投递记录同步未完成。'}
     try:
-        with browser.session_lock(data_dir) as acquired:
+        # 浏览器被占用就排队（先来后到），位次写进任务消息；排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label='Boss 投递记录同步', wait=wait, should_stop=should_stop,
+                                  **task_progress(repo, task, working='投递记录同步中')) as acquired:
             if not acquired:
-                return {'status': 'backoff', 'message': '另一个进程正在使用项目浏览器。'}
+                return {'status': 'backoff', 'message': OTHER_PROCESS_MESSAGE}
             from DrissionPage import Chromium
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             tab.listen.start(APPLIED_LISTEN)
@@ -1138,6 +1152,9 @@ def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
                        'message': f'Boss 投递记录同步完成：共 {len(records)} 条（{source_note}）；'
                                   + '；'.join(parts) + truncated_note + '。'}
             return outcome
+    except QueueExit as exc:
+        # 排队超时（backoff）、被取消（cancelled）或排队中被停止要求叫停（interrupted）：没轮到，一行都没读。
+        return {'status': exc.status, 'message': str(exc)}
     except Exception:
         logger.exception('投递记录同步中断')
         outcome = {'status': 'failed', 'message': '投递记录同步中断；库里已回填的记录不受影响。'}
@@ -1154,7 +1171,6 @@ def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
                     tab.close()
                 except Exception:
                     pass
-        browser._lock.release()
 
 
 # ---- P1：在 Boss 打开公司检索（公司快查页联动入口）---------------------------------
@@ -1169,18 +1185,18 @@ def open_search(data_dir=None, company=''):
         port = browser._connection(data_dir)
         if not port:
             return {'status': 'needs_browser', 'message': started.get('message') or '请先启动项目浏览器并登录 Boss。'}
-    if not browser._lock.acquire(blocking=False):
-        return {'status': 'backoff', 'message': '浏览器任务正在运行，请稍后重试。'}
     try:
-        with browser.session_lock(data_dir) as acquired:
+        # 同 list_tabs：优先道排队（用户正等着这个窗口），排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label=f'打开 Boss 检索「{company}」', wait=browser_queue.QUICK_WAIT,
+                                  priority=True) as acquired:
             if not acquired:
-                return {'status': 'backoff', 'message': '另一个进程正在使用项目浏览器。'}
+                return {'status': 'backoff', 'message': OTHER_PROCESS_MESSAGE}
             from DrissionPage import Chromium
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             tab.get('https://www.zhipin.com/web/geek/job?' + urlencode({'query': company}), timeout=20)
             return {'status': 'ok',
                     'message': f'已在项目浏览器打开 Boss 检索「{company}」：自己筛到满意后，回岗位页「从 Boss 导入」捕获本页即可。'}
+    except QueueExit as exc:
+        return {'status': exc.status, 'message': str(exc)}
     except Exception:
         return {'status': 'failed', 'message': '打开 Boss 检索失败；请确认项目浏览器仍在运行。'}
-    finally:
-        browser._lock.release()

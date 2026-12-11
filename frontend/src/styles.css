@@ -1269,6 +1269,125 @@ b {
 .icon-button:hover {
   background: #ededed;
 }
+/* 顶栏「浏览器队列」芯片（2026-12-11 易用性批次 2）：浏览器作业先排队再执行，排队要可见、可取消；
+   队列空时组件不渲染。令牌全部取自 :root 已定义值。 */
+.browser-queue {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.browser-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--green);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.browser-queue-chip:hover,
+.browser-queue-chip[aria-expanded="true"] {
+  background: var(--selected);
+}
+.browser-queue-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.browser-queue-chip.stuck {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.browser-queue-chip.stuck .browser-queue-dot {
+  background: var(--danger);
+}
+.browser-queue-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: min(400px, calc(100vw - 32px));
+  max-height: 70vh;
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 14px 30px rgba(23, 23, 23, 0.16);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.browser-queue-title {
+  display: block;
+  font-size: 13px;
+}
+.browser-queue-line,
+.browser-queue-foot {
+  margin: 6px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.browser-queue-label {
+  color: var(--green);
+}
+.browser-queue-warning {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.browser-queue-sub {
+  margin: 12px 0 6px;
+  font-weight: 600;
+}
+.browser-queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.browser-queue-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.browser-queue-position,
+.browser-queue-wait {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.browser-queue-foot {
+  margin-top: 12px;
+}
+.browser-queue-cancel {
+  flex: none;
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--green);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.browser-queue-cancel:hover {
+  background: var(--selected);
+}
 .page-intro {
   display: flex;
   flex-wrap: wrap;

@@ -13,12 +13,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import browser_queue
+from .browser_queue import OTHER_PROCESS_MESSAGE, QueueExit, queue_turn
 from .connectors import (DEFAULT_DATA, SOURCES, city_hint, loads_payload, map_boss, map_job51,
                          map_zhaopin, result)
 
 logger = logging.getLogger(__name__)
 
-_lock = threading.Lock()
+# 项目浏览器是进程内只能串行使用的共享资源：所有入口经 session_turn 领号排队（先来后到），
+# 不再「忙则拒绝」把重试转嫁给用户。队列本体与口径见 browser_queue.py。
 
 # 搜索结果页把岗位放在页面自身的数据里，或只在通过校验的会话内返回；三种取法都是实测得到的。
 STATE_JS = ('return (() => { const state = window.__INITIAL_STATE__;'
@@ -140,6 +143,14 @@ def session_lock(data_dir=None, name='session.lock'):
         stream.close()
 
 
+def session_turn(data_dir=None, **options):
+    """领号排队拿项目浏览器会话（FIFO，见 browser_queue）；yield 会话锁是否拿到。
+
+    options 见 SessionQueue.turn（label / wait / priority / on_wait / on_start / should_stop）。
+    session_lock 按模块全局名在调用时取，测试替身照旧可换。"""
+    return queue_turn(lambda: session_lock(data_dir), **options)
+
+
 def _has_driver():
     return importlib.util.find_spec('DrissionPage') is not None
 
@@ -180,12 +191,14 @@ def start(data_dir=None, source='boss'):
     spec = PAGES.get(source) or LOOKUP_PAGES.get(source) or PAGES['boss']
     if not _has_driver() or not _chrome():
         return status(data_dir)
-    if not _lock.acquire(blocking=False):
-        return {'installed': True, 'running': bool(_connection(data_dir)), 'message': '浏览器任务正在运行，请稍后重试。'}
+    if _connection(data_dir):
+        # 已经在跑就不必排队：启动只为「浏览器没开」服务，与下方轮到后的判断同一口径。
+        return status(data_dir)
     try:
-        with session_lock(data_dir) as acquired:
+        # 被占用就排队（优先道：用户正等着这个窗口），等当前持有者做完；排到上限仍没轮到才提示稍后重试。
+        with session_turn(data_dir, label='启动项目浏览器', wait=browser_queue.START_WAIT, priority=True) as acquired:
             if not acquired:
-                return {'installed': True, 'running': False, 'message': '另一个进程正在使用项目浏览器，请稍后重试。'}
+                return {'installed': True, 'running': bool(_connection(data_dir)), 'message': OTHER_PROCESS_MESSAGE}
             if _connection(data_dir):
                 return status(data_dir)
             root = _root(data_dir)
@@ -201,10 +214,11 @@ def start(data_dir=None, source='boss'):
             tab = browser.new_tab()
             tab.get(spec['home'], timeout=20)
             return {'installed': True, 'running': True, 'message': f'项目 Chrome 已启动，当前打开 {spec["name"]}。请在该窗口手动登录并完成验证，然后回到应用采集。'}
+    except QueueExit:
+        return {'installed': True, 'running': bool(_connection(data_dir)),
+                'message': '浏览器被其他任务占用，暂时无法启动；请等待当前任务完成后重试。'}
     except Exception:
         return {'installed': True, 'running': False, 'message': '项目 Chrome 启动失败；请关闭占用同一配置目录的浏览器后重试。'}
-    finally:
-        _lock.release()
 
 
 def _front(tab):
@@ -396,8 +410,11 @@ def _extend_fetch_pages(tab, spec, payload, query, code, size, progress=None):
     return payload, pages_read, note
 
 
-def collect(source='boss', query='', location='', limit=20, data_dir=None, progress=None):
-    """Collect from the platform's own page; nothing here is replayed outside the user session."""
+def collect(source='boss', query='', location='', limit=20, data_dir=None, progress=None, turn=None):
+    """Collect from the platform's own page; nothing here is replayed outside the user session.
+
+    turn：排队进度回调（browser_queue.task_progress 的返回值），带任务记录的调用方传入，
+    排队位次就会写进任务消息；不传则只排队不汇报。"""
     spec = PAGES.get(source)
     if spec is None:
         return result('unsupported', '该来源不由项目浏览器采集。')
@@ -422,14 +439,17 @@ def collect(source='boss', query='', location='', limit=20, data_dir=None, progr
         port = _connection(data_dir)
         if not port:
             return result('needs_login', started.get('message') or f'请先启动项目浏览器并登录{spec["name"]}。')
-    if not _lock.acquire(blocking=False):
-        return result('backoff', '浏览器任务正在运行，请等待完成。')
+    return _collect_in_session(source, spec, query, city, size, port, data_dir, progress, turn)
+
+
+def _collect_in_session(source, spec, query, city, size, port, data_dir, progress, turn):
+    """在轮到自己的会话里采集。浏览器被占用就排队（先来后到），排到上限仍没轮到才回 backoff。"""
     tab = None
     try:
         from DrissionPage import Chromium
-        with session_lock(data_dir) as acquired:
+        with session_turn(data_dir, label=f'{spec["name"]}采集「{query}」', **(turn or {})) as acquired:
             if not acquired:
-                return result('backoff', '另一个进程正在使用项目浏览器。')
+                return result('backoff', OTHER_PROCESS_MESSAGE)
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             payload = _listen(tab, spec, query, _city_code(spec, city), size) if spec['mode'] == 'listen' else _page(tab, spec, query, _city_code(spec, city), size)
             if not isinstance(payload, dict):
@@ -450,6 +470,10 @@ def collect(source='boss', query='', location='', limit=20, data_dir=None, progr
             output['message'] = f'{spec["name"]}浏览器采集：' + base + suffix
             logger.info('浏览器采集结束：%s「%s」状态=%s', source, query, output.get('status'))
             return output
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，任务体一行都没执行。
+        logger.info('浏览器采集未轮到：%s「%s」%s', source, query, exc)
+        return result(exc.status, str(exc))
     except Exception:
         logger.exception('浏览器采集失败：%s「%s」', source, query)
         return result('failed', '浏览器采集失败；请确认项目会话仍在运行并已完成登录。')
@@ -460,7 +484,6 @@ def collect(source='boss', query='', location='', limit=20, data_dir=None, progr
                 # Leave tab visible so the user can handle login/verification.
             except Exception:
                 pass
-        _lock.release()
 
 
 # ---------------------------------------------------------------- 无头阅读器（Agent web_search/web_read 兜底）

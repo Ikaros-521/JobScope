@@ -28,6 +28,7 @@ import {
   registerDirtyGuard,
 } from "./dirtyGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BrowserQueueChip } from "./BrowserQueueChip";
 import { useCompareSelection } from "./compareSelectionStore";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { Icon } from "./Icon";
@@ -707,6 +708,7 @@ export default function App() {
                                               : "数据与采集"}
           </div>
           <div className="topbar-right">
+            <BrowserQueueChip />
             <button
               className="icon-button"
               aria-label="全局搜索"

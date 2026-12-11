@@ -45,6 +45,10 @@ export function dismissToast(id: number) {
 
 type TaskLike = { status: string; message: string };
 
+// 排队中被取消 / 被停止要求中止（2026-12-11 易用性批次 2）：用户自己的动作，不是故障，
+// 用中性短提示，不走红的长提示。
+const NEUTRAL_TASK_STATUSES = ["cancelled", "interrupted"];
+
 /** 采集/快查未完成时的统一提示。needs_login / needs_verification 要用户去浏览器动手处理，
  *  普通短提示用户注意不到，所以这类状态用红色 20 秒长提示，且文案写明状态与后端给出的处理办法。 */
 export function failedTaskToast(task: TaskLike, sourceName = ""): number {
@@ -54,15 +58,18 @@ export function failedTaskToast(task: TaskLike, sourceName = ""): number {
     backoff: "浏览器正忙",
     unsupported: "本次未采集",
     failed: "采集失败",
+    cancelled: "已取消",
+    interrupted: "已中止",
   };
   const label = labels[task.status] || "未完成";
   const head = sourceName ? `${sourceName}${label}` : label;
   const body = task.message || "请按页面提示处理后重试";
   const long =
     task.status === "needs_login" || task.status === "needs_verification";
+  const neutral = NEUTRAL_TASK_STATUSES.includes(task.status);
   return toast(
     `${head}：${body}`,
-    "error",
+    neutral ? "notice" : "error",
     false,
     undefined,
     long ? 20000 : undefined,

@@ -530,11 +530,11 @@ def test_agent_passes_should_stop_into_long_builtin_tools(client, monkeypatch):
     captured = {}
     configure(client)
 
-    def fake_applied(repo, task, data_dir=None, max_pages=10, should_stop=None):
+    def fake_applied(repo, task, data_dir=None, max_pages=10, should_stop=None, wait=None):
         captured['applied_should_stop'] = should_stop
         return {'status': 'ok', 'message': '同步完成（桩）'}
 
-    def fake_batch(repo, task, limit=500, ids=None, collector=None, pause=None, message=None, should_stop=None):
+    def fake_batch(repo, task, limit=500, ids=None, collector=None, pause=None, message=None, should_stop=None, wait=None):
         captured['batch_should_stop'] = should_stop
         task.update(status='completed', message='ok（桩）', count=0)
         return task

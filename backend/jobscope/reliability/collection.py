@@ -2,6 +2,7 @@
 import importlib
 import logging
 
+from ..browser_queue import QUEUE_WAIT, task_progress
 from ..repository import now
 from .sources import SIGNAL_SOURCES, SignalSourceStore, contains_key
 
@@ -28,12 +29,13 @@ def validate_source(store, source_id):
         raise SourceUnavailable(reason)
 
 
-def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=None):
+def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=None, wait=QUEUE_WAIT):
     """Collect once, save canonical evidence/signals, and finalize exactly one task.
 
     Invalid manual requests raise before creating a task. A research task already queued
     when its source is disabled is finalized as skipped without calling the collector.
     Exceptions never copy SDK/HTTP messages, headers, or credentials into task records.
+    wait：浏览器来源排队等浏览器的上限（秒）；对话内调用给短预算，页面与一键调研用默认值。
     """
     store = SignalSourceStore(repo)
     try:
@@ -86,13 +88,15 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
             # 懒加载注册，模块级 FLOWS 表不含它们，按表判会漏传浏览器模块。
             browser_module = importlib.import_module('..browser', __package__) if spec['transport'] == 'browser_page' else None
             outcome = collectors.collect(source_id, identity['name'], browser_module=browser_module, data_dir=data_dir,
-                                         repo=repo, identity=identity)
+                                         repo=repo, identity=identity, wait=wait, turn=task_progress(repo, task))
         key = store.stored(source_id).get('key', '') if from_paid else ''
         # Inspect nested strings before persistence, including credentials with JSON escapes.
         if key and contains_key(outcome, key):
             raise ValueError('unsafe source response')
         status = outcome['status']
-        if status not in {'completed', 'partial', 'identity_pending', 'needs_login', 'needs_verification', 'backoff', 'unsupported', 'failed', 'skipped'}:
+        # cancelled：浏览器排队中被用户取消（browser_queue），本轮没执行，属正常终态而非异常。
+        if status not in {'completed', 'partial', 'identity_pending', 'needs_login', 'needs_verification', 'backoff',
+                          'unsupported', 'failed', 'skipped', 'cancelled'}:
             raise ValueError('invalid collector status')
         message = str(outcome['message'])
         kind = (local.DERIVED_KIND if from_local else paid.PAID_KIND if from_paid

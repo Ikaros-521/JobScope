@@ -4,6 +4,7 @@
   CSS 不走构建期校验，靠这里扫住。
 - 幽灵令牌：--accent/--panel/--ink 等 8 个变量曾全站未定义却被引用 100 次，其中 4 处声明
   被浏览器静默丢弃；引用的 CSS 变量必须先有定义。
+- 任务轮询预算：浏览器作业先排队再执行，轮询循环的次数上限不许把排队时间算进去（2026-12-11）。
 """
 from pathlib import Path
 import re
@@ -50,3 +51,29 @@ def test_slow_signal_actions_stay_in_background():
     for match in re.finditer(r'signals/(?:collect|extract)[^`"\']*wait', api_text):
         offenders.append(f'api.ts:{api_text[:match.start()].count(chr(10)) + 1} 界面端点不得带 wait')
     assert not offenders, '慢采集/抽取回退成了同步等待：\n' + '\n'.join(offenders)
+
+
+# 读任务记录但不带次数上限的视图（常驻 setInterval 轮询，天然排队友好），豁免预算守卫。
+UNCAPPED_TASK_POLLERS = {'SystemSettings.tsx', 'interview/Experiences.tsx'}
+
+
+def test_task_polling_loops_use_the_queue_aware_budget():
+    """读后台任务的轮询循环必须用 taskPollBudget（2026-12-11 易用性批次 2，AGENTS.md「共享串行资源」）。
+
+    浏览器作业现在先排队再执行（批量时最多排两小时）。手写「轮询 N 次就放弃」的循环会在
+    任务正常排队时报「等待超时」——后端刚替用户排上队，界面又把它弹回一次。api.ts 的
+    taskPollBudget 让排队中的轮次不计次。文件级守卫：新增的轮询入口不带预算会被拦下。"""
+    offenders = []
+    for path in sorted(ROOT.rglob('*.ts*')):
+        name = path.relative_to(ROOT).as_posix()
+        if name == 'api.ts':
+            continue
+        text = path.read_text(encoding='utf-8')
+        if not re.search(r'\bgetTask\(|`/tasks/\$\{', text):
+            continue
+        if name in UNCAPPED_TASK_POLLERS:
+            if 'setInterval(' not in text:
+                offenders.append(f'{name}: 豁免名单里的视图必须是常驻 interval 轮询')
+        elif 'taskPollBudget(' not in text:
+            offenders.append(f'{name}: 轮询任务记录但没有 taskPollBudget')
+    assert not offenders, '任务轮询没走排队感知的预算：\n' + '\n'.join(offenders)

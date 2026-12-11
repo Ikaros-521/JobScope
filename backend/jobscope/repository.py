@@ -45,9 +45,10 @@ def _pid_alive(pid):
 # completed/backoff/skipped/partial 超过 90 天；failed/needs_login/needs_verification/
 # identity_pending 等可行动、可诊断状态全量保留。research_runs 快照前端不读历史，
 # 只留最近 100 条。挂在启动清扫上执行（实例感知守卫内），开关 auto_prune_enabled 默认开。
+# cancelled（2026-12-11 批次 2）：用户在浏览器队列里主动取消的排队任务，同样是噪声。
 RECORD_RETENTION_DAYS = 90
 RUN_SNAPSHOT_KEEP = 100
-PRUNE_NOISE_STATUSES = frozenset({'completed', 'backoff', 'skipped', 'partial'})
+PRUNE_NOISE_STATUSES = frozenset({'completed', 'backoff', 'skipped', 'partial', 'cancelled'})
 
 # 版本化迁移（2026-11-28）：(目标 user_version, SQL) 升序追加，启动时按版本号执行一次。
 # 示例：MIGRATIONS.append((2, "ALTER TABLE jobs ADD COLUMN x TEXT NOT NULL DEFAULT ''"))
@@ -1150,6 +1151,13 @@ class Repository:
         return task
 
     def update_task(self, task):
+        # 任务耗时补齐（2026-12-11 易用性批次 2）：每次落盘都盖 updated_at，终态任务的
+        # updated_at − created_at 即耗时（此前 57% 的任务没有 updated_at，算不出耗时；排队等浏览器
+        # 的时间也由此可查）。queue_position 是排队中的瞬态字段（browser_queue 写入）：任务一离开
+        # running 就不再带着它，免得终态记录里残留一个过期位次。
+        if task.get('status') != 'running':
+            task.pop('queue_position', None)
+        task['updated_at'] = now()
         with self.connection() as conn:
             conn.execute("INSERT OR REPLACE INTO tasks VALUES (?,?)", (task["id"], json.dumps(task, ensure_ascii=False)))
 

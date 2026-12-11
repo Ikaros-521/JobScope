@@ -15,6 +15,7 @@ import {
   getBrowseStatus,
   startBrowseCapture,
   stopBrowseCapture,
+  taskPollBudget,
 } from "./api";
 import type { BrowseCaptureStatus } from "./api";
 
@@ -122,7 +123,8 @@ export function BossImport({
 
   // 后台导入任务（收藏导入 / 投递记录同步）：前端轮询到终态；完成后同步篮子。
   // 不依赖 toast 增强（taskSucceeded/failedTaskToast 尚未合入），状态判断就地内联。
-  // 轮询设上限：后端重启会让任务永远停在 running，不能让弹窗无限等。
+  // 轮询设上限：后端重启会让任务永远停在 running，不能让弹窗无限等；但排队等浏览器的轮次
+  // 不计入（taskPollBudget）——浏览器被批量研究占着时，导入先排队是正常现象。
   async function runImportTask(
     key: string,
     start: () => Promise<{ task: Task }>,
@@ -131,12 +133,11 @@ export function BossImport({
     setBusy(key);
     try {
       let current = (await start()).task;
-      for (
-        let polls = 0;
-        current.status === "running" && polls < 600;
-        polls += 1
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+      const budget = taskPollBudget(600);
+      while (current.status === "running" && budget.tick(current)) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, budget.delay(current, 2500)),
+        );
         current = (await getTask(current.id)).task;
       }
       if (current.status === "completed") {

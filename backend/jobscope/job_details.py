@@ -6,12 +6,15 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import browser
+from . import browser, browser_queue
+from .browser_queue import OTHER_PROCESS_MESSAGE, QueueExit, task_progress
 from .connectors import plain
 from .repository import now
 
 logger = logging.getLogger(__name__)
 
+# 「同时只有一条批量补采」的界面口径锁（岗位档案页：状态面板只展示一条批次任务）。它不再承担
+# 浏览器互斥——逐条读取由 browser_queue 领号排队，公司研究 / 对话侧的小批量可以与页面批次交错进行。
 batch_lock = threading.Lock()
 
 # innerText excludes hidden anti-copy text and preserves visible line breaks.
@@ -163,7 +166,11 @@ def read_detail_on_tab(job, tab, attempts=6, interval=1):
     return output
 
 
-def collect_detail(job, data_dir):
+def collect_detail(job, data_dir, turn=None):
+    """读一个岗位的完整 JD。
+
+    浏览器被占用就排队（先来后到），排到上限仍没轮到才回 backoff；turn 是领号时的选项
+    （browser_queue.task_progress 的返回值，可带 wait），run_batch 逐条传入，排队位写进批次任务的消息。"""
     if not valid_detail_url(job):
         return dict(status='unsupported', message='仅支持已保存的BOSS或智联原始岗位详情链接')
     port = browser._connection(data_dir)
@@ -174,14 +181,12 @@ def collect_detail(job, data_dir):
         port = browser._connection(data_dir)
         if not port:
             return dict(status='needs_login', message=started.get('message') or '请先打开项目Chrome并登录对应平台')
-    if not browser._lock.acquire(blocking=False):
-        return dict(status='backoff', message='项目浏览器正在采集，请稍后重试')
     tab = None
     output = None
     try:
-        with browser.session_lock(data_dir) as acquired:
+        with browser.session_turn(data_dir, label=f'读取完整JD：{job.get("title") or ""}', **(turn or {})) as acquired:
             if not acquired:
-                return dict(status='backoff', message='其他进程正在使用项目浏览器')
+                return dict(status='backoff', message=OTHER_PROCESS_MESSAGE)
             from DrissionPage import Chromium
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             output = read_detail_on_tab(job, tab)
@@ -189,6 +194,9 @@ def collect_detail(job, data_dir):
             if output['status'] in ('needs_login', 'needs_verification'):
                 browser._front(tab)
             return output
+    except QueueExit as exc:
+        # 排队超时（backoff）、被取消（cancelled）或被停止要求叫停（interrupted）：没轮到，没读。
+        return dict(status=exc.status, message=str(exc))
     except Exception:
         logger.exception('岗位详情读取失败 job=%s「%s」', job.get('id'), job.get('title'))
         output = dict(status='failed', message='岗位详情读取失败，原摘要和已保存正文未修改')
@@ -199,7 +207,6 @@ def collect_detail(job, data_dir):
                 tab.close()
             except Exception:
                 pass
-        browser._lock.release()
 
 
 def persist_company_statement(repo, job, evidence):
@@ -245,10 +252,16 @@ def pending_jobs(repo, jobs=None):
             and (j.get('description_status') != 'complete' or j.get('detail_transport') == 'page_state')]
 
 
-def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None, should_stop=None):
+def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None, should_stop=None,
+              wait=browser_queue.QUEUE_WAIT):
     """should_stop：合作式取消检查点（2026-12-05 审计遗留 1）。每个岗位开读前轮询一次，
     命中即置 interrupted 收尾——不做硬杀，已保存的岗位照常落库，续跑由再次调用完成。
-    对话侧 Agent 传 hooks.should_stop；页面/定时入口不传，行为不变。"""
+    对话侧 Agent 传 hooks.should_stop；页面/定时入口不传，行为不变。
+    wait：每条读取排队等浏览器的上限（秒），对话侧给短预算。
+
+    逐条领号（2026-12-11 批次 2）：条与条之间让出浏览器，别的读取 / 采集可以插在中间；
+    排队位写进批次任务的消息，在队列里被取消或被停止要求叫停则整批就此收尾。"""
+    default_collector = collector is None or collector is collect_detail
     collector = collector or collect_detail
     if ids:
         # 反查指定岗位（收藏页入口）：不限 complete 状态——反查的意义就是重读已完整的岗位看变化。
@@ -272,7 +285,14 @@ def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep,
                 break
             task.update(current_job=job['id'], message=f"正在读取 {index + 1}/{len(pending)}：{job['title']}")
             repo.update_task(task)
-            output = collector(job, data_dir=repo.data_dir)
+            if default_collector:
+                # 排队时任务消息换成「排队第 N 位」，轮到后把「正在读取 i/n」写回去。
+                output = collect_detail(
+                    job, data_dir=repo.data_dir,
+                    turn={**task_progress(repo, task, working=f"正在读取 {index + 1}/{len(pending)}：{job['title']}"),
+                          'wait': wait})
+            else:
+                output = collector(job, data_dir=repo.data_dir)
             task['processed'] += 1
             logger.debug('完整JD补采 %s/%s job=%s「%s」状态=%s', index + 1, len(pending),
                          job['id'], job['title'], output['status'])
@@ -280,7 +300,8 @@ def run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep,
                 save_detail(repo, output)
                 task['count'] += 1
                 consecutive_errors = 0
-            elif output['status'] in {'needs_login', 'needs_verification', 'backoff'}:
+            elif output['status'] in {'needs_login', 'needs_verification', 'backoff', 'cancelled', 'interrupted'}:
+                # 登录墙 / 排队超时 / 在队列里被取消或叫停：整批就此收尾，已保存的不受影响。
                 task.update(status=output['status'], message=f"已保存{task['count']}份完整JD。" + output['message'])
                 repo.update_task(task)
                 return

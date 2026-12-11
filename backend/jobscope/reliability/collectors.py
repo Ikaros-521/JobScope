@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+from ..browser_queue import OTHER_PROCESS_MESSAGE, QUEUE_WAIT, QueueExit, queue_turn
 from .rubric import RULES
 from .sources import SIGNAL_SOURCES
 
@@ -1095,8 +1096,12 @@ def _merge_denominator(drafts, repo, identity):
     return merged, dropped
 
 
-def collect(source_id, company, *, browser_module, data_dir=None, on_status=None, repo=None, identity=None):
-    """One sequential pass: bounded pages, fixed spacing, no retry, no way around a challenge."""
+def collect(source_id, company, *, browser_module, data_dir=None, on_status=None, repo=None, identity=None,
+            wait=QUEUE_WAIT, turn=None):
+    """One sequential pass: bounded pages, fixed spacing, no retry, no way around a challenge.
+
+    wait / turn：浏览器被占用时的排队上限与进度回调（browser_queue）；页面与一键调研用默认值，
+    对话内调用给短预算。"""
     flow = FLOWS.get(source_id)
     if flow is None:
         # 社交舆情流懒加载：social.py 顶部 import 本模块的辅助件（_gate/_capture 等），
@@ -1120,51 +1125,66 @@ def collect(source_id, company, *, browser_module, data_dir=None, on_status=None
         if not browser_module._connection(data_dir):
             return _outcome('needs_login', started.get('message') or
                             '请先启动项目浏览器并在来源页面完成登录或验证。')
-    with browser_module.session_lock(data_dir) as acquired:
-        if not acquired:
-            # 会话被占用就退让，不排队、不抢占——同一时刻只允许一个浏览器任务。
-            return _outcome('backoff', '另一个采集任务正占用项目浏览器，请稍后重试。')
-        try:
-            tab = _open_tab(browser_module, data_dir)
-        except Exception:
-            logger.exception('信号采集接入项目浏览器失败：%s「%s」', source_id, keyword)
-            return _outcome('failed', '无法接入项目浏览器会话；请确认它仍在运行后重试。')
-        if tab is None:
-            # 自动拉起之后仍拿不到会话，只剩「拉起成功到开标签页之间浏览器退出」的窄窗口：
-            # 如实报中断让用户重试，不猜成需要登录。
-            return _outcome('needs_login', '项目浏览器会话已中断，请重新发起采集。')
-        try:
-            # identity 只被商业站点闸门消费（按信用代码选卡）；其余流程签名不带它，避免
-            # 给 gsxt/信用中国/裁判文书这些已定型的通路传多余参数。
-            kwargs = {'identity': identity} if source_id in COMMERCIAL_SITES else {}
-            drafts, status, message, keep_open = flow(tab, keyword, on_status=on_status, data_dir=data_dir,
-                                                      **kwargs)
-        except _LoginWall:
-            return _outcome('needs_login', f'{SIGNAL_SOURCES[source_id]["name"]}需要登录；'
-                            '已把登录页留在项目浏览器前台，请登录后重新发起本来源采集。')
-        except _Blocked:
-            return _outcome('needs_verification', f'{SIGNAL_SOURCES[source_id]["name"]}要求人工校验或登录；'
-                            '已把该页留在项目浏览器前台，请手动处理后重试。')
-        except TimeoutError as exc:
-            # 质询页/错误页在时限内没让路（2026-11-14 实测：防护限流时首页长时间白屏，
-            # 质询脚本本身也被拒）。把具体原因与白屏解释带给用户，别只说「读取未完成」。
-            snapshot = _capture(data_dir, source_id, tab)
-            note = f'页面快照已存 {snapshot}。' if snapshot else ''
-            drafts, status, message, keep_open = [], 'partial', (
-                f'{source_id} {str(exc) or "页面读取未完成"}，本轮未采集到信号。'
-                f'若项目浏览器里该站持续白屏，多为防护限流，请稍后重试。{note}'), False
-        except Exception:
-            logger.exception('信号采集页面读取失败：%s「%s」（快照见 data_dir/debug）', source_id, keyword)
-            snapshot = _capture(data_dir, source_id, tab)
-            note = f'页面快照已存 {snapshot}。' if snapshot else ''
-            drafts, status, message, keep_open = [], 'partial', f'{source_id} 页面读取未完成，本轮未采集到信号。{note}', False
-        if not keep_open:
-            # 干净收尾才关标签页；停在验证/登录页时把页面留在前台交给用户处理。
-            _close(tab)
-        drafts, dropped = _merge_denominator(drafts, repo, identity)
-        if dropped:
-            status = 'partial'
-            message += (f'有 {dropped} 条涉诉计数因缺少参保人数分母未落库；'
-                        '可先采集公示系统参保数（或配置付费接口）后重试本来源。')
-        logger.info('信号采集结束：%s「%s」状态=%s 信号=%s', source_id, keyword, status, len(drafts))
-        return _outcome(status, message, drafts)
+    try:
+        # 浏览器被占用就排队（先来后到），排到上限仍没轮到才回 backoff。会话锁取自注入的 browser_module，
+        # 测试替身照旧可换；进程内的串行由队列保证，拿到号后仍拿不到会话锁只可能是另一个进程在用。
+        with queue_turn(lambda: browser_module.session_lock(data_dir), label=_label(source_id, keyword),
+                        wait=wait, **(turn or {})) as acquired:
+            if not acquired:
+                return _outcome('backoff', OTHER_PROCESS_MESSAGE)
+            return _collect_in_session(source_id, flow, keyword, browser_module, data_dir, on_status, repo, identity)
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，页面没开。
+        return _outcome(exc.status, str(exc))
+
+
+def _label(source_id, keyword):
+    return f'{SIGNAL_SOURCES[source_id]["name"]}采集「{keyword}」'
+
+
+def _collect_in_session(source_id, flow, keyword, browser_module, data_dir, on_status, repo, identity):
+    """已在轮到自己的会话里：开一页顺序读完、如实上报（collect 的会话段）。"""
+    try:
+        tab = _open_tab(browser_module, data_dir)
+    except Exception:
+        logger.exception('信号采集接入项目浏览器失败：%s「%s」', source_id, keyword)
+        return _outcome('failed', '无法接入项目浏览器会话；请确认它仍在运行后重试。')
+    if tab is None:
+        # 自动拉起之后仍拿不到会话，只剩「拉起成功到开标签页之间浏览器退出」的窄窗口：
+        # 如实报中断让用户重试，不猜成需要登录。
+        return _outcome('needs_login', '项目浏览器会话已中断，请重新发起采集。')
+    try:
+        # identity 只被商业站点闸门消费（按信用代码选卡）；其余流程签名不带它，避免
+        # 给 gsxt/信用中国/裁判文书这些已定型的通路传多余参数。
+        kwargs = {'identity': identity} if source_id in COMMERCIAL_SITES else {}
+        drafts, status, message, keep_open = flow(tab, keyword, on_status=on_status, data_dir=data_dir,
+                                                  **kwargs)
+    except _LoginWall:
+        return _outcome('needs_login', f'{SIGNAL_SOURCES[source_id]["name"]}需要登录；'
+                        '已把登录页留在项目浏览器前台，请登录后重新发起本来源采集。')
+    except _Blocked:
+        return _outcome('needs_verification', f'{SIGNAL_SOURCES[source_id]["name"]}要求人工校验或登录；'
+                        '已把该页留在项目浏览器前台，请手动处理后重试。')
+    except TimeoutError as exc:
+        # 质询页/错误页在时限内没让路（2026-11-14 实测：防护限流时首页长时间白屏，
+        # 质询脚本本身也被拒）。把具体原因与白屏解释带给用户，别只说「读取未完成」。
+        snapshot = _capture(data_dir, source_id, tab)
+        note = f'页面快照已存 {snapshot}。' if snapshot else ''
+        drafts, status, message, keep_open = [], 'partial', (
+            f'{source_id} {str(exc) or "页面读取未完成"}，本轮未采集到信号。'
+            f'若项目浏览器里该站持续白屏，多为防护限流，请稍后重试。{note}'), False
+    except Exception:
+        logger.exception('信号采集页面读取失败：%s「%s」（快照见 data_dir/debug）', source_id, keyword)
+        snapshot = _capture(data_dir, source_id, tab)
+        note = f'页面快照已存 {snapshot}。' if snapshot else ''
+        drafts, status, message, keep_open = [], 'partial', f'{source_id} 页面读取未完成，本轮未采集到信号。{note}', False
+    if not keep_open:
+        # 干净收尾才关标签页；停在验证/登录页时把页面留在前台交给用户处理。
+        _close(tab)
+    drafts, dropped = _merge_denominator(drafts, repo, identity)
+    if dropped:
+        status = 'partial'
+        message += (f'有 {dropped} 条涉诉计数因缺少参保人数分母未落库；'
+                    '可先采集公示系统参保数（或配置付费接口）后重试本来源。')
+    logger.info('信号采集结束：%s「%s」状态=%s 信号=%s', source_id, keyword, status, len(drafts))
+    return _outcome(status, message, drafts)

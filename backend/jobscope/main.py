@@ -24,6 +24,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from .analysis import analyze, parse_resume
 from .analyze_runs import AUTO_ANALYZE_DAILY_CAP, AnalyzeManager, auto_analyze_for_stars
+from .browser_queue import AGENT_WAIT, QUEUE, task_progress
 from .outreach_runs import OutreachManager
 from .gap_narrative_runs import GapNarrativeManager
 from .resume_optimize_runs import ResumeOptimizeManager
@@ -534,8 +535,8 @@ def create_app(data_dir=None):
     def execute_collection(source, query, task, location='', limit=10, use_browser=False):
         return collect_service.execute_collection(repo, data_dir, source, query, task, location, limit, use_browser)
 
-    def run_collection(source, query, location, limit, use_browser=False):
-        return collect_service.run_collection(repo, data_dir, source, query, location, limit, use_browser)
+    def run_collection(source, query, location, limit, use_browser=False, wait=AGENT_WAIT):
+        return collect_service.run_collection(repo, data_dir, source, query, location, limit, use_browser, wait)
 
     @app.post("/api/browser/collect")
     def browser_collect(data: BrowserCollectInput):
@@ -548,8 +549,10 @@ def create_app(data_dir=None):
 
         def worker():
             try:
+                # 浏览器被占用时后台排队（先来后到），排队位写进任务消息；轮到后由 progress 报读到的条数。
                 result = load_module("browser").collect(data.source, data.query, location=data.location,
-                                                        limit=data.limit, data_dir=data_dir, progress=report)
+                                                        limit=data.limit, data_dir=data_dir, progress=report,
+                                                        turn=task_progress(repo, task, working='采集中'))
                 persist_collection(task, result)
             except Exception:
                 logger.exception('浏览器采集失败：%s「%s」', data.source, data.query)
@@ -611,11 +614,14 @@ def create_app(data_dir=None):
 
     @app.post("/api/collect")
     def collect(data: CollectInput):
-        return run_collection(data.source, data.query, data.location, data.limit)
+        # 同步端点：浏览器被占用时最多排队 AGENT_WAIT 秒（不占着请求线程长等），仍没轮到回 backoff；
+        # 长时间的浏览器采集走 /api/browser/collect 的后台任务。
+        return run_collection(data.source, data.query, data.location, data.limit, wait=AGENT_WAIT)
 
     def execute_lookup(channel, company, task):
-        """企查查/天眼查公开页快查：管线在 collect_service（与 Agent 的 company_web_lookup 工具共用）。"""
-        outcome, _ = collect_service.execute_lookup(repo, data_dir, channel, company, task)
+        """企查查/天眼查公开页快查：管线在 collect_service（与 Agent 的 company_web_lookup 工具共用）。
+        快查面板是用户守着等结果的交互入口：走优先道，只需等当前持有者做完，不排在批处理后面。"""
+        outcome, _ = collect_service.execute_lookup(repo, data_dir, channel, company, task, priority=True)
         return outcome
 
     @app.post("/api/company/lookup")
@@ -1963,7 +1969,8 @@ def create_app(data_dir=None):
 
         def worker():
             try:
-                outcome = douyin.search(data.keyword, data.limit, data_dir=data_dir, progress=report)
+                outcome = douyin.search(data.keyword, data.limit, data_dir=data_dir, progress=report,
+                                        turn=task_progress(repo, task, working='正在搜索抖音'))
                 candidates = outcome.get('candidates') or []
                 note = ''
                 if data.pre_filter and outcome.get('status') == 'completed' and candidates:
@@ -2909,20 +2916,38 @@ def create_app(data_dir=None):
         except HTTPException:
             return dict(installed=False, running=False, message="尚未安装浏览器采集模块或 DrissionPage")
 
+    @app.get('/api/browser/queue')
+    def browser_queue_snapshot():
+        """项目浏览器队列（纯内存，2026-12-11 批次 2）：正在执行的作业 + 排队中的全部作业。
+
+        前端顶栏的队列芯片轮询它；stuck 表示持有者超过阈值未结束（疑似卡死），给用户一个
+        「去浏览器窗口看看 / 必要时重启应用」的提示依据。"""
+        return QUEUE.snapshot()
+
+    @app.post('/api/browser/queue/{task_id}/cancel')
+    def cancel_browser_queue(task_id: str):
+        """取消一个还在浏览器队列里排队的任务。已开始执行或已结束的任务返回 409（不假装取消成功）；
+        取消成功后任务由它自己的线程收尾成 cancelled，稍后在任务记录里可见。"""
+        if not QUEUE.cancel(task_id):
+            raise HTTPException(409, '该任务不在排队中（已开始执行或已结束）')
+        return {'task_id': task_id, 'cancelled': True}
+
     @app.post('/api/jobs/{job_id}/detail')
     def read_job_detail(job_id: str):
         # 后台线程读取（2026-12-09 B5 去等待）：单次浏览器读取 3~30s，原先在请求线程
         # 里同步跑完——点「读取完整职责」整段卡死。响应立即返回 running 任务，前端
         # 轮询 GET /api/tasks/{id} 收尾后刷新详情（与收藏页反查同款管线）。
+        # 批量补采在跑时不再 409 拒绝（2026-12-11 批次 2）：批量逐条领号、条与条之间让出
+        # 浏览器，这次单读走优先道，排进去等当前一条读完即可，排队位写进任务消息。
         job = get_job(job_id)
         details = load_module('job_details')
-        if details.batch_lock.locked():
-            raise HTTPException(409, '批量JD补采正在运行，请等待完成')
         task = repo.create_task(job['source'], job['title'] + ' · 完整JD')
 
         def worker():
             try:
-                output = details.collect_detail(job, data_dir=data_dir)
+                output = details.collect_detail(job, data_dir=data_dir,
+                                                turn={**task_progress(repo, task, working='正在读取完整职责'),
+                                                      'priority': True})
                 saved = details.save_detail(repo, output) if output['status'] == 'completed' else job
                 task.update(kind='job_details', status=output['status'], message=output['message'],
                             count=int(output['status'] == 'completed'))

@@ -151,7 +151,7 @@ def test_repo_experiences_matching(tmp_path):
 
 def test_search_task_completed_with_filter(client, monkeypatch):
     monkeypatch.setattr('jobscope.douyin.search',
-                        lambda keyword, limit, data_dir=None, progress=None:
+                        lambda keyword, limit, data_dir=None, progress=None, **options:
                         dict(status='completed', message='抖音搜索完成：共 2 条候选。',
                              candidates=[dict(CANDIDATE), dict(CANDIDATE_B)]))
     # 初筛 LLM：只保留第 1 条（真实面经），第 2 条是课程推广
@@ -169,7 +169,7 @@ def test_search_task_completed_with_filter(client, monkeypatch):
 
 def test_search_task_needs_login(client, monkeypatch):
     monkeypatch.setattr('jobscope.douyin.search',
-                        lambda keyword, limit, data_dir=None, progress=None:
+                        lambda keyword, limit, data_dir=None, progress=None, **options:
                         dict(status='needs_login', message='未收到搜索结果。请在项目浏览器中登录抖音。',
                              candidates=[]))
     response = client.post('/api/experiences/search', json=dict(keyword='面经'))

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { api, post, safeUrl, openBossSearch } from "./api";
 import { toast, failedTaskToast, taskSucceeded } from "./toast";
-import { getTask } from "./api";
+import { getTask, isQueuedTask, taskPollBudget } from "./api";
 import type { BrowserStatus, Task } from "./api";
 import { CompanyIdentityPicker } from "./CompanyIdentityPicker";
 import type { IdentityCandidate } from "./CompanyIdentityPicker";
@@ -44,6 +44,8 @@ export function CompanyLookup({
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
   const [result, setResult] = useState<LookupResult | null>(null);
   const [busy, setBusy] = useState(false);
+  // 查询期间若在排队等浏览器，显示后端给的排队位；不排队或已出结果时为空。
+  const [queueNote, setQueueNote] = useState("");
   const [startBusy, setStartBusy] = useState(false);
   const [bossBusy, setBossBusy] = useState(false);
   const [error, setError] = useState("");
@@ -97,10 +99,16 @@ export function CompanyLookup({
   // 快查已改后台任务（2026-12-09 B5）：响应立即返回 running 任务，这里轮询收尾后
   // 从任务载荷取卡片（服务端把卡片随任务带回并归档成证据）。面板的 busy 旋转即
   // 「正在查询」反馈；请求线程不再被 10~30s 的浏览器操作占住。
+  // 浏览器被占用时快查走优先道排队（只需等当前持有者）：排队中的轮次不计入 60 轮上限
+  // （taskPollBudget），并把排队位显示在面板上，不让用户对着旋转猜。
   async function pollLookup(taskId: string): Promise<LookupResult> {
+    setQueueNote(""); // 上一次查询残留的排队位不带进来
     let latest: LookupResult = { task: { status: "running", message: "" } as Task, cards: [] };
-    for (let round = 0; round < 60; round += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    const budget = taskPollBudget(60);
+    while (budget.tick(latest.task)) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, budget.delay(latest.task, 1000)),
+      );
       const wrapped = await getTask(taskId).catch(() => null);
       const task = wrapped?.task;
       if (!task) continue;
@@ -108,6 +116,8 @@ export function CompanyLookup({
         task,
         cards: ((task as unknown as { cards?: LookupResult["cards"] }).cards ?? []) as LookupResult["cards"],
       };
+      // 排队中把位次亮出来（「排队第 1 位，等待浏览器（正在执行：…）」）；轮到了就撤掉。
+      setQueueNote(isQueuedTask(task) ? task.message : "");
       if (task.status !== "running" && task.status !== "pending") break;
     }
     return latest;
@@ -243,6 +253,11 @@ export function CompanyLookup({
         />
         {browser?.message || "浏览器状态未知"}
       </div>
+      {busy && queueNote && (
+        <p className="lookup-message" role="status">
+          {queueNote}
+        </p>
+      )}
       {result && (
         <div className="lookup-result">
           <p className="lookup-message" role="status">

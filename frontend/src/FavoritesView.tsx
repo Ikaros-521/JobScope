@@ -15,6 +15,7 @@ import {
   startAppliedImport,
   startFavoritesImport,
   startDetailBatch,
+  taskPollBudget,
 } from "./api";
 import type {
   Job,
@@ -50,6 +51,8 @@ const taskStatusNames: Record<string, string> = {
   needs_verification: "需要验证",
   backoff: "退避等待",
   identity_pending: "待确认主体",
+  cancelled: "已取消",
+  interrupted: "已中止",
 };
 
 // 机会管线元数据已抽到 jobs/pipelineMeta（2026-12-09 B4）：JobResearch 值导入这里
@@ -575,10 +578,10 @@ export function FavoritesView({
 
   function watchRecheck(taskId: string) {
     window.clearInterval(recheckTimer.current);
-    let tries = 0;
+    // 轮询上限走 taskPollBudget（全站任务轮询统一口径，见 api.ts）。
+    const budget = taskPollBudget(900);
     recheckTimer.current = window.setInterval(() => {
-      tries += 1;
-      void api<{ task: Task }>(`/tasks/${encodeURIComponent(taskId)}`)
+      void getTask(taskId)
         .then((data) => {
           setRecheckTask(data.task);
           if (!["running", "pending"].includes(data.task.status)) {
@@ -589,7 +592,7 @@ export function FavoritesView({
             );
             void load();
             onChange();
-          } else if (tries > 900) {
+          } else if (!budget.tick(data.task)) {
             window.clearInterval(recheckTimer.current);
             toast(
               "反查等待超时，请到「数据与采集 → 任务记录」查看进展",
@@ -603,34 +606,45 @@ export function FavoritesView({
 
   // Boss 投递记录同步：读「已投递」列表，库里已有的岗位回填管线状态（Boss 记录的投递时间），
   // 不在库的进捕获篮。轮询到终态后刷新列表与回顾；设轮询上限，后端重启时不无限等。
+  // 排队等浏览器的轮次不计入（taskPollBudget）：浏览器被批量研究占着时同步先排队是正常现象。
   async function syncApplied() {
     setAppliedSyncing(true);
-    const poll = (taskId: string, tries: number) => {
-      appliedTimer.current = window.setTimeout(async () => {
-        try {
-          const task = (await getTask(taskId)).task;
-          if (["running", "pending"].includes(task.status) && tries < 600) {
-            poll(taskId, tries + 1);
-            return;
+    const poll = (
+      taskId: string,
+      budget: ReturnType<typeof taskPollBudget>,
+      latest: Task | null,
+    ) => {
+      appliedTimer.current = window.setTimeout(
+        async () => {
+          try {
+            const task = (await getTask(taskId)).task;
+            if (
+              ["running", "pending"].includes(task.status) &&
+              budget.tick(task)
+            ) {
+              poll(taskId, budget, task);
+              return;
+            }
+            setAppliedSyncing(false);
+            syncDoneToast(
+              task.message || "投递记录同步结束",
+              task.status === "completed",
+            );
+            if (task.status === "completed") {
+              void load();
+              void loadReview();
+              onChange();
+            }
+          } catch {
+            setAppliedSyncing(false);
           }
-          setAppliedSyncing(false);
-          syncDoneToast(
-            task.message || "投递记录同步结束",
-            task.status === "completed",
-          );
-          if (task.status === "completed") {
-            void load();
-            void loadReview();
-            onChange();
-          }
-        } catch {
-          setAppliedSyncing(false);
-        }
-      }, 2500);
+        },
+        budget.delay(latest, 2500),
+      );
     };
     try {
       const task = (await startAppliedImport()).task;
-      poll(task.id, 0);
+      poll(task.id, taskPollBudget(600), null);
     } catch (error) {
       setAppliedSyncing(false);
       toast((error as Error).message, "error");
@@ -642,30 +656,40 @@ export function FavoritesView({
   // 所以完成提示带「去捕获篮」动作；轮询形态与投递同步一致。
   async function syncFavorites() {
     setFavoritesSyncing(true);
-    const poll = (taskId: string, tries: number) => {
-      favoritesTimer.current = window.setTimeout(async () => {
-        try {
-          const task = (await getTask(taskId)).task;
-          if (["running", "pending"].includes(task.status) && tries < 600) {
-            poll(taskId, tries + 1);
-            return;
+    const poll = (
+      taskId: string,
+      budget: ReturnType<typeof taskPollBudget>,
+      latest: Task | null,
+    ) => {
+      favoritesTimer.current = window.setTimeout(
+        async () => {
+          try {
+            const task = (await getTask(taskId)).task;
+            if (
+              ["running", "pending"].includes(task.status) &&
+              budget.tick(task)
+            ) {
+              poll(taskId, budget, task);
+              return;
+            }
+            setFavoritesSyncing(false);
+            syncDoneToast(
+              task.message || "收藏同步结束",
+              task.status === "completed",
+            );
+            if (task.status === "completed") {
+              void onChange();
+            }
+          } catch {
+            setFavoritesSyncing(false);
           }
-          setFavoritesSyncing(false);
-          syncDoneToast(
-            task.message || "收藏同步结束",
-            task.status === "completed",
-          );
-          if (task.status === "completed") {
-            void onChange();
-          }
-        } catch {
-          setFavoritesSyncing(false);
-        }
-      }, 2500);
+        },
+        budget.delay(latest, 2500),
+      );
     };
     try {
       const task = (await startFavoritesImport()).task;
-      poll(task.id, 0);
+      poll(task.id, taskPollBudget(600), null);
     } catch (error) {
       setFavoritesSyncing(false);
       toast((error as Error).message, "error");

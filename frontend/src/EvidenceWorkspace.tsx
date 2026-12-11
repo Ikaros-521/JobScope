@@ -5,6 +5,7 @@ import {
   getTask,
   post,
   startCompanyResearch,
+  taskPollBudget,
 } from "./api";
 import { dismissToast, toast } from "./toast";
 import type {
@@ -525,9 +526,16 @@ export function EvidenceWorkspace({
       const results = await Promise.all(
         started.tasks.map(async (initial) => {
           try {
-            for (let poll = 0; poll < 900; poll++) {
-              await new Promise((resolve) => setTimeout(resolve, 2000));
+            // 排队等浏览器的轮次不计入 900 轮上限（taskPollBudget）：批量研究时浏览器类任务
+            // 先排队是正常现象，位次与取消入口在顶栏「浏览器队列」芯片里。
+            const budget = taskPollBudget(900);
+            let latest: Task | null = null;
+            while (budget.tick(latest)) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, budget.delay(latest, 2000)),
+              );
               const { task } = await getTask(initial.id);
+              latest = task;
               setResearchTasks((previous) =>
                 previous.map((item) => (item.id === task.id ? task : item)),
               );

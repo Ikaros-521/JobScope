@@ -316,11 +316,8 @@ def test_zhaopin_collect_ceiling_follows_page_count(tmp_path, monkeypatch):
     class Lock:
         def __enter__(self): return True
         def __exit__(self, *args): return False
-    class FakeLock:
-        def acquire(self, blocking=False): return True
-        def release(self): pass
+    # 会话锁由 session_turn 领号后再拿（2026-12-11 批次 2：排队而非忙则拒绝）；这里只需替身锁。
     monkeypatch.setattr(browser, 'session_lock', lambda data_dir=None: Lock())
-    monkeypatch.setattr(browser, '_lock', FakeLock())
     class FakeChromium:
         def __init__(self, endpoint): pass
         def new_tab(self):

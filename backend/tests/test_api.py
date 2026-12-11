@@ -122,7 +122,7 @@ def test_browser_explicit_data_dir_and_collection_state(client, monkeypatch):
     seen = []
     module.status = lambda data_dir: dict(installed=True, running=False, message=str(data_dir))
     module.start = lambda data_dir: dict(installed=True, running=True, message="已启动")
-    def collect(source, query, location, limit, data_dir, progress=None):
+    def collect(source, query, location, limit, data_dir, progress=None, turn=None):
         seen.append((source, query, data_dir))
         return dict(status="needs_login", message="请登录", jobs=[], evidence=[])
     module.collect = collect
@@ -138,7 +138,7 @@ def test_browser_collect_runs_in_background_and_reports_progress(client, monkeyp
     import sys
     import types
     module = types.ModuleType("jobscope.browser")
-    def collect(source, query, location, limit, data_dir, progress=None):
+    def collect(source, query, location, limit, data_dir, progress=None, turn=None):
         if progress:
             progress(1, 1)
         return dict(status="completed", message="智联已读取", jobs=[dict(
@@ -261,7 +261,7 @@ def test_collect_routes_browser_only_sources_into_the_page_session(client, monke
     import types
     browser = types.ModuleType('jobscope.browser')
     seen = []
-    def collect(source, query, location, limit, data_dir):
+    def collect(source, query, location, limit, data_dir, turn=None):
         seen.append((source, query, location))
         return dict(status='completed', message='智联搜索页已读取岗位', jobs=[dict(
             title='Python工程师', company='甲有限公司', location='北京 海淀', external_id='CCL1234567890J1234567890',

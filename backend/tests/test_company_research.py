@@ -40,14 +40,14 @@ def stub_channels(monkeypatch):
 
     browser = types.ModuleType('jobscope.browser')
 
-    def fake_browser_collect(source, query, location='', limit=20, data_dir=None, progress=None):
+    def fake_browser_collect(source, query, location='', limit=20, data_dir=None, progress=None, turn=None):
         limits.setdefault(source, []).append(limit)
         return {'status': 'needs_login', 'message': '请先启动项目浏览器并登录。', 'jobs': [], 'evidence': []}
     browser.collect = fake_browser_collect
 
     lookup = types.ModuleType('jobscope.company_lookup')
 
-    def fake_lookup_collect(channel, company, *, browser_module, data_dir=None):
+    def fake_lookup_collect(channel, company, *, browser_module, data_dir=None, **options):
         if channel == 'tyc':
             raise RuntimeError('天眼查页面读取失败')
         return {'status': 'completed', 'message': f'{channel} 公开页解析到 1 家公司',
@@ -161,7 +161,7 @@ def test_company_research_appends_job_details_finale(client, stub_channels, monk
                               'zhaopin': ('www.zhaopin.com', r'/jobdetail/[A-Za-z0-9]+\.htm')}
     details.batch_lock = threading.Lock()
 
-    def fake_run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None):
+    def fake_run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None, **options):
         calls.append({'ids': list(ids or []), 'limit': limit, 'message': message})
         task.update(kind='job_details', status='completed', message=message or '完整JD补读完成', count=len(ids or []))
         repo.update_task(task)
@@ -209,7 +209,7 @@ def test_research_detail_finale_follows_channel_selection(client, stub_channels,
                               'zhaopin': ('www.zhaopin.com', r'/jobdetail/[A-Za-z0-9]+\.htm')}
     details.batch_lock = threading.Lock()
 
-    def fake_run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None):
+    def fake_run_batch(repo, task, limit=500, ids=None, collector=None, pause=time.sleep, message=None, **options):
         calls.append({'ids': list(ids or [])})
         task.update(kind='job_details', status='completed', message=message or '完整JD补读完成', count=len(ids or []))
         repo.update_task(task)

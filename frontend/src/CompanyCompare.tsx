@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
-  api,
   computeReliability,
   getCompareCompanies,
   getCompanyLayers,
   getReliability,
+  getTask,
   startCompanyResearch,
+  taskPollBudget,
 } from "./api";
 import type {
   CompareCompany,
@@ -123,9 +124,6 @@ function loadGatePreset(): GatePreset {
   } catch {
     return "standard";
   }
-}
-function fetchTask(id: string) {
-  return api<{ task: Task }>(`/tasks/${encodeURIComponent(id)}`);
 }
 
 export function CompanyCompare() {
@@ -386,9 +384,16 @@ export function CompanyCompare() {
       const results = await Promise.all(
         started.tasks.map(async (initial) => {
           try {
-            for (let poll = 0; poll < 900; poll++) {
-              await new Promise((resolve) => setTimeout(resolve, 2000));
-              const { task } = await fetchTask(initial.id);
+            // 排队等浏览器的轮次不计入 900 轮上限（taskPollBudget）：位次与取消入口在顶栏
+            // 「浏览器队列」芯片里。
+            const budget = taskPollBudget(900);
+            let latest: Task | null = null;
+            while (budget.tick(latest)) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, budget.delay(latest, 2000)),
+              );
+              const { task } = await getTask(initial.id);
+              latest = task;
               setCollectionResults((previous) => ({
                 ...previous,
                 [company]: (previous[company] || []).map((item) =>

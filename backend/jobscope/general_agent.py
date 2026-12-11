@@ -14,6 +14,8 @@ from .agent_scope import AgentScope, CROSS_COMPANY_RULES, resolve_scope
 from .knowledge import KnowledgeStore, READ_WINDOW_CHARS, SEARCH_TEXT_CHARS
 from .scope_expansion import ScopeExpansionStore
 from . import browser, collect_service, web_research
+# 对话内的浏览器工具排队上限：用户正盯着这一轮，等太久不如如实回「浏览器被占用」（见 browser_queue）。
+from .browser_queue import AGENT_WAIT
 from .chat import citation, model_configured
 from .chat_memory import memory_catalog_block
 from .extensions import ExtensionStore, MCPClient, fingerprint, tool_alias, schema_validator
@@ -696,7 +698,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             task = self.repo.create_task(args['channel'], args['company'])
             try:
                 outcome, saved = collect_service.execute_lookup(self.repo, self.repo.data_dir,
-                                                                args['channel'], args['company'], task)
+                                                                args['channel'], args['company'], task,
+                                                                wait=AGENT_WAIT)
             except ModuleNotFoundError:
                 task.update(status='failed', message='可选依赖尚未安装，无法执行公司快查')
                 self.repo.update_task(task)
@@ -729,7 +732,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 return dict(status='out_of_scope', executed=False, jobs=0,
                             note=policy.boundary_message() + ' 公司范围只采集当前范围公司的岗位，query中需包含公司名「' + policy.company + '」。')
             result = collect_service.run_collection(self.repo, self.repo.data_dir, args['source'],
-                                                    args['query'], args.get('location') or '', args.get('limit', 20))
+                                                    args['query'], args.get('location') or '', args.get('limit', 20),
+                                                    wait=AGENT_WAIT)
             jobs = result.get('jobs', [])
             companies, seen = [], set()
             for job in jobs:
@@ -746,12 +750,14 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         if name == 'applied_sync':
             # Boss「已投递」同步（2026-12-04）：与数据采集页手动同步同一条通路（boss_import.import_applied），
             # 内联执行、留任务记录，镜像 sync_schedule.run_sync 的任务收口；登录墙与浏览器占用由
-            # import_applied 的状态原样透传，转述纪律与 collect 类工具一致。
+            # import_applied 的状态原样透传，转述纪律与 collect 类工具一致。浏览器被占用时先排队
+            # （短预算：AGENT_WAIT），仍没轮到才回 backoff；排队期间用户的停止要求同样生效。
             from . import boss_import
             task = self.repo.create_task('boss', 'Boss 投递记录同步（对话触发）')
             try:
                 outcome = boss_import.import_applied(self.repo, task, data_dir=self.repo.data_dir,
-                                                     should_stop=getattr(self, '_should_stop', None))
+                                                     should_stop=getattr(self, '_should_stop', None),
+                                                     wait=AGENT_WAIT)
             except Exception:
                 logger.exception('对话触发的 Boss 投递同步中断')
                 outcome = {'status': 'failed', 'message': '投递记录同步中断；库里已回填的记录不受影响。'}
@@ -783,8 +789,9 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             if spec is None or spec['tier'] != 'free':
                 return dict(status='unsupported', message='该来源不在对话可采集的免费信号来源清单内；付费接口请在信号源页面按次触发。')
             try:
+                # 浏览器来源被占用时先排队（短预算：AGENT_WAIT），仍没轮到才回 backoff。
                 outcome = collect_source(self.repo, self.repo.data_dir, args['company'], args['source'],
-                                         args.get('credit_code') or '')
+                                         args.get('credit_code') or '', wait=AGENT_WAIT)
             except SourceUnavailable as exc:
                 return dict(status='skipped', message=str(exc), task_id=None, signals=[], citable_evidence=[],
                             note='来源当前不可用（停用/挂起/未配置），如实向用户转述该说明。')
@@ -819,8 +826,8 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                         note='已落库；用户可重采 google_patents（signal_collect）按登记名与这些申请人并集检索。'
                              '清单是整表替换：增删都要给出完整清单。')
         if name == 'job_deep_read':
-            # 与页面「完整JD补采」共用 run_batch；对话侧只做单公司小批量，批量锁被页面任务占用时
-            # 如实返回 backoff。run_batch 自带 needs_login/连续失败短路，任务状态原样透传。
+            # 与页面「完整JD补采」共用 run_batch，逐条领号与页面批次交错进行（browser_queue 排队），
+            # 不再因页面批量在跑就直接回 backoff。run_batch 自带 needs_login/连续失败短路，任务状态原样透传。
             policy.require_company(args['company'])
             if policy.kind == 'job':
                 return _job_scope_refusal(policy)
@@ -843,15 +850,9 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
                 return dict(status='skipped', saved=0, company_complete_jds=complete_count(), task_id=None,
                             message='该公司没有待补全的岗位（均已完整或没有可读详情页的来源）。',
                             note='专业性与团队自述评分需要≥3条完整JD；岗位不足时先用collect_jobs采集该公司岗位。')
-            if not job_details.batch_lock.acquire(blocking=False):
-                return dict(status='backoff', saved=0, company_complete_jds=complete_count(), task_id=None,
-                            message='完整JD批量补采正在占用项目浏览器，请稍后重试。')
             task = self.repo.create_task('job_details', identity['name'] + ' 完整JD补采（对话）')
-            try:
-                job_details.run_batch(self.repo, task, limit=args.get('limit', 5), ids=[item['id'] for item in pending],
-                                      should_stop=getattr(self, '_should_stop', None))
-            finally:
-                job_details.batch_lock.release()
+            job_details.run_batch(self.repo, task, limit=args.get('limit', 5), ids=[item['id'] for item in pending],
+                                  should_stop=getattr(self, '_should_stop', None), wait=AGENT_WAIT)
             return dict(status=task['status'], message=task['message'], task_id=task['id'], saved=task['count'],
                         company_complete_jds=complete_count(),
                         note=('已按你的停止要求中止；已保存的部分已落库，需要时再次调用本工具继续。' if task['status'] == 'interrupted'

@@ -43,6 +43,9 @@ const TASK_STATUS_NAMES: Record<string, string> = {
   // 内部词不再外露（2026-12-06）：映射漏掉的状态此前原样显示英文键。
   identity_pending: "待确认主体",
   unsupported: "未采集",
+  // 浏览器队列（2026-12-11）：排队中被用户取消 / 被停止要求中止。
+  cancelled: "已取消",
+  interrupted: "已中止",
 };
 const BACKUP_REMIND_DAYS = 7;
 // 推进状态选项（2026-12-06 批次 2 D3）：今日待办行内直改管线状态，撤错走提示条撤销。

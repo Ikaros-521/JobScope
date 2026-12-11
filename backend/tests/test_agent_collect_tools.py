@@ -52,7 +52,7 @@ def task_count(agent):
 
 
 def stub_lookup(monkeypatch, outcome):
-    def collect(channel, company, *, browser_module=None, data_dir=None):
+    def collect(channel, company, *, browser_module=None, data_dir=None, **options):
         return outcome
     monkeypatch.setattr('jobscope.company_lookup.collect', collect)
 
@@ -156,7 +156,7 @@ def stub_channels(monkeypatch, direct, browser_result):
     fake_browser = types.ModuleType('jobscope.browser')
     fake_browser.PAGES = {'boss': dict(name='BOSS 直聘')}
 
-    def fake_browser_collect(source, query, location='', limit=20, data_dir=None, progress=None):
+    def fake_browser_collect(source, query, location='', limit=20, data_dir=None, progress=None, turn=None):
         calls.append(('browser', source, query, location, limit))
         return browser_result
 
@@ -286,7 +286,7 @@ def stub_collect_source(monkeypatch, outcome=None, raises=None):
     from jobscope.reliability import collection
     calls = []
 
-    def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=None):
+    def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=None, wait=None):
         calls.append(dict(company=company, source=source_id))
         if raises:
             raise raises
@@ -380,7 +380,7 @@ def stub_detail_collector(monkeypatch):
     from jobscope import job_details
     seen = []
 
-    def collect_detail(job, data_dir):
+    def collect_detail(job, data_dir, **options):
         seen.append(job['id'])
         return dict(status='completed',
                     job={**job, 'description': '完整职责：负责服务端开发\n团队 30 人', 'description_status': 'complete'},
@@ -398,17 +398,22 @@ def test_job_deep_read_refused_in_job_scope_without_task(agent, job, monkeypatch
     assert 'request_scope_expansion' in result['note'] and seen == [] and task_count(agent) == 0
 
 
-def test_job_deep_read_backoff_when_batch_lock_held(agent, job, monkeypatch):
+def test_job_deep_read_interleaves_while_page_batch_lock_held(agent, job, monkeypatch):
+    """页面批量补采在跑（batch_lock 被占）时对话侧补读照样执行（2026-12-11 批次 2）：
+    逐条读取由 browser_queue 领号、与页面批次交错进行，不再因批量锁被占直接回 backoff。
+    这把锁只管岗位档案页「同时只有一条批次」——对话侧既不抢它，也不替页面把它释放。"""
     from jobscope import job_details
     seen = stub_detail_collector(monkeypatch)
-    boss_pending(agent.repo, '甲公司', 'lock1')
+    own = boss_pending(agent.repo, '甲公司', 'lock1')
     assert job_details.batch_lock.acquire(blocking=False)
     try:
         state = state_for(agent, scope_for('company', job))
         result = agent._builtin(state, 'job_deep_read', dict(company='甲公司', limit=3))
+        assert job_details.batch_lock.locked()
     finally:
         job_details.batch_lock.release()
-    assert result['status'] == 'backoff' and seen == [] and task_count(agent) == 0
+    assert result['status'] == 'completed' and result['saved'] == 1 and seen == [own['id']]
+    assert task_count(agent) == 1
 
 
 def test_job_deep_read_only_reads_scope_company_pending(agent, job, monkeypatch):
@@ -528,7 +533,7 @@ def test_signal_collect_reads_pipeline_signals_as_dicts(agent, monkeypatch):
                         value={'median': 20}, unit='k', source_class='derived', evidence_id='E-fake1',
                         observed_at='', collected_at='')
     monkeypatch.setattr('jobscope.reliability.collection.collect_source',
-                        lambda repo, data_dir, company, source, credit_code='': dict(
+                        lambda repo, data_dir, company, source, credit_code='', **options: dict(
                             status='completed', message='采集完成', signals=[saved_signal], task=dict(id='T-1')))
     state = state_for(agent, scope_for('global'))
     result = agent._builtin(state, 'signal_collect', dict(company='甲公司', source='jobscope_jobs'))

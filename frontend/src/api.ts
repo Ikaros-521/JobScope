@@ -516,6 +516,10 @@ export type Task = {
   candidates?: ExperienceCandidate[];
   result_status?: string;
   log?: string;
+  // 排队位（2026-12-11 易用性批次 2）：浏览器忙时作业先排队，running 期间带位次、轮到执行即清掉；
+  // updated_at 每次落盘都盖（后端 2026-12-11 起补齐），终态任务的 updated_at − created_at 即耗时。
+  queue_position?: number;
+  updated_at?: string;
 };
 export type PageInfo = {
   page: number;
@@ -1415,6 +1419,59 @@ export function confirmImport(ids: string[] | null, autoStar: boolean) {
 export function getTask(id: string) {
   return api<{ task: Task }>(`/tasks/${encodeURIComponent(id)}`);
 }
+// 任务轮询预算（2026-12-11 易用性批次 2）：浏览器作业现在先排队再执行（批量时最多排两小时），
+// 「按次数封顶」的轮询不能把排队时间算进去——任务只是正常排队，界面却报「等待超时」是误报。
+// 每轮把最近拿到的任务交给 budget.tick(task)：排队中（running 且带 queue_position）的那一轮
+// 不计次，只受总上限约束（后端挂掉、任务永远停在排队态时的兜底）。全站轮询任务的循环一律
+// 用它，不要再手写次数上限（tests/test_frontend_style.py 有守卫）。
+export const TASK_POLL_HARD_CAP_MS = 3 * 60 * 60 * 1000;
+const QUEUED_POLL_MS = 5000;
+export function isQueuedTask(
+  task: Pick<Task, "status"> & Partial<Task> | null | undefined,
+): boolean {
+  return !!task && task.status === "running" && typeof task.queue_position === "number";
+}
+export function taskPollBudget(rounds: number) {
+  let used = 0;
+  const startedAt = Date.now();
+  return {
+    // 还要不要再轮询一轮；task 传最近一次拿到的任务（还没有就传 null）。
+    tick(task: Task | null | undefined): boolean {
+      if (Date.now() - startedAt >= TASK_POLL_HARD_CAP_MS) return false;
+      if (!isQueuedTask(task)) used += 1;
+      return used <= rounds;
+    },
+    // 下一轮等多久：排队中位次变化慢，放慢到 5 秒一次（批量时几百个轮询器同时放慢）。
+    delay(task: Task | null | undefined, baseMs: number): number {
+      return isQueuedTask(task) ? Math.max(baseMs, QUEUED_POLL_MS) : baseMs;
+    },
+  };
+}
+// 项目浏览器队列（2026-12-11 易用性批次 2）：浏览器是串行共享资源，作业先排队再执行。
+// 顶栏芯片轮询它让排队可见、可取消（后端访问日志已滤掉这个自身轮询）。
+export type BrowserQueueItem = {
+  label: string;
+  // 没有任务记录的作业（启动浏览器、逛即采集的监听回合）task_id 为空串，界面不提供取消。
+  task_id: string;
+  priority: boolean;
+  position: number;
+  seconds: number;
+};
+export type BrowserQueueSnapshot = {
+  active: { label: string; task_id: string; seconds: number } | null;
+  waiting: BrowserQueueItem[];
+  // 持有者超过阈值未结束（疑似卡死）：只提示，不抢占。
+  stuck: boolean;
+};
+export function getBrowserQueue() {
+  return api<BrowserQueueSnapshot>("/browser/queue");
+}
+export function cancelBrowserQueue(taskId: string) {
+  return post<{ task_id: string; cancelled: boolean }>(
+    `/browser/queue/${encodeURIComponent(taskId)}/cancel`,
+    {},
+  );
+}
 export function startFavoritesImport() {
   return post<{ task: Task }>("/import/boss/favorites", {});
 }
@@ -1594,20 +1651,22 @@ export function extractCompanySignals(
   );
 }
 // 等后台任务到终态（2026-12-11 D3）：单来源采集 / 抽取改成了「立即返回任务、后台执行」，
-// 界面轮询任务记录即可拿到真实的 status 与 message。500ms 起步、封顶 2s；超过 10 分钟按最后一次
-// 拿到的任务原样返回（浏览器 / 模型来源有自己的超时，任务一定会被后端收尾，这里只是兜底）。
+// 界面轮询任务记录即可拿到真实的 status 与 message。500ms 起步、封顶 2s；约 10 分钟（300 轮）
+// 按最后一次拿到的任务原样返回（浏览器 / 模型来源有自己的超时，任务一定会被后端收尾，这里
+// 只是兜底）。排队等浏览器的轮次不计入这 300 轮（taskPollBudget）。
 export async function settleTask(taskId: string): Promise<Task> {
   let current: Task | null = null;
-  const deadline = Date.now() + 10 * 60 * 1000;
-  for (let delay = 500; ; delay = Math.min(delay * 1.5, 2000)) {
+  const budget = taskPollBudget(300);
+  for (let delay = 500; budget.tick(current); delay = Math.min(delay * 1.5, 2000)) {
     try {
       current = (await getTask(taskId)).task;
     } catch {
       // 任务记录瞬间读不到（库正忙）：按未就绪处理，继续等到期限。
     }
     if (current && current.status !== "running") return current;
-    if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await new Promise((resolve) =>
+      setTimeout(resolve, budget.delay(current, delay)),
+    );
   }
   return (
     current ?? {

@@ -14,6 +14,7 @@ import time
 from urllib.parse import quote
 
 from . import browser
+from .browser_queue import OTHER_PROCESS_MESSAGE, QueueExit
 from .connectors import loads_payload
 
 logger = logging.getLogger(__name__)
@@ -129,8 +130,10 @@ def _connect(data_dir, source='douyin'):
     return port, None
 
 
-def search(keyword, limit=15, *, data_dir=None, progress=None):
+def search(keyword, limit=15, *, data_dir=None, progress=None, turn=None):
     """关键词搜索抖音视频：搜索页 DOM 抽取 + 增量滚动翻页，返回候选清单。
+
+    turn：排队进度回调（browser_queue.task_progress 的返回值），带任务记录的调用方传入。
 
     综合搜索首屏 SSR 直出、翻页也只是 DOM 追加（实测无搜索 API XHR 可拦），
     所以每轮小步滚动后重读瀑布流卡片并按 aweme_id 去重合并；连续多轮滚动没有
@@ -147,15 +150,14 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
     port, error = _connect(data_dir)
     if error:
         return error
-    if not browser._lock.acquire(blocking=False):
-        return _result('backoff', '浏览器任务正在运行，请等待完成。')
     tab = None
     candidates = []  # 异常兜底要保留已读候选，提到 try 外
     try:
         from DrissionPage import Chromium
-        with browser.session_lock(data_dir) as acquired:
+        # 浏览器被占用就排队（先来后到），排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label=f'抖音搜索「{keyword}」', **(turn or {})) as acquired:
             if not acquired:
-                return _result('backoff', '另一个进程正在使用项目浏览器。')
+                return _result('backoff', OTHER_PROCESS_MESSAGE)
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             seen, idle_rounds = set(), 0
             tab.get('https://www.douyin.com/search/' + quote(keyword, safe='') + '?type=general', timeout=25)
@@ -190,6 +192,9 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
             logger.info('抖音搜索完成：%s 候选=%s', keyword, len(candidates))
             return _result('completed', f'抖音搜索完成：共 {len(candidates)} 条候选。',
                                  candidates=candidates[:limit])
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，一条都没读。
+        return _result(exc.status, str(exc))
     except Exception:
         # 中途异常（页面改版/单轮抽取失败等）：已收到的候选照常保留（同 browser
         # _extend_* 的「保留已读不算失败」口径），一条没收到的才按硬失败报。
@@ -204,7 +209,6 @@ def search(keyword, limit=15, *, data_dir=None, progress=None):
                 tab.close()
             except Exception:
                 pass
-        browser._lock.release()
 
 
 def fetch_video(aweme_id, out_path, *, data_dir=None):
@@ -215,15 +219,14 @@ def fetch_video(aweme_id, out_path, *, data_dir=None):
     port, error = _connect(data_dir)
     if error:
         return error
-    if not browser._lock.acquire(blocking=False):
-        return _result('backoff', '浏览器任务正在运行，请等待完成。')
     tab = None
     try:
         import httpx
         from DrissionPage import Chromium
-        with browser.session_lock(data_dir) as acquired:
+        # 浏览器被占用就排队（先来后到），排到上限仍没轮到才回 backoff。
+        with browser.session_turn(data_dir, label='下载抖音视频') as acquired:
             if not acquired:
-                return _result('backoff', '另一个进程正在使用项目浏览器。')
+                return _result('backoff', OTHER_PROCESS_MESSAGE)
             tab = Chromium(f'127.0.0.1:{port}').new_tab()
             tab.listen.start(LISTEN_DETAIL)
             tab.get(f'https://www.douyin.com/video/{aweme_id}', timeout=25)
@@ -248,6 +251,9 @@ def fetch_video(aweme_id, out_path, *, data_dir=None):
                 return _result('failed', '视频下载内容异常（文件过小），可能被风控拦截。')
             logger.info('抖音视频下载完成：%s → %s', aweme_id, out_path.name)
             return _result('completed', '视频下载完成。', path=str(out_path))
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，下载没开始。
+        return _result(exc.status, str(exc))
     except Exception:
         logger.exception('抖音视频下载失败：%s', aweme_id)
         return _result('failed', '视频下载失败；请稍后重试或手动确认该视频可在项目浏览器中播放。')
@@ -258,4 +264,3 @@ def fetch_video(aweme_id, out_path, *, data_dir=None):
                 tab.close()
             except Exception:
                 pass
-        browser._lock.release()

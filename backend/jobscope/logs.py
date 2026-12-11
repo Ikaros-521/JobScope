@@ -66,7 +66,8 @@ class _RingHandler(logging.Handler):
             message = self.format(record)
             # 日志页每 2 秒轮询一次 /api/logs；uvicorn.access 行若照收，页面会一直滚出
             # 自己的请求噪声。只对访问行做这一个例外，其余访问行照常入缓冲。
-            if record.name == 'uvicorn.access' and '/api/logs' in message:
+            # /api/browser/queue 同理（2026-12-11 批次 2）：顶栏队列芯片常驻低频轮询的纯内存端点。
+            if record.name == 'uvicorn.access' and ('/api/logs' in message or '/api/browser/queue' in message):
                 return
             _RING.append(dict(seq=next(_SEQ), ts=time.strftime('%Y-%m-%d %H:%M:%S'),
                               level=record.levelname, logger=record.name,

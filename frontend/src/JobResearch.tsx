@@ -14,6 +14,8 @@ import {
   startReliabilityBackfill,
   startAnalyzeBackfill,
   cancelBackfill,
+  isQueuedTask,
+  taskPollBudget,
 } from "./api";
 import type {
   Analysis,
@@ -454,7 +456,26 @@ export function JobResearch({
     await perform("company", async () => {
       const started = await startCompanyResearch(company);
       // 一键完备的进度聚合到一条常驻提示：每完成一步更新计数，失败的步骤单独弹出原因。
+      // 浏览器被别的作业占着时若干步会先排队，提示里带一句「几步在排队」，不让用户以为卡死。
       let done = 0;
+      const queued = new Set<string>();
+      const announce = () => {
+        dismissToast(progress);
+        progress = toast(
+          `一键完备「${company}」：${done}/${started.tasks.length} 步完成` +
+            (queued.size
+              ? `，${queued.size} 步在排队等浏览器（位次见顶栏「浏览器队列」）`
+              : ""),
+          "notice",
+          true,
+        );
+      };
+      const noteQueue = (id: string, isQueued: boolean) => {
+        if (isQueued === queued.has(id)) return;
+        if (isQueued) queued.add(id);
+        else queued.delete(id);
+        announce();
+      };
       let progress = toast(
         `一键完备「${company}」：0/${started.tasks.length} 步完成`,
         "notice",
@@ -463,19 +484,23 @@ export function JobResearch({
       try {
         await Promise.all(
           started.tasks.map(async (initial) => {
-            for (let poll = 0; poll < 300; poll++) {
-              await new Promise((resolve) => setTimeout(resolve, 2000));
-              const { task } = await api<{ task: Task }>(
-                `/tasks/${encodeURIComponent(initial.id)}`,
+            // 排队等浏览器的轮次不计入 300 轮上限（taskPollBudget）：那是正常排队，不是超时。
+            const budget = taskPollBudget(300);
+            let latest: Task | null = null;
+            while (budget.tick(latest)) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, budget.delay(latest, 2000)),
               );
+              const { task } = await getTask(initial.id);
+              latest = task;
+              if (isQueuedTask(task)) {
+                noteQueue(initial.id, true);
+                continue;
+              }
+              noteQueue(initial.id, false);
               if (task.status !== "running" && task.status !== "pending") {
                 done += 1;
-                dismissToast(progress);
-                progress = toast(
-                  `一键完备「${company}」：${done}/${started.tasks.length} 步完成`,
-                  "notice",
-                  true,
-                );
+                announce();
                 const name = sourceNames[task.source] || task.source;
                 if (!taskSucceeded(task) && task.status !== "skipped")
                   failedTaskToast(task, name);
@@ -667,14 +692,20 @@ export function JobResearch({
     }
   }
 
-  // 完整JD后台读取的任务收尾轮询（2026-12-09 B5）：最长约 2 分钟；终态提示后
-  // 原位刷新详情与列表（代次守卫防换岗串台）。
+  // 完整JD后台读取的任务收尾轮询（2026-12-09 B5）：读取本身约 2 分钟；终态提示后
+  // 原位刷新详情与列表（代次守卫防换岗串台）。浏览器忙时这次读取走优先道排队（只需等
+  // 当前持有者），排队中的轮次不计入 80 轮上限（taskPollBudget）。
   async function pollDetailTask(taskId: string, jobId: string, generation: number) {
-    for (let round = 0; round < 80; round += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+    const budget = taskPollBudget(80);
+    let latest: Task | null = null;
+    while (budget.tick(latest)) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, budget.delay(latest, 1500)),
+      );
       const wrapped = await getTask(taskId).catch(() => null);
       const task = wrapped?.task;
       if (!task) continue;
+      latest = task;
       if (task.status !== "running" && task.status !== "pending") {
         if (taskSucceeded(task)) toast(task.message);
         else failedTaskToast(task, "完整职责读取");

@@ -18,6 +18,8 @@ import re
 import time
 from urllib.parse import urlencode
 
+from .browser_queue import OTHER_PROCESS_MESSAGE, QUEUE_WAIT, QueueExit, queue_turn
+
 logger = logging.getLogger(__name__)
 
 # 单次快查的硬上限：卡片数与页面等待都写死在这里，调用方不接受更激进的值。
@@ -225,8 +227,11 @@ def _read_cards(tab, spec, keyword):
     return cards, markers
 
 
-def collect(channel, company, *, browser_module, data_dir=None):
-    """One page, one pass: bounded cards, no retry, no way around a challenge."""
+def collect(channel, company, *, browser_module, data_dir=None, wait=QUEUE_WAIT, turn=None, priority=False):
+    """One page, one pass: bounded cards, no retry, no way around a challenge.
+
+    wait / turn / priority：浏览器被占用时的排队上限、进度回调、是否走优先道（browser_queue）；
+    页面与一键调研用默认值，对话内调用给短预算。"""
     spec = SITES.get(channel)
     if spec is None:
         return _outcome('unsupported', '未支持的公司快查渠道。')
@@ -246,36 +251,47 @@ def collect(channel, company, *, browser_module, data_dir=None):
         if not browser_module._connection(data_dir):
             return _outcome('needs_login', launched or
                             '项目浏览器未能启动；请确认本机已安装项目浏览器依赖后重试。')
-    with browser_module.session_lock(data_dir) as acquired:
-        if not acquired:
-            # 会话被占用就退让，不排队、不抢占——同一时刻只允许一个浏览器任务。
-            return _outcome('backoff', '另一个采集任务正占用项目浏览器，请稍后重试。')
-        try:
-            tab = _open_tab(browser_module, data_dir)
-        except Exception:
-            logger.exception('接入项目浏览器失败：%s「%s」', channel, keyword)
-            return _outcome('failed', '无法接入项目浏览器会话；请确认它仍在运行后重试。')
-        if tab is None:
-            return _outcome('needs_login', '项目浏览器会话已中断，请重新发起本次查询。'
-                            + (f'（{launched}）' if launched else ''))
-        try:
-            cards, markers = _read_cards(tab, spec, keyword)
-        except Exception:
-            logger.exception('%s页面读取失败：「%s」', spec['name'], keyword)
-            _close(tab)
-            return _outcome('failed', f'{spec["name"]}页面读取失败；请确认会话仍在运行后重试。')
-        if not cards and markers:
-            # 停在验证页时把页面顶到前台交给用户处理，不重试、不绕过。
-            try:
-                tab.set.activate()
-            except Exception:
-                pass
-            return _outcome('needs_verification',
-                            f'{spec["name"]}要求登录或人工校验；已把该页留在项目浏览器前台，请手动完成后重试。')
+    try:
+        # 浏览器被占用就排队，排到上限仍没轮到才回 backoff。
+        with queue_turn(lambda: browser_module.session_lock(data_dir), label=f'{spec["name"]}快查「{keyword}」',
+                        wait=wait, priority=priority, **(turn or {})) as acquired:
+            if not acquired:
+                # 轮到了却拿不到会话锁：另一个进程在用（进程内已由队列串行，不会自己撞自己）。
+                return _outcome('backoff', OTHER_PROCESS_MESSAGE)
+            return _read_cards_in_session(browser_module, spec, keyword, data_dir, launched)
+    except QueueExit as exc:
+        # 排队超时（backoff）或被取消（cancelled）：没轮到，页面没开。
+        return _outcome(exc.status, str(exc))
+
+
+def _read_cards_in_session(browser_module, spec, keyword, data_dir, launched):
+    """已在轮到自己的会话里：开一页、读卡片、如实上报。"""
+    try:
+        tab = _open_tab(browser_module, data_dir)
+    except Exception:
+        logger.exception('接入项目浏览器失败：%s「%s」', spec['name'], keyword)
+        return _outcome('failed', '无法接入项目浏览器会话；请确认它仍在运行后重试。')
+    if tab is None:
+        return _outcome('needs_login', '项目浏览器会话已中断，请重新发起本次查询。'
+                        + (f'（{launched}）' if launched else ''))
+    try:
+        cards, markers = _read_cards(tab, spec, keyword)
+    except Exception:
+        logger.exception('%s页面读取失败：「%s」', spec['name'], keyword)
         _close(tab)
-        if not cards:
-            return _outcome('partial',
-                            f'{spec["name"]}搜索页没有解析出公司卡片；可能没有结果或页面结构已变化，未保存任何内容。')
-        return _outcome('completed',
-                        f'{spec["name"]}公开页解析到 {len(cards)} 家公司；仅页面可见的有限字段，已按公司名归档。',
-                        cards)
+        return _outcome('failed', f'{spec["name"]}页面读取失败；请确认会话仍在运行后重试。')
+    if not cards and markers:
+        # 停在验证页时把页面顶到前台交给用户处理，不重试、不绕过。
+        try:
+            tab.set.activate()
+        except Exception:
+            pass
+        return _outcome('needs_verification',
+                        f'{spec["name"]}要求登录或人工校验；已把该页留在项目浏览器前台，请手动完成后重试。')
+    _close(tab)
+    if not cards:
+        return _outcome('partial',
+                        f'{spec["name"]}搜索页没有解析出公司卡片；可能没有结果或页面结构已变化，未保存任何内容。')
+    return _outcome('completed',
+                    f'{spec["name"]}公开页解析到 {len(cards)} 家公司；仅页面可见的有限字段，已按公司名归档。',
+                    cards)

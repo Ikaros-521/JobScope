@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, date, getSourceHealth, post } from "./api";
+import { date, getSourceHealth, getTask, post, taskPollBudget } from "./api";
 import type {
   BrowserStatus,
   PageInfo,
@@ -108,13 +108,17 @@ export function SourcesView({
   const [browserCollecting, setBrowserCollecting] = useState(false);
 
   async function watchTask(id: string): Promise<Task> {
-    // 后台采集最多约 30 分钟；轮询直到任务离开运行态。
-    for (let attempt = 0; attempt < 900; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const { task } = await api<{ task: Task }>(
-        `/tasks/${encodeURIComponent(id)}`,
+    // 后台采集最多约 30 分钟；轮询直到任务离开运行态。排队等浏览器的时间不计入轮询次数
+    // （taskPollBudget）：批量时作业可能先排一两个小时，那是正常排队，不是超时。
+    const budget = taskPollBudget(900);
+    let latest: Task | null = null;
+    while (budget.tick(latest)) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, budget.delay(latest, 2000)),
       );
-      if (task.status !== "running" && task.status !== "pending") return task;
+      latest = (await getTask(id)).task;
+      if (latest.status !== "running" && latest.status !== "pending")
+        return latest;
     }
     throw new Error("等待采集超时，请稍后在采集记录里查看结果");
   }

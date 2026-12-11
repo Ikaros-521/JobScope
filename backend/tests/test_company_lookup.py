@@ -230,7 +230,7 @@ def test_endpoint_persists_snapshots_and_dedupes_repeats(tmp_path, monkeypatch):
     cards = [dict(name='甲科技有限公司', url='https://www.tianyancha.com/company/1',
                   fields={'法定代表人': '张三'}, text='法定代表人：张三')]
     monkeypatch.setattr(company_lookup, 'collect',
-                        lambda channel, company, *, browser_module, data_dir=None: completed(cards))
+                        lambda channel, company, *, browser_module, **options: completed(cards))
     with TestClient(create_app(tmp_path)) as client:
         repo = client.app.state.repo
         # 后台快查（2026-12-09 B5）：响应立即返回 running 任务，轮询到终态后从任务
@@ -263,7 +263,7 @@ def test_endpoint_persists_snapshots_and_dedupes_repeats(tmp_path, monkeypatch):
 def test_endpoint_keeps_failed_statuses_in_the_task_record(tmp_path, monkeypatch):
     outcome = dict(status='needs_verification', message='要求人工校验。', cards=[])
     monkeypatch.setattr(company_lookup, 'collect',
-                        lambda channel, company, *, browser_module, data_dir=None: outcome)
+                        lambda channel, company, *, browser_module, **options: outcome)
     with TestClient(create_app(tmp_path)) as client:
         repo = client.app.state.repo
         started = client.post('/api/company/lookup', json={'channel': 'qcc', 'company': '甲科技'}).json()

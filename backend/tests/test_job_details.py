@@ -76,7 +76,8 @@ def test_single_detail_endpoint_uses_saved_job_and_evidence(tmp_path, monkeypatc
     with TestClient(create_app(tmp_path)) as client:
         repo = client.app.state.repo
         job = listing(repo)
-        monkeypatch.setattr(job_details, 'collect_detail', lambda target, data_dir: job_details.normalize_detail(target, snapshot(target)))
+        monkeypatch.setattr(job_details, 'collect_detail',
+                            lambda target, data_dir, **options: job_details.normalize_detail(target, snapshot(target)))
         result = client.post(f"/api/jobs/{job['id']}/detail")
         assert result.status_code == 200
         assert result.json()['task']['status'] == 'running'

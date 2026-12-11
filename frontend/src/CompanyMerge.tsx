@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import {
   acceptMergeProposal,
-  api,
   dismissMergeProposal,
   getMergeOverview,
+  getTask,
   mergeCompanies,
   splitCompanyAlias,
   startMergeScan,
+  taskPollBudget,
 } from "./api";
-import type { MergeOverview, MergeProposal } from "./api";
+import type { MergeOverview, MergeProposal, Task } from "./api";
 import { toast, dismissToast } from "./toast";
 
 // 公司主体归并面板：招聘平台上同一家公司写法不一（缩写/全称/带城市前缀），归并后数据集中复用。
@@ -72,11 +73,15 @@ export function CompanyMerge({
         true,
       );
       try {
-        for (let poll = 0; poll < 150; poll++) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          const { task } = await api<{
-            task: { status: string; message: string; count: number };
-          }>(`/tasks/${encodeURIComponent(started.task.id)}`);
+        // 轮询上限走 taskPollBudget（全站任务轮询统一口径，见 api.ts）。
+        const budget = taskPollBudget(150);
+        let latest: Task | null = null;
+        while (budget.tick(latest)) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, budget.delay(latest, 2000)),
+          );
+          const { task } = await getTask(started.task.id);
+          latest = task;
           if (task.status !== "running" && task.status !== "pending") {
             if (task.status === "completed") toast(task.message);
             else toast(task.message || "归并扫描未完成，请稍后重试", "error");
