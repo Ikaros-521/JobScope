@@ -454,6 +454,28 @@ def stream_complete(config, system, user, *, max_tokens=1800, temperature=None, 
     return text, usage
 
 
+def _message_content(data, protocol):
+    """非流式响应体里的正文文本；结构不对抛 ValueError / KeyError / IndexError / TypeError。"""
+    if protocol == 'anthropic':
+        blocks = data['content']
+        if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
+            raise ValueError('模型返回结构无效')
+        return ''.join(block['text'] for block in blocks if block.get('type') == 'text' and isinstance(block.get('text'), str))
+    return data['choices'][0]['message']['content']
+
+
+def _reasoning_ate_budget(data, protocol):
+    """正文为空且 finish_reason 是触顶：思考模型把输出预算全花在了推理上。结构读不出按「不是」处理。"""
+    if not isinstance(data, dict):
+        return False
+    try:
+        truncated = data.get('stop_reason') == 'max_tokens' if protocol == 'anthropic' else \
+            (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens')
+        return bool(truncated) and not str(_message_content(data, protocol) or '').strip()
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout=600):
     from .chat import validate_model_url
     _log_call(config, 'complete', max_tokens)
@@ -498,6 +520,16 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
                     if len(response.content) > 2000000:
                         raise ValueError('模型响应超过上限')
                     data = response.json()
+                    # 思考模型把预算全花在推理上、正文为空，上游却回 200 + finish_reason=length（2026-12-11 D4：
+                    # 对话记忆提取 max_tokens=600 → reasoning_tokens=600）：同参数重试必然再空，与上面
+                    # 5xx「empty reply」同一套自愈——提升预算重试一次，封顶仍服从渠道的输出上限。
+                    if attempt == 1 and _reasoning_ate_budget(data, protocol):
+                        lifted = min(max(budget * 4, 8192), output_budget(config, 32768))
+                        if lifted > budget:
+                            logger.warning('模型输出触顶且正文为空（推理吃光预算），max_tokens %s→%s 重试一次[model=%s] usage=%s',
+                                           budget, lifted, config.get('model'), data.get('usage'))
+                            budget = lifted
+                            continue
                     break
                 break
             except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -522,14 +554,8 @@ def complete(config, system, user, *, max_tokens=1800, temperature=None, timeout
                          f' status={exc.response.status_code} 响应体={detail}' if detail else '')
         raise
     try:
-        if protocol == 'anthropic':
-            blocks = data['content']
-            if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
-                raise ValueError('模型返回结构无效')
-            content = ''.join(block['text'] for block in blocks if block.get('type') == 'text' and isinstance(block.get('text'), str))
-        else:
-            content = data['choices'][0]['message']['content']
-    except (KeyError, IndexError, TypeError):
+        content = _message_content(data, protocol)
+    except (KeyError, IndexError, TypeError, ValueError):
         raise ValueError('模型返回结构无效') from None
     truncated = data.get('stop_reason') == 'max_tokens' if protocol == 'anthropic' else (data.get('choices') or [{}])[0].get('finish_reason') in ('length', 'max_tokens')
     if truncated:

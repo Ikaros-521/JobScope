@@ -89,7 +89,10 @@ def extract_memories(repo, config, conversation_id, user_message, answer, steps_
 Return only JSON:
 [{{"content": string, "tag": string}}]"""
     try:
-        text, _usage = complete(config, EXTRACT_SYSTEM, prompt, max_tokens=600, timeout=45)
+        # 预算按「推理 + 正文」给（2026-12-11 D4）：思考模型先花输出 token 推理再吐 JSON，600 会被
+        # 推理吃光（实测 reasoning_tokens=600 → OutputLimitError，记忆永远提不出来）。2000 与全站
+        # 一次调用类任务同口径；仍触顶时 complete() 会再抬一档重试一次。
+        text, _usage = complete(config, EXTRACT_SYSTEM, prompt, max_tokens=2000, timeout=45)
         candidates = json.loads(_strip_json_fencing(text))
     except Exception as exc:
         logger.warning('对话记忆提取失败 conv=%s：%s', conversation_id, type(exc).__name__)

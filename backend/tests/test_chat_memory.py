@@ -154,7 +154,8 @@ def test_general_run_extracts_memory_after_done(client, monkeypatch):
     repo = client.app.state.repo
     contents = [item['content'] for item in repo.chat_memories()]
     assert any('武汉' in content for content in contents)
-    assert calls and calls[0]['kwargs']['max_tokens'] == 600
+    # 预算含推理份额（D4）：600 会被思考模型的推理吃光。
+    assert calls and calls[0]['kwargs']['max_tokens'] == 2000
     # done 已先行推送：提取不应阻塞或改变本轮已落库的回答
     messages = client.get(f"/api/conversations/{run['conversation_id']}").json()['messages']
     assert len(messages) == 2 and not messages[1].get('failed')

@@ -253,3 +253,59 @@ def test_stream_complete_never_retries_after_deltas(monkeypatch):
     with pytest.raises(ValueError):
         stream_complete(OPENAI_CONFIG, 'sys', 'user', max_tokens=100, on_delta=deltas.append)
     assert deltas == ['半截'] and calls['n'] == 1
+
+
+def _reasoning_hog(monkeypatch, budgets, *, answer_at=8192, always_empty=False):
+    """思考模型桩：预算不够时把 max_tokens 全花在推理上（200 + finish_reason=length + 正文为空）。"""
+    def post(self, url, **kwargs):
+        budget = kwargs['json']['max_tokens']
+        budgets.append(budget)
+        enough = budget >= answer_at and not always_empty
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop' if enough else 'length',
+                                                      'message': {'content': '[{"content":"记一条"}]' if enough else '',
+                                                                  'reasoning_content': 'hidden reasoning'}}]},
+                              request=httpx.Request('POST', url))
+    monkeypatch.setattr(httpx.Client, 'post', post)
+
+
+def test_complete_lifts_budget_once_when_reasoning_eats_it(monkeypatch):
+    """D4（2026-12-11）：思考模型把 max_tokens 全花在推理上、正文为空——同参数重试必然再空，
+    抬一档预算重试一次，第二次正常返回即成功，不把一次可自愈的调用报成「输出上限」。"""
+    from jobscope.model_transport import complete
+    budgets = []
+    _reasoning_hog(monkeypatch, budgets)
+    content, _usage = complete(OPENAI_CONFIG, '', '提取记忆', max_tokens=600, timeout=5)
+    assert '记一条' in content and budgets == [600, 8192]
+
+
+def test_complete_still_reports_output_limit_when_lift_is_also_empty(monkeypatch):
+    """抬高后仍空：如实抛 OutputLimitError，且只多试这一次（不无限抬）。"""
+    from jobscope.model_transport import OutputLimitError, complete
+    budgets = []
+    _reasoning_hog(monkeypatch, budgets, always_empty=True)
+    with pytest.raises(OutputLimitError):
+        complete(OPENAI_CONFIG, '', '提取记忆', max_tokens=600, timeout=5)
+    assert budgets == [600, 8192]
+
+
+def test_complete_lift_respects_channel_output_cap(monkeypatch):
+    """封顶服从渠道的输出上限：渠道 max_output_tokens=1000 时最多抬到 1000。"""
+    from jobscope.model_transport import complete
+    budgets = []
+    _reasoning_hog(monkeypatch, budgets, answer_at=1000)
+    content, _usage = complete(dict(OPENAI_CONFIG, max_output_tokens=1000), '', 'x', max_tokens=600, timeout=5)
+    assert content and budgets == [600, 1000]
+
+
+def test_complete_does_not_lift_when_truncated_content_is_present(monkeypatch):
+    """正文非空的截断（半截 JSON）不触发自愈：照旧返回内容交上层软校验，不多打一次模型。"""
+    from jobscope.model_transport import complete
+    budgets = []
+
+    def post(self, url, **kwargs):
+        budgets.append(kwargs['json']['max_tokens'])
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'length', 'message': {'content': '半截'}}]},
+                              request=httpx.Request('POST', url))
+    monkeypatch.setattr(httpx.Client, 'post', post)
+    content, _usage = complete(OPENAI_CONFIG, '', 'x', max_tokens=600, timeout=5)
+    assert content == '半截' and budgets == [600]
