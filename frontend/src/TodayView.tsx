@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, createBackup, date, getDashboard, patchJobs, relativeDays } from "./api";
+import { api, createBackup, date, daysSince, getDashboard, patchJobs, relativeDays } from "./api";
 import type { Job } from "./api";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
 import { OutreachEditor } from "./OutreachEditor";
@@ -26,6 +26,12 @@ import type { BasicModeTarget } from "./AgentQuickEntry";
 
 // 管线状态名走共享元数据（2026-12-09 B4）：此前与 FavoritesView/JobCard 各持一份复制。
 import { PIPELINE_NAMES } from "./jobs/pipelineMeta";
+// 「已 N 天未变化」里的时长（2026-12-11）：relativeDays 返回的是成句的「N 天前」，拼进这句话
+// 会得到「已 18 天前未变化」。
+function elapsedLabel(value: string) {
+  const days = daysSince(value);
+  return days === null ? "多日" : days <= 1 ? "近两天" : `${days} 天`;
+}
 const TASK_STATUS_NAMES: Record<string, string> = {
   running: "进行中",
   pending: "等待中",
@@ -318,7 +324,7 @@ export function TodayView({
                         </button>
                         <span className="tiny-label">
                           「{PIPELINE_NAMES[item.status] || item.status}」已{" "}
-                          {relativeDays(item.changed_at, "多日")}
+                          {elapsedLabel(item.changed_at)}
                           未变化，看一眼进展
                         </span>
                       </li>

@@ -2228,6 +2228,14 @@ export function relativeDays(value: string | null | undefined, fallback = "") {
   if (days === 1) return "昨天";
   return `${days} 天前`;
 }
+// 距今天数（2026-12-11）：给要把天数拼进句子的场景用。relativeDays 返回的是成句的「X 天前」，
+// 再往句子里拼会得到「已 18 天前未变化」（今日页踩过）。解析失败返回 null，由调用方兜底。
+export function daysSince(value: string | null | undefined) {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return Math.floor((Date.now() - parsed.getTime()) / 86400000);
+}
 // 数据新鲜度（2026-11-17）：岗位/证据的采集时间超过阈值时，卡片给出「数据较旧」提示。
 // 求职数据半衰期短：岗位 30 天、公司证据 90 天；只提示不拦截，时间解析失败不判旧。
 export function isStale(value: string | null | undefined, days: number) {

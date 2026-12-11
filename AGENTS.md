@@ -82,6 +82,12 @@
    manager 挂 `app.state.<name>_runs` 暴露给测试（join worker 线程防跨测试泄漏）。
 2. **worker 线程配置**：收不到请求中间件的线程级模型配置（contextvar 不跨线程），必须显式
    `with use_config(ModelSettings(self.repo).effective())`，否则回落环境变量 → 地址为空。
+   （2026-12-11 补）新增 `threading.Thread(...)` 启动点必须过 `tests/test_worker_config_guard.py`：
+   worker 体内绑定配置，或登记进守卫的登记表并写明「调用链无模型调用」的理由。**给 worker /
+   run 写用例时模型要走设置中心绑定**（`PUT /api/settings/models` 或 `ModelSettings`），别用
+   `JOBSCOPE_LLM_URL` 环境变量——环境变量恰好是线程级兜底读得到的那条路，测不出漏绑定
+   （一键完备的主路径因此静默跳过了近一个月，另有 3 个 run 管理器同病）。run 注册表
+   （`RunRegistry.start`）会把提交线程的生效配置带进工作线程，但管理器自己仍要显式绑定。
 3. **先落库再推送**：`done` 事件携带已持久化的完整结果；一切异常（含未预期异常）必须推 `error`
    让前端解锁，不许让 run 卡在「生成中」。
 4. **快路径不起 run**：幂等命中或规则版秒级完成时同步返回 `{run_id: null, snapshot…}`；
@@ -97,6 +103,9 @@
    切页回来经它重订阅，SSE 从头重放即可重建状态，前端进度状态机写成事件驱动的纯函数 reducer。
 9. **验收三件套**：pytest stub 模型调用（覆盖事件顺序 / 降级 / 幂等 / 快路径）+ 8766 隔离实例
    API 冒烟 + 真服务器 SSE 全链路（绑假渠道让 run 真跑一遍事件序列），脚本放 `output/`。
+   异步端点的用例必须等 worker / 线程收尾再离开（轮询任务到终态或 join），否则 stub 一拆、
+   线程后半段就 import 到真模块。conftest 已在会话级把 `DrissionPage.Chromium` 换成必报错的
+   桩：pytest 里任何路径都起不了真浏览器；需要浏览器行为的用例自己 `monkeypatch` 假实现。
 
 # 交付提交纪律（硬性规则）
 
