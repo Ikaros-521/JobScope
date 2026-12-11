@@ -14,6 +14,11 @@ class SourceUnavailable(ValueError):
         self.status_code = status_code
 
 
+# 社交流「只落证据、不产信号」的行允许落的证据 kind（白名单，采集器不许自行发明 kind）：
+# web_review 是评价原文，web_company_profile 是名录站的企业信息快照。
+REVIEW_MATERIAL_KINDS = ('web_review', 'web_company_profile')
+
+
 def validate_source(store, source_id):
     """Validate before scheduling; revalidate at execution time to respect disable actions."""
     if source_id not in SIGNAL_SOURCES:
@@ -95,11 +100,16 @@ def collect_source(repo, data_dir, company, source_id, credit_code='', *, task=N
         # Keep successful records if one later signal cannot be saved; count only saved signals.
         for signal in outcome['signals']:
             if signal.get('review'):
-                # 社交评价行（social.py 产出）：只落 web_review 证据、不产信号——条数由本地统计
-                # （local.py → employee_review_sample）聚出，方向由 llm_reviews 手动提炼，原文、
-                # 计数、判断三层分开。证据身份含内容哈希，同页重采幂等不重复计数。
+                # 社交流（social.py）「只落证据、不产信号」的行。web_review 是评价原文：条数由本地
+                # 统计（local.py → employee_review_sample）聚出，方向由 llm_reviews 手动提炼——原文、
+                # 计数、判断三层分开。web_company_profile 是名录站的企业信息快照（职友集的公司概况/
+                # 工资统计/工商信息），不是员工评价，上面两条评价通路都不读它。证据身份含内容哈希，
+                # 同页重采幂等不重复计数。
+                kind = signal.get('kind') or 'web_review'
+                if kind not in REVIEW_MATERIAL_KINDS:
+                    raise ValueError('invalid review material kind')
                 evidence = repo.save_evidence(dict(title=signal.get('title') or f"{identity['name']} 评价材料",
-                                                   company=identity['name'], kind='web_review',
+                                                   company=identity['name'], kind=kind,
                                                    text=signal.get('text') or '', url=signal.get('url', '')),
                                               source_id)
                 saved.append(evidence)

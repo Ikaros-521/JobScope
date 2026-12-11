@@ -27,7 +27,7 @@ export const signalTaskNames: Record<string, string> = {
   signal_google_patents: "Google 专利检索",
   signal_llm_industry: "AI 行业判断",
   signal_kanzhun_web: "看准网评价",
-  signal_jobui_web: "职友集评价",
+  signal_jobui_web: "职友集企业信息",
   signal_douyin_web: "抖音员工口碑",
   signal_zhihu_web: "知乎讨论",
   signal_xiaohongshu_web: "小红书讨论",
@@ -80,9 +80,11 @@ export function isTaskIncomplete(status: string): boolean {
 
 // 产出评价材料（web_review 证据）的社交来源：结果行给「查看评价材料」直达按钮，
 // 跳公司资料库锁主体选「自述」组——采集提示说「原文见资料库」，没有按钮用户找不到。
+// 职友集不在此列（2026-12-11 更正）：它是公司名录站、没有可读的员工点评原文，采到的是
+// 企业信息快照（web_company_profile，归「网络」组）。给它这个按钮会把人带到空空的「自述」组；
+// 去哪看由采集完成消息直接写明。
 const REVIEW_SOURCES = new Set([
   "kanzhun_web",
-  "jobui_web",
   "douyin_web",
   "zhihu_web",
   "xiaohongshu_web",

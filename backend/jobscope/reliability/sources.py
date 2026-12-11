@@ -148,11 +148,12 @@ SIGNAL_SOURCES = {
                                      '分数由固定规则折算（85/60/35），判断全文存证据可溯源。'
                                      '基于模型知识与已存材料，非实时数据；每次运行消耗模型额度，需手动选择。'),
     # ---- 社交舆情信号源（2026-12-10 新增，rubric-11 配套；同日按项目浏览器真实页面逐站校准）----
-    # 七个浏览器通道全部只存评价材料（证据 kind=web_review），不直接产信号：逐条原文先落证据，
-    # 条数由本地统计（jobscope_jobs）聚成 employee_review_sample，方向判断由 llm_reviews 手动提炼。
+    # 六个评价渠道只存评价材料（证据 kind=web_review），不直接产信号：逐条原文先落证据，条数由
+    # 本地统计（jobscope_jobs）聚成 employee_review_sample，方向判断由 llm_reviews 手动提炼。
+    # 职友集例外（2026-12-11 更正）：它是公司名录站、没有可读的点评原文，只产企业信息快照
+    # （kind=web_company_profile，资料库「网络」组），不计评价样本、不进舆情提炼。
     # 校准状态：知乎/小红书/脉脉/高德已按当日真实 DOM 校准（status 摘掉 needs_verification）；
-    # 职友集搜索路径已修正但结果页被 IP 级验证码拦着未校准；看准网登录不可达整源挂起。
-    # 登录墙/风控页一律顶到项目浏览器前台交人工处理，不自动重试。
+    # 看准网登录不可达整源挂起。登录墙/风控页一律顶到项目浏览器前台交人工处理，不自动重试。
     'kanzhun_web': dict(name='看准网评价', tier='free', transport='browser_page', implemented=True,
                         status='needs_verification', rules=['employee_review_sample'],
                         suspended='用户实测无法完成登录（2026-12-10）：官网登录入口不可达，检索也跳回'
@@ -160,13 +161,15 @@ SIGNAL_SOURCES = {
                         description='用项目浏览器搜索看准网的公司页与员工评价（评分、优缺点、评价摘录），'
                                     '逐条存为评价材料。2026-12-10 实测免登录检索不可用、登录入口无法完成'
                                     '登录，入口已挂起。'),
-    'jobui_web': dict(name='职友集评价', tier='free', transport='browser_page', implemented=True,
-                      status='needs_verification', rules=['employee_review_sample'],
-                      description='用项目浏览器搜索职友集的公司点评（公司检索走首页「找公司」表单目标'
-                                  ' /cmp?keyword=，2026-12-10 实测可用；旧 /company/search/ 与 /search'
-                                  ' 均已 404）。收完检索卡会深读第一家命中的公司主页再存一条整页材料'
-                                  '（概况/排名/荣誉/工资分布/招聘/新闻）。该站有 IP 级验证码风控：撞验证码'
-                                  '会停在前台等你点过再采，通过后选择器如未解析到条目会存页面快照供校正。'),
+    'jobui_web': dict(name='职友集企业信息', tier='free', transport='browser_page', implemented=True,
+                      status='needs_verification', rules=[],
+                      description='用项目浏览器在职友集检索公司，并把排在前面的公司主页逐家读成'
+                                  '「企业信息快照」（公司概况、规模、工资分布、招聘趋势、荣誉资质、'
+                                  '工商信息等，按节存，见公司资料库「网络」组）。该站没有可读的员工点评'
+                                  '原文，本源不产出评价材料、不计入评价样本。公司检索走首页「找公司」'
+                                  '表单目标 /cmp?keyword=；证券简称/品牌名可与登记名不同（禾迈股份 →'
+                                  ' 杭州禾迈电力电子股份有限公司），按品牌核心匹配并以主页显示名复核。'
+                                  '该站有 IP 级验证码风控：撞验证码会停在前台等你点过再采。'),
     'douyin_web': dict(name='抖音员工口碑', tier='free', transport='browser_page', implemented=True,
                        status='available', manual_only=True, rules=['employee_review_sample'],
                        description='用项目浏览器在抖音搜索公司相关视频（与面经采集同一登录态），把视频'

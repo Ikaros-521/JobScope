@@ -3,8 +3,10 @@
 回放桩与 test_reliability_collectors 同款（FakeFlowTab / FakeBrowser），无网络、无 Chrome。
 选择器未经真实页面校准（needs_verification），这里钉的是流转契约而非页面版式：
 卡片 → 评价行（review 标记）→ web_review 证据；登录墙顶前台；零条目报 partial 留快照。
+职友集是名录站（2026-12-11 更正）：没有可读的点评原文，产的是企业信息快照
+（web_company_profile），不计评价样本；短名/品牌名匹配、按站点排序深读主页、分节成行
+与撞墙留页都在这里钉住。
 """
-import json
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,7 +18,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jobscope.reliability import collectors, local, rubric
-from jobscope.reliability.social import CARDS_JS, _name_in, _norm, _review_row
+from jobscope.reliability.social import (
+    MAX_PAGE_SECTIONS, SECTION_CHARS, _directory_match, _name_in, _review_row, _squash_tags,
+)
 from jobscope.repository import Repository
 
 NAME = '甲公司'
@@ -26,20 +30,20 @@ LOGIN_HTML = '<div>请登录后查看</div>' + PAD
 
 
 class SocialTab:
-    """按脚本内容分发 run_js 结果：卡片抽取 JS 回放 cards，滚动/其他脚本返回 None。
-
-    page 回放职友集公司主页深读 JS（按 document.body.innerText 分发）；detail_html 在
-    导航到公司页（/company/）时切换正文，用于回放深读页撞验证码一类的风控态。"""
+    """按脚本内容分发 run_js 结果：卡片抽取 JS 回放 cards，公司主页分节 JS 回放 pages 里
+    当前 URL 对应的页；滚动/其他脚本返回 None。detail_urls 里的公司页一导航过去就切换成
+    detail_html，用于回放深读页撞验证码一类的风控态（其余页面不受影响）。"""
 
     def __init__(self, cards, html=RESULTS_HTML, url='https://www.jobui.com/search?keyword=%E7%94%B2',
-                 page=None, detail_html=None):
+                 pages=None, detail_urls=(), detail_html=None):
         self.cards = cards
         self._html = html
         self.current = url
         self.visited = []
         self.closed = False
         self.activated = 0
-        self.page = page
+        self.pages = pages or {}
+        self.detail_urls = set(detail_urls)
         self.detail_html = detail_html
         # DrissionPage 的前台顶起是 tab.set.activate()，桩对齐真实调用形态。
         self.set = SimpleNamespace(activate=lambda: setattr(self, 'activated', self.activated + 1))
@@ -47,7 +51,7 @@ class SocialTab:
     def get(self, url, timeout=None):
         self.visited.append(url)
         self.current = url
-        if '/company/' in url and self.detail_html is not None:
+        if url in self.detail_urls and self.detail_html is not None:
             self._html = self.detail_html
 
     @property
@@ -59,8 +63,8 @@ class SocialTab:
         return self._html
 
     def run_js(self, script, *args):
-        if isinstance(script, str) and 'document.body.innerText' in script:
-            return self.page
+        if isinstance(script, str) and 'legal_name' in script:
+            return self.pages.get(self.current)
         if isinstance(script, str) and script.startswith('return'):
             return self.cards
         return None
@@ -107,17 +111,18 @@ def drive(monkeypatch, tab):
     return browser
 
 
-# ── 名录/讨论检索流（看准/职友集/知乎/小红书/脉脉共用工厂）──────────────────────
+# ── 讨论检索流（看准/知乎/小红书/脉脉/高德共用工厂）──────────────────────────────
 
-def test_search_cards_flow_returns_review_rows_not_signals(monkeypatch):
-    tab = SocialTab([card(f'{NAME}怎么样', GOOD_TEXT)])
+def test_discussion_flow_returns_review_rows_not_signals(monkeypatch):
+    tab = SocialTab([card(f'在{NAME}工作是什么体验？', GOOD_TEXT)])
     browser = drive(monkeypatch, tab)
-    outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
+    outcome = collectors.collect('zhihu_web', NAME, browser_module=browser, data_dir=None)
     assert outcome['status'] == 'completed', outcome['message']
     [row] = outcome['signals']
-    assert row['review'] is True and row['rule'] == '' and row['source'] == 'jobui_web'
+    assert row['review'] is True and row['rule'] == '' and row['source'] == 'zhihu_web'
+    assert row.get('kind') is None  # 讨论站不声明 kind：落库时按 web_review 评价材料
     # 口径纪律：检索词写进正文，读的人看得出这是关键词检索的材料。
-    assert '职友集' in row['text'] and NAME in row['text']
+    assert '知乎' in row['text'] and NAME in row['text']
     assert tab.closed is True  # 干净收尾关页
 
 
@@ -140,35 +145,193 @@ def test_cards_without_the_company_name_are_dropped(monkeypatch):
     assert NAME in row['title'] or NAME in row['text']
 
 
-def test_jobui_deep_reads_first_matched_company_page(monkeypatch):
-    """职友集深读（2026-12-11，用户反馈「搜到了但不点进具体公司」）：收完检索卡后进
-    第一家命中的公司主页再收一条整页材料，插在结果首位；检索卡原样保留。"""
-    page = dict(title=f'{NAME}怎么样「{NAME}」- 职友集',
-                text='公司概况：性质 民营公司，规模 1000人以上，行业 互联网。'
-                     + '工资分布与研发需求摘要。' * 60)
-    tab = SocialTab([card(f'{NAME}点评', GOOD_TEXT)], page=page)
+# ── 职友集（公司名录站）：相关性判定、按站点排序深读主页、分节成行 ──────────────
+
+def company_page(site, legal, sections):
+    """公司主页分节 JS 的返回值：站点显示名、工商登记名、各节。"""
+    return dict(site_name=site, legal_name=legal, sections=sections)
+
+
+def jobui_card(cid, title):
+    return card(title, f'{title} 开业 规模： 1000-4999人 招聘：82个 工资：￥29.2K 公司性质： 民营公司',
+                href=f'https://www.jobui.com/company/{cid}/')
+
+
+# 真实页面里这两节都有几百字（2026-12-11 实测）；给足体量，它们才各自成行而不是按短节并入上一行。
+SALARY = dict(title='工资待遇怎么样 （共709条）',
+              text='禾迈股份薪酬概况\n￥20-50K\n66.3%的岗位拿\n应届生工资 ￥10.2K\n'
+                   '薪酬区间: 6K - 50K，其中66.3%的岗位拿￥20-50K\n'
+                   '说明：工资统计来自于近一年709条工资数据，数据取决于岗位样本。仅供参考。')
+REGISTRY = dict(title='工商信息',
+                text='工商信息\n经营状态： 开业\n注册资本： 12,407.3545万(元)\n法定代表： 邵建雄\n'
+                     '信用代码： 91330105053660176U\n注册地址： 浙江省杭州市拱墅区康景路18号11幢三楼')
+
+
+@pytest.mark.parametrize('keyword, title, text, expected', [
+    # 证券简称夹在登记名中间（2026-12-11 用户实测：唯一正确的结果被连续子串判定丢掉）。
+    ('禾迈股份', '杭州禾迈电力电子股份有限公司', '', True),
+    # 品牌名与登记名只共享开头：真涂鸦的登记名里没有「智能」二字。
+    ('涂鸦智能', '杭州涂鸦信息技术有限公司', '业务： 软件云服务 智能物联', True),
+    ('涂鸦智能', '牡丹江市涂鸦智能科技有限责任公司', '', True),
+    # 「智能」不是检索词的开头：不靠它命中所有智能家居公司。
+    ('涂鸦智能', '欧瑞博智能家居有限公司', '业务： 智能家居', False),
+    # 开头两字是地名/国名泛称：不靠「上海」「中国」命中所有沪企、中字头。
+    ('上海汽车', '上海电气集团股份有限公司', '', False),
+    ('中国中车', '中国国际海运集装箱（集团）股份有限公司', '', False),
+    # 「股份」「公司」是组织词，剥掉以后才比对；剥到不足两字就不剥。
+    ('禾迈股份', '某某股份有限公司', '', False),
+    ('甲公司', '乙公司', '乙公司网友评论：办公环境一般', False),
+    # 品牌名与登记名毫无字面关联：卡片层面认不出来，留给主页显示名复核兜底。
+    ('字节跳动', '北京抖音信息服务有限公司', '', False),
+])
+def test_directory_match_handles_short_and_brand_names(keyword, title, text, expected):
+    assert _directory_match(keyword, title, text) is expected
+
+
+def test_jobui_short_name_finds_the_company_and_deep_reads_its_page(monkeypatch):
+    """2026-12-11 用户实测：检索「禾迈股份」站点命中唯一一家正确公司，旧判定因不是连续子串
+    把它丢掉，整轮 0 条。现在按品牌核心命中，并深读它的主页按节成行（短节并入上一行）。"""
+    href = 'https://www.jobui.com/company/16949094/'
+    page = company_page('禾迈股份', '杭州禾迈电力电子股份有限公司', [
+        dict(title='公司概况', text='性质： 上市公司\n规模： 1000-4999人\n成立： 14年'),
+        dict(title='禾迈股份公司介绍', text='【总结】打造全球可靠的光伏发电卫士'),
+        SALARY, REGISTRY])
+    tab = SocialTab([jobui_card(16949094, '杭州禾迈电力电子股份有限公司')], pages={href: page})
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', '禾迈股份', browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed', outcome['message']
+    assert tab.visited == ['https://www.jobui.com/cmp?keyword=' + quote('禾迈股份'), href]
+    listing, profile, salary, registry = outcome['signals']
+    assert {row['kind'] for row in outcome['signals']} == {'web_company_profile'}
+    assert listing['title'] == '杭州禾迈电力电子股份有限公司 · 名录卡' and listing['url'] == href
+    assert '公司介绍' in profile['text']  # 二十来个字的短节不单开一条
+    assert salary['title'] == '杭州禾迈电力电子股份有限公司 · 工资待遇怎么样 （共709条）'
+    # 行里写明主体身份与站点口径：名录材料常含同品牌的不同主体，读的人要分得清。
+    assert '站点显示名「禾迈股份」，工商登记名「杭州禾迈电力电子股份有限公司」' in salary['text']
+    assert '招聘职位数据，仅供参考' in salary['text'] and '应届生工资 ￥10.2K' in salary['text']
+    assert '信用代码： 91330105053660176U' in registry['text']
+    assert '命中 1 张名录卡，深读 1 家公司主页，收录企业信息快照 4 条' in outcome['message']
+    assert '来源类型选「网络」' in outcome['message']
+    assert tab.closed is True
+
+
+def test_jobui_deep_reads_site_order_not_the_exact_name_leftover(monkeypatch):
+    """2026-12-11 实测：检索「涂鸦智能」站点把真涂鸦（杭州涂鸦信息技术有限公司）排在第一，
+    名字恰好含「涂鸦智能」的牡丹江小公司排第三。旧实现只认连续子串，把前两家丢掉、深读了
+    第三家。现在品牌核心命中的名录卡全部保留，深读按站点顺序取前两家。"""
+    first, second, third = ('https://www.jobui.com/company/14876243/', 'https://www.jobui.com/company/11987791/',
+                            'https://www.jobui.com/company/23726572/')
+    pages = {first: company_page('涂鸦智能', '杭州涂鸦信息技术有限公司', [SALARY]),
+             second: company_page('涂鸦智能', '杭州涂鸦科技有限公司', [REGISTRY]),
+             third: company_page('牡丹江市涂鸦智能科技有限责任公司',
+                                 '牡丹江市涂鸦智能科技有限责任公司', [SALARY])}
+    tab = SocialTab([jobui_card(14876243, '杭州涂鸦信息技术有限公司'),
+                     jobui_card(11987791, '杭州涂鸦科技有限公司'),
+                     jobui_card(23726572, '牡丹江市涂鸦智能科技有限责任公司')], pages=pages)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', '涂鸦智能', browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed', outcome['message']
+    assert tab.visited[1:] == [first, second]  # 同名小公司排第三：不深读
+    rows = outcome['signals']
+    assert [row['title'] for row in rows[:3]] == [
+        '杭州涂鸦信息技术有限公司 · 名录卡', '杭州涂鸦科技有限公司 · 名录卡',
+        '牡丹江市涂鸦智能科技有限责任公司 · 名录卡']
+    assert [(row['url'], row['title']) for row in rows[3:]] == [
+        (first, '杭州涂鸦信息技术有限公司 · 工资待遇怎么样 （共709条）'),
+        (second, '杭州涂鸦科技有限公司 · 工商信息')]
+    assert '深读 2 家公司主页' in outcome['message']
+
+
+def test_jobui_site_first_fallback_needs_the_page_display_name(monkeypatch):
+    """名录卡无一命中（字节跳动 → 北京抖音信息服务有限公司）时拿站点首条去读，但页面自报的
+    显示名必须完整含检索词才收——兜底的证据要比品牌核心匹配更硬。"""
+    href = 'https://www.jobui.com/company/1/'
+    tab = SocialTab([jobui_card(1, '北京抖音信息服务有限公司')],
+                    pages={href: company_page('字节跳动', '北京抖音信息服务有限公司', [SALARY])})
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', '字节跳动', browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'completed', outcome['message']
+    [salary] = outcome['signals']  # 名录卡一张都没留，只有主页节
+    assert salary['url'] == href
+    assert salary['title'] == '北京抖音信息服务有限公司 · 工资待遇怎么样 （共709条）'
+    assert '命中 0 张名录卡' in outcome['message']
+
+
+def test_jobui_site_first_fallback_rejects_an_unrelated_page(monkeypatch, tmp_path):
+    href = 'https://www.jobui.com/company/1/'
+    tab = SocialTab([jobui_card(1, '北京抖音信息服务有限公司')],
+                    pages={href: company_page('抖音短视频', '北京抖音信息服务有限公司', [SALARY])})
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', '字节跳动', browser_module=browser, data_dir=tmp_path)
+    assert outcome['status'] == 'partial' and outcome['signals'] == []
+    assert '没有与「字节跳动」名称相关的公司' in outcome['message']
+    assert (tmp_path / 'debug' / 'jobui_web-last.html').is_file()  # 留快照供人工比对
+    assert tab.closed is False
+
+
+def test_jobui_counts_pages_that_yield_nothing(monkeypatch):
+    """命中卡的主读页读不到有效节（页面结构变了，或跳到了别家）时如实计数，
+    不让「命中 N 张卡」把没读到的主页悄悄吞掉。"""
+    tab = SocialTab([card(f'{NAME}怎么样', GOOD_TEXT)])  # 不给主页回放：一节没读到
     browser = drive(monkeypatch, tab)
     outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
-    assert outcome['status'] == 'completed', outcome['message']
-    # 深读目标是第一家命中卡片的公司页 URL。
-    assert tab.visited[-1].startswith('https://www.jobui.com/company/')
-    deep, *rest = outcome['signals']
-    assert '公司主页深读' in deep['text'] and deep['url'].startswith('https://www.jobui.com/company/')
-    assert '深读首家命中公司主页' in outcome['message']
-    assert len(rest) == 1  # 检索卡材料不丢
+    assert outcome['status'] == 'completed'
+    [row] = outcome['signals']
+    assert row['title'] == f'{NAME}怎么样 · 名录卡'
+    assert '1 家主页未读到有效内容，已跳过' in outcome['message']
 
 
-def test_jobui_deep_read_blocked_keeps_card_rows(monkeypatch):
-    """深读页撞风控不整源失败：检索卡已到手照常返回，页面被闸门顶到前台交人工。"""
+def test_jobui_blocked_company_page_keeps_cards_and_leaves_the_tab_open(monkeypatch):
+    """主页撞风控：到手的名录卡照常返回、状态如实标「需要验证」、页面留在前台。collect() 只在
+    keep_open 为假时关标签页，所以这里必须回 True——上一版回了 False，验证码页被关掉，消息里
+    却写着「留在项目浏览器待人工处理」。"""
     tab = SocialTab([card(f'{NAME}点评', GOOD_TEXT)],
+                    detail_urls={'https://www.jobui.com/company/12345/'},
                     detail_html='<div>请完成安全验证：拖动滑块通过验证码</div>' + PAD)
     browser = drive(monkeypatch, tab)
     outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
-    assert outcome['status'] == 'completed', outcome['message']
+    assert outcome['status'] == 'needs_verification', outcome['message']
     [row] = outcome['signals']
-    assert '公司主页深读' not in row['text']  # 只有检索卡
-    assert '深读遇验证' in outcome['message']
-    assert tab.activated == 1  # 闸门把深读页顶到了前台
+    assert row['kind'] == 'web_company_profile'  # 名录卡保留
+    assert '留在项目浏览器前台' in outcome['message']
+    assert tab.activated == 1 and tab.closed is False
+
+
+def test_jobui_blocked_page_without_cards_follows_the_standard_gate(monkeypatch):
+    """手里一张卡都没有时主页撞墙：交回外层按标准口径报需要验证，不吞成完成。"""
+    href = 'https://www.jobui.com/company/1/'
+    tab = SocialTab([jobui_card(1, '北京抖音信息服务有限公司')], detail_urls={href},
+                    detail_html='<div>请完成安全验证：拖动滑块通过验证码</div>' + PAD)
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', '字节跳动', browser_module=browser, data_dir=None)
+    assert outcome['status'] == 'needs_verification' and outcome['signals'] == []
+    assert tab.closed is False
+
+
+def test_jobui_page_sections_are_capped_and_long_ones_truncated(monkeypatch):
+    href = 'https://www.jobui.com/company/12345/'
+    long = dict(title='公司介绍', text='介绍' * (SECTION_CHARS // 2 + 300))
+    sections = [long] + [dict(title=f'第{i}节', text='内容' * 100) for i in range(MAX_PAGE_SECTIONS + 5)]
+    tab = SocialTab([card(f'{NAME}怎么样', GOOD_TEXT)],
+                    pages={href: company_page(NAME, NAME, sections)})
+    browser = drive(monkeypatch, tab)
+    outcome = collectors.collect('jobui_web', NAME, browser_module=browser, data_dir=None)
+    rows = outcome['signals']
+    assert len(rows) == 1 + MAX_PAGE_SECTIONS  # 名录卡 + 单页节数上限
+    heading, passage = rows[1]['text'].split('\n', 2)[1:]  # 口径行之后：节标题一行 + 正文
+    assert heading == '【公司介绍】'
+    # 预算盖住整段（节标题行也算在内），超出部分截掉并注明去来源页看全文。
+    cut = '…（本节较长，已截断，完整内容见来源页）'
+    assert passage.startswith('介绍' * 100) and passage.endswith('介' + cut)
+    assert len(passage) == SECTION_CHARS - len(heading) - 1 + len(cut)
+
+
+def test_squash_tags_joins_runs_of_short_lines_only():
+    """标签云一行一个词会撑高整条资料：连排短行并成一行，零星短行与成对的行保持原样。"""
+    text = ('禾迈股份热招岗位工资待遇\n热门\n6-8K\n8-10K\n10-15K\n销售\n\n'
+            '杭州禾迈电力电子股份有限公司员工工资高吗？\n经营状态： 开业\n注册资本： 12,407万')
+    assert _squash_tags(text) == ('禾迈股份热招岗位工资待遇\n热门、6-8K、8-10K、10-15K、销售\n'
+                                  '杭州禾迈电力电子股份有限公司员工工资高吗？\n经营状态： 开业\n注册资本： 12,407万')
 
 
 def test_rows_are_capped_at_ten_per_run(monkeypatch):
@@ -283,19 +446,57 @@ def wire_real_browser_module(monkeypatch, tab):
 
 
 def test_collect_source_persists_web_review_evidence_without_signals(monkeypatch, tmp_path):
-    tab = SocialTab([card(f'{NAME}点评', GOOD_TEXT), card(f'{NAME}吐槽', GOOD_TEXT)])
+    tab = SocialTab([card(f'在{NAME}工作是什么体验？', GOOD_TEXT), card(f'{NAME}值得去吗', GOOD_TEXT)])
+    wire_real_browser_module(monkeypatch, tab)
+    repo = Repository(tmp_path)
+    from jobscope.reliability.collection import collect_source
+    outcome = collect_source(repo, tmp_path, NAME, 'zhihu_web')
+    assert outcome['status'] == 'completed', outcome['message']
+    assert outcome['task']['count'] == 2  # 计数 = 落库的评价证据条数
+    saved = repo.evidence(company=NAME)
+    assert len(saved) == 2 and all(item['kind'] == 'web_review' for item in saved)
+    assert all(item['source'] == 'zhihu_web' for item in saved)
+    # 没有任何信号落库：评价原文不经计数/提炼不许变成数字。
+    identity = repo.resolve_company(NAME)
+    assert repo.signals(identity['id']) == []
+
+
+def test_collect_source_persists_jobui_as_company_profile_not_review(monkeypatch, tmp_path):
+    """职友集是名录站：落 web_company_profile（企业信息快照），不计入 employee_review_sample——
+    公司概况/工资统计不是「匿名个人经历陈述」，不许冒充评价去凑舆情提炼的样本闸门。"""
+    href = 'https://www.jobui.com/company/12345/'
+    page = company_page(NAME, f'{NAME}股份有限公司', [
+        dict(title='公司概况', text='性质： 民营公司\n规模： 1000-4999人\n成立： 14年\n行业： 互联网\n' + '概况说明。' * 20),
+        dict(title='工商信息', text='经营状态： 开业\n信用代码： 91330105053660176U\n' + '登记信息。' * 20)])
+    tab = SocialTab([card(f'{NAME}怎么样', GOOD_TEXT)], pages={href: page})
     wire_real_browser_module(monkeypatch, tab)
     repo = Repository(tmp_path)
     from jobscope.reliability.collection import collect_source
     outcome = collect_source(repo, tmp_path, NAME, 'jobui_web')
     assert outcome['status'] == 'completed', outcome['message']
-    assert outcome['task']['count'] == 2  # 计数 = 落库的评价证据条数
     saved = repo.evidence(company=NAME)
-    assert len(saved) == 2 and all(item['kind'] == 'web_review' for item in saved)
+    assert outcome['task']['count'] == len(saved) == 3  # 名录卡 + 两节主页材料
+    assert {item['kind'] for item in saved} == {'web_company_profile'}
     assert all(item['source'] == 'jobui_web' for item in saved)
-    # 没有任何信号落库：评价原文不经计数/提炼不许变成数字。
     identity = repo.resolve_company(NAME)
     assert repo.signals(identity['id']) == []
+    computed = local.collect('jobscope_jobs', NAME, repo=repo, identity=identity)
+    assert all(item['rule'] != 'employee_review_sample' for item in computed['signals'])
+
+
+def test_collect_source_rejects_unknown_material_kind(monkeypatch, tmp_path):
+    """证据 kind 是白名单：采集器不许自行发明 kind 把材料塞进别的口径。"""
+    from jobscope.reliability import social
+    build = social._review_row
+    monkeypatch.setattr(social, '_review_row',
+                        lambda *args, **kwargs: dict(build(*args, **kwargs), kind='disclosure'))
+    tab = SocialTab([card(f'在{NAME}工作是什么体验？', GOOD_TEXT)])
+    wire_real_browser_module(monkeypatch, tab)
+    repo = Repository(tmp_path)
+    from jobscope.reliability.collection import collect_source
+    outcome = collect_source(repo, tmp_path, NAME, 'zhihu_web')
+    assert outcome['status'] == 'failed' and outcome['task']['count'] == 0
+    assert repo.evidence(company=NAME) == []
 
 
 def test_collect_source_is_idempotent_for_the_same_page(monkeypatch, tmp_path):
