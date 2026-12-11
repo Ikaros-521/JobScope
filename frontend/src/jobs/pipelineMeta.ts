@@ -20,10 +20,15 @@ export const PIPELINE_NAMES: Record<string, string> = {
   archived: "归档",
 };
 
-// 截止日逾期按本地日历日判断（用户视角的「今天」），与后端 UTC 口径只在跨日零点附近有差异。
+// 本地日历日（用户视角的「今天」），与后端 UTC 口径只在跨日零点附近有差异。
+export function localDateIn(days = 0) {
+  const now = new Date();
+  now.setDate(now.getDate() + days);
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+// 截止日逾期按本地日历日判断。
 export function isDueOverdue(due: string | null | undefined) {
   if (!due) return false;
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  return due < today;
+  return due < localDateIn(0);
 }

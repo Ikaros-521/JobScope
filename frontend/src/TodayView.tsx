@@ -29,6 +29,7 @@ import type { BasicModeTarget } from "./AgentQuickEntry";
 
 // 管线状态名走共享元数据（2026-12-09 B4）：此前与 FavoritesView/JobCard 各持一份复制。
 import { PIPELINE_NAMES } from "./jobs/pipelineMeta";
+import { QuietFollowUps } from "./jobs/QuietFollowUps";
 // 「已 N 天未变化」里的时长（2026-12-11）：relativeDays 返回的是成句的「N 天前」，拼进这句话
 // 会得到「已 18 天前未变化」。
 function elapsedLabel(value: string) {
@@ -300,7 +301,7 @@ export function TodayView({
                   <p className="body-small muted">
                     {lowPower
                       ? `有 ${due.length + staleFollowUps.length} 条在等——不急，节奏回来了再处理。`
-                      : `截止日到期的管线岗位优先；下面是超过 ${pipeline.stale_days} 天没有状态变化的提醒。`}
+                      : `截止日到期的管线岗位优先；意向 / 面试中超过 ${pipeline.stale_days} 天没有状态变化的也会提醒。`}
                   </p>
                 </div>
               </div>
@@ -349,6 +350,16 @@ export function TodayView({
                     ))}
                 </ul>
               )}
+              {/* 大概无回音（2026-12-11 批次 6）：超期的已投递岗位不再每天催，收成一行、可查可恢复。
+                  最低功耗模式下连这一行也不摆——那本来就代表「不用管」。 */}
+              {!lowPower ? (
+                <QuietFollowUps
+                  quiet={pipeline.quiet}
+                  announce
+                  onOpenJob={onOpenJob}
+                  onChanged={() => void load()}
+                />
+              ) : null}
               <button
                 className="text-button today-panel-link"
                 onClick={onOpenFavorites}

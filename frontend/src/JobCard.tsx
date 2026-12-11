@@ -28,7 +28,8 @@ function DecisionSignals({ item }: { item: Job }) {
     (item.rule_terms_total ?? 0) > 0 ||
     needsFullJd(item) ||
     item.description_status === "complete" ||
-    item.pipeline_status;
+    item.pipeline_status ||
+    item.quiet_days != null;
   if (!any) return null;
   return (
     <div className="job-card-signals">
@@ -75,6 +76,16 @@ function DecisionSignals({ item }: { item: Job }) {
           {dueOverdue ? " · 逾期" : ""}
         </span>
       )}
+      {/* 大概无回音（2026-12-11 批次 6）：已投递后长期没变化、已不再每天提醒。只是标记，岗位与投递记录原样保留。 */}
+      {item.quiet_days ? (
+        <span
+          className="job-signal muted"
+          data-testid="job-quiet-signal"
+          title={`已投递 ${item.quiet_days} 天没有变化，已不再每天提醒。有进展就推进状态；想继续等回音，在今日页或收藏夹回顾区点「继续跟进」。`}
+        >
+          无回音 {item.quiet_days} 天
+        </span>
+      ) : null}
     </div>
   );
 }

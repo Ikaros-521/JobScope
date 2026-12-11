@@ -44,6 +44,7 @@ import { OutreachEditor } from "./OutreachEditor";
 import { analyzeBatch, quickAnalyzeJob } from "./jobs/quickAnalyze";
 import { trackedFeedback } from "./researchWatch";
 import { needsFullJd } from "./jobs/shared";
+import { QuietFollowUps, continueFollowing } from "./jobs/QuietFollowUps";
 
 // 任务状态中文名（局部子集即可；档案页的完整表随来源注册表动态组装，这里不必复用）。
 const taskStatusNames: Record<string, string> = {
@@ -484,6 +485,8 @@ export function FavoritesView({
   const [favoritesSyncing, setFavoritesSyncing] = useState(false);
   const favoritesTimer = useRef(0);
   const [review, setReview] = useState<PipelineReview | null>(null);
+  // 回顾读失败的提示文案（数据四态：读失败落「错误态 + 重试」，不静默成「没有回顾」）。
+  const [reviewError, setReviewError] = useState("");
   // 跟进编辑弹窗的目标岗位（2026-11-18）：下一步行动 + 截止日。
   const [followJob, setFollowJob] = useState<Job | null>(null);
   // 触达话术弹窗的目标岗位（2026-11-22）：打招呼/跟进消息生成与版本 A/B。
@@ -557,8 +560,10 @@ export function FavoritesView({
   const loadReview = useCallback(async () => {
     try {
       setReview(await getPipelineReview());
-    } catch {
-      /* 回顾是辅助信息，失败不打断收藏夹主列表 */
+      setReviewError("");
+    } catch (err) {
+      // 读失败不谎报成「没有回顾」：已加载的旧内容照常保留，面板顶部一条带重试的提示。
+      setReviewError(errorMessage(err));
     }
   }, []);
 
@@ -891,6 +896,9 @@ export function FavoritesView({
   return (
     <section className="favorites-view" aria-label="收藏夹">
       <section className="paper-panel favorites-panel">
+        {reviewError ? (
+          <LoadError compact message={reviewError} onRetry={() => void loadReview()} />
+        ) : null}
         {/* 机会管线回顾：纯本地统计，指路不施压——待跟进只是「看一眼进展」的提醒，不评分不排名。 */}
         {review && Object.keys(review.totals).length ? (
           <div className="pipeline-review">
@@ -936,6 +944,16 @@ export function FavoritesView({
                 </ul>
               </div>
             ) : null}
+            {/* 大概无回音（2026-12-11 批次 6）：超期的已投递岗位收成一行，不再每天催。 */}
+            <QuietFollowUps
+              quiet={review.quiet}
+              onOpenJob={onOpenJob}
+              onChanged={() => {
+                void loadReview();
+                void load();
+                onChange();
+              }}
+            />
           </div>
         ) : null}
         {/* 处方卡直达的滚动锚点（2026-12-06 批次 2 D3）：落到工具条而不是页首回顾卡。 */}
@@ -1178,6 +1196,32 @@ export function FavoritesView({
                         </option>
                       ))}
                     </select>
+                    {/* 大概无回音的岗位（2026-12-11 批次 6）：卡片带标记，在这里就能一键恢复提醒——
+                        设一个几天后的截止日，到期回到待办（与今日页 / 回顾区是同一个动作）。 */}
+                    {item.quiet_days ? (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={Boolean(busy)}
+                        title="已投递后长时间没变化，不再每天提醒。点这里继续等这家：设一个几天后的截止日，到期回到待办"
+                        onClick={() =>
+                          run(`remind-${item.id}`, async () => {
+                            await continueFollowing(
+                              [item.id],
+                              `「${item.title}」`,
+                              review?.quiet?.remind_days ?? 3,
+                              () => {
+                                void loadReview();
+                                onChange();
+                              },
+                            );
+                            await load();
+                          })
+                        }
+                      >
+                        恢复提醒
+                      </button>
+                    ) : null}
                     <button
                       className="text-button"
                       disabled={Boolean(busy)}

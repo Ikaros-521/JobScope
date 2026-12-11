@@ -189,35 +189,46 @@ def test_pipeline_recollection_preserves_state(client):
 
 def test_pipeline_review_counts_and_follow_ups(client, monkeypatch):
     """回顾端点：状态计数、本周新增/变化、活跃状态超 14 天进待跟进。时间偏移用可变的 now 间接控制——
-    这里直接改 payload 里的时间戳更直白：早于阈值的 changed_at 由 datetime 解析得到。"""
+    这里直接改 payload 里的时间戳更直白：早于阈值的 changed_at 由 datetime 解析得到。
+
+    超期的已投递岗位不算待跟进：它进「大概无回音」栏（2026-12-11 批次 6），待跟进只留该行动的；
+    超期的意向岗位照旧进待跟进。"""
     from datetime import datetime, timedelta, timezone
     repo = client.app.state.repo
     old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     fresh = datetime.now(timezone.utc).isoformat()
 
+    def age(job_id, **fields):
+        with repo.connection() as conn:
+            row = conn.execute('SELECT payload FROM jobs WHERE id=?', (job_id,)).fetchone()
+            item = {**__import__('json').loads(row['payload']), **fields}
+            conn.execute('UPDATE jobs SET payload=? WHERE id=?', (__import__('json').dumps(item, ensure_ascii=False), job_id))
+
     stale = repo.save_job(make_job(title='旧投递', external_id='rev-1'), 'boss')
     repo.update_jobs([stale['id']], {'pipeline_status': 'applied'})
-    with repo.connection() as conn:
-        row = conn.execute('SELECT payload FROM jobs WHERE id=?', (stale['id'],)).fetchone()
-        # 状态变化与收藏都按 30 天前算：这岗位是「早就进了篮子、一直没动静」的典型待跟进样本。
-        item = {**__import__('json').loads(row['payload']), 'pipeline_status_changed_at': old, 'starred_at': old}
-        conn.execute('UPDATE jobs SET payload=? WHERE id=?', (__import__('json').dumps(item, ensure_ascii=False), stale['id']))
+    # 状态变化与收藏都按 30 天前算：这岗位是「早就进了篮子、一直没动静」的典型样本。
+    age(stale['id'], pipeline_status_changed_at=old, starred_at=old)
+
+    stalled = repo.save_job(make_job(title='旧意向', external_id='rev-4'), 'boss')
+    repo.update_jobs([stalled['id']], {'pipeline_status': 'interested'})
+    age(stalled['id'], pipeline_status_changed_at=old, starred_at=old)
 
     recent = repo.save_job(make_job(title='新收藏', external_id='rev-2'), 'boss')
     repo.update_jobs([recent['id']], {'pipeline_status': 'interested'})
 
     archived = repo.save_job(make_job(title='已归档', external_id='rev-3'), 'boss')
     repo.update_jobs([archived['id']], {'pipeline_status': 'archived'})
-    with repo.connection() as conn:
-        row = conn.execute('SELECT payload FROM jobs WHERE id=?', (archived['id'],)).fetchone()
-        item = {**__import__('json').loads(row['payload']), 'pipeline_status_changed_at': old}
-        conn.execute('UPDATE jobs SET payload=? WHERE id=?', (__import__('json').dumps(item, ensure_ascii=False), archived['id']))
+    age(archived['id'], pipeline_status_changed_at=old)
 
     data = client.get('/api/jobs/pipeline/review').json()
     assert data['stale_days'] == 14
-    assert data['totals'] == {'applied': 1, 'interested': 1, 'archived': 1}
+    assert data['totals'] == {'applied': 1, 'interested': 2, 'archived': 1}
     ids = lambda group: [item['id'] for item in data[group]]
-    assert stale['id'] in ids('follow_ups')
+    assert stalled['id'] in ids('follow_ups')
+    assert stale['id'] not in ids('follow_ups'), '超期已投递不再占待跟进的位子'
     assert archived['id'] not in ids('follow_ups')  # 归档不算待跟进
     assert recent['id'] in ids('recent_changes') and recent['id'] in ids('new_favorites')
     assert stale['id'] not in ids('new_favorites')
+    assert [item['id'] for item in data['quiet']['items']] == [stale['id']]
+    assert data['quiet']['count'] == 1 and data['quiet']['days'] == 14
+    assert data['quiet']['items'][0]['quiet_days'] == 30

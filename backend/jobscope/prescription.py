@@ -9,11 +9,12 @@
 """
 from datetime import datetime, timezone
 
+from .pipeline_hygiene import QUIET_AFTER_DAYS
 from .repository import business_today, now
 
 TRACKED_ACTIVE = ('interested', 'applied', 'interviewing')
-# 与收藏页「超 N 天未跟进」同一口径，改这里两处一起生效。
-FOLLOW_UP_STALE_DAYS = 14
+# 与收藏页「超 N 天未跟进」同一阈值，唯一出处在 pipeline_hygiene（已投递软衰减也从这里判）。
+FOLLOW_UP_STALE_DAYS = QUIET_AFTER_DAYS
 MIN_APPLIED_FOR_DIAGNOSIS = 5
 
 STAGE_NAMES = {'interested': '意向', 'applied': '已投递', 'interviewing': '面试中', 'offer': 'Offer', 'archived': '归档'}
@@ -33,11 +34,14 @@ STEP_ACTIONS = {
 
 
 def _stale_followups(repo, reference, jobs=None):
-    """活跃状态超 14 天无变化（与收藏页回顾同口径），最久的排前。"""
+    """意向 / 面试中超 14 天无变化（与收藏页回顾同口径），最久的排前。
+
+    已投递不算（2026-12-11 批次 6）：超期后没设截止日的是「大概无回音」，已被收起、不再是每天的
+    行动项；设了截止日的由逾期限办（overdue_due）计。两种都不该再开「超 N 天无变化」的积压。"""
     stale = []
     # jobs 可由调用方传入复用（dashboard 一次全量扫描喂给多处聚合），缺省自取。
     for job in (repo.jobs() if jobs is None else jobs):
-        if job.get('pipeline_status') not in TRACKED_ACTIVE:
+        if job.get('pipeline_status') not in TRACKED_ACTIVE or job.get('pipeline_status') == 'applied':
             continue
         changed = str(job.get('pipeline_status_changed_at') or '')
         try:

@@ -110,14 +110,16 @@ class WageBaselineImportInput(RequestModel):
 
 
 class MergeInput(RequestModel):
-    """手动合并两个公司主体：company_a 为主名（吸收对方），primary 可反转方向。"""
+    """手动合并两个公司主体：company_a 为主名（吸收对方），primary 可反转方向；
+    只有一方已登记信用代码时固定由它做主名（代码才是身份），两边绑了不同代码则拒绝。"""
     company_a: str = Field(min_length=1, max_length=300)
     company_b: str = Field(min_length=1, max_length=300)
     primary: Literal["a", "b"] = "a"
 
 
 class MergeAcceptInput(RequestModel):
-    """接受合并建议：primary=auto 时按已存岗位数取多者为主名。"""
+    """接受合并建议：都没绑码时 primary 指定方向（auto 取岗位多者）；只有一方已绑信用代码时
+    固定由它做主名（代码才是身份），指定也改不了。"""
     primary: Literal["a", "b", "auto"] = "auto"
 
 

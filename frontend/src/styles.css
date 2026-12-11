@@ -2866,6 +2866,54 @@ b {
   min-height: 24px;
   padding: 0;
 }
+/* ── 大概无回音（2026-12-11 批次 6）：今日页「今日待跟进」与收藏页回顾区共用。 ──
+   默认只有一行说明 +「查看」，展开才列清单；虚线分隔、墨色标题，不与真正的待办抢注意力。 */
+.quiet-followups {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.quiet-followups-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.quiet-followups .text-button {
+  font-size: 12px;
+  min-height: 24px;
+  padding: 0;
+  white-space: nowrap;
+}
+.quiet-followups-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.quiet-followups-item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  min-width: 0;
+}
+.quiet-followups .quiet-followups-item-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  text-align: left;
+  justify-content: flex-start; /* 同 today-due-title：回收全局按钮居中 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quiet-followups-item .tiny-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .pipeline-select {
   font-size: 12px;
   min-height: 26px;
@@ -11250,6 +11298,48 @@ mark.search-hit {
 }
 .merge-proposal-actions .tiny-label {
   margin-right: auto;
+}
+/* 两层建议（2026-12-11 批次 6）：规则确信（可一键全收）/ 需要你判断，各自一个标题行 + 卡片列表。 */
+.merge-tier {
+  display: grid;
+  gap: 8px;
+}
+.merge-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.merge-tier-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.merge-tier-head strong {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.merge-tier-head .button {
+  white-space: nowrap;
+}
+.merge-proposal-reason-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.merge-rule-tag {
+  flex: 0 0 auto;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
 }
 .merge-manual {
   display: grid;

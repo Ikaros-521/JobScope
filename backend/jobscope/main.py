@@ -41,6 +41,7 @@ from . import collect_service
 from . import company_merge
 from . import douyin
 from . import drill
+from . import pipeline_hygiene
 from . import resume_workshop as workshop
 from .bindings import ModelBindings, normalise_binding
 from .experience import experiences_digest_from, filter_candidates, new_experience
@@ -718,21 +719,29 @@ def create_app(data_dir=None):
         # order 仅接受白名单值，非法值退回默认更新序。
         if order not in ("", "salary", "score"):
             order = ""
-        return repo.page('jobs', page, page_size, q=q, location=location, source=source, salary_min=salary_min,
-                         salary_max=salary_max, starred=starred, pipeline_status=pipeline_status, trim_description=600,
-                         order=order, jd_complete=jd_complete, has_report=has_report)
+        result = repo.page('jobs', page, page_size, q=q, location=location, source=source, salary_min=salary_min,
+                           salary_max=salary_max, starred=starred, pipeline_status=pipeline_status, trim_description=600,
+                           order=order, jd_complete=jd_complete, has_report=has_report)
+        # 大概无回音（2026-12-11 批次 6）：派生标记随列表下发，卡片显示用；不落库。
+        pipeline_hygiene.annotate(result['jobs'])
+        return result
 
     # 机会管线回顾：纯本地统计。路径含两段（/jobs/pipeline/review），不会撞上单段的 /jobs/{job_id}。
-    PIPELINE_ACTIVE = {'interested', 'applied', 'interviewing'}
+    # 「超期未变化」提醒只针对意向 / 面试中（2026-12-11 批次 6）：已投递岗位超期后只有两种归宿——
+    # 没设截止日的是「大概无回音」（pipeline_hygiene，收起可查可恢复），设了截止日的归截止日待办管；
+    # 两种都不再每天提醒，否则「继续跟进」刚设的截止日会被同一条超期提醒抵消。
+    PIPELINE_REMIND_STATUS = ('interested', 'interviewing')
     PIPELINE_REVIEW_NEW_DAYS = 7
-    PIPELINE_REVIEW_STALE_DAYS = 14
+    PIPELINE_REVIEW_STALE_DAYS = pipeline_hygiene.QUIET_AFTER_DAYS
     PIPELINE_REVIEW_CAP = 8
 
     def _pipeline_review_payload(prescriptions=None, jobs=None):
-        """收藏篮子的回顾摘要：状态计数、本周新增收藏、本周状态变化、超期未跟进。
+        """收藏篮子的回顾摘要：状态计数、本周新增收藏、本周状态变化、超期未跟进、大概无回音。
 
-        跟进口径只看本项目已存数据：活跃状态（意向/已投递/面试中）距最近一次状态变化超过
-        14 天就提醒看一眼进展；offer 与归档不算待跟进。列表各截前 8 条，按时间排序。
+        跟进口径只看本项目已存数据：意向 / 面试中距最近一次状态变化超过 14 天就提醒看一眼进展；
+        offer 与归档不算待跟进。已投递超过同样天数：没设截止日的降级为「大概无回音」（pipeline_hygiene
+        派生；「继续跟进」= 设一个几天后的截止日），单列一栏可查可恢复；设了截止日的由截止日待办提醒。
+        列表各截前 8 条（无回音栏放宽到 QUIET_LIST_CAP），按时间排序。
         prescriptions/jobs 可由调用方传入复用（dashboard 一次计算多处共用），缺省自取。"""
         from datetime import datetime, timezone
         from .prescription import build as build_prescriptions
@@ -751,7 +760,8 @@ def create_app(data_dir=None):
                     return None
             items.append(dict(id=job['id'], title=job.get('title', ''), company=job.get('company', ''),
                               status=status, changed_at=changed, starred_at=starred_at,
-                              changed_age=age(changed), starred_age=age(starred_at)))
+                              changed_age=age(changed), starred_age=age(starred_at),
+                              quiet_days=pipeline_hygiene.quiet_days(job, reference)))
         totals: dict[str, int] = {}
         for item in items:
             totals[item['status']] = totals.get(item['status'], 0) + 1
@@ -761,15 +771,22 @@ def create_app(data_dir=None):
                                key=lambda item: item['starred_age'])[:PIPELINE_REVIEW_CAP]
         recent_changes = sorted([item for item in items if item['changed_age'] is not None and item['changed_age'] <= week],
                                 key=lambda item: item['changed_age'])[:PIPELINE_REVIEW_CAP]
-        follow_ups = sorted([item for item in items if item['status'] in PIPELINE_ACTIVE
+        follow_ups = sorted([item for item in items if item['status'] in PIPELINE_REMIND_STATUS
                              and item['changed_age'] is not None and item['changed_age'] > stale_after],
                             key=lambda item: -item['changed_age'])[:PIPELINE_REVIEW_CAP]
+        quiet = sorted([item for item in items if item['quiet_days'] is not None],
+                       key=lambda item: -item['quiet_days'])
         def strip(item):
             return {key: value for key, value in item.items() if key not in ('changed_age', 'starred_age')}
         return {'totals': totals, 'stale_days': PIPELINE_REVIEW_STALE_DAYS,
                 'new_favorites': [strip(item) for item in new_favorites],
                 'recent_changes': [strip(item) for item in recent_changes],
                 'follow_ups': [strip(item) for item in follow_ups],
+                # 大概无回音（2026-12-11 批次 6）：count 是全量，items 截前 QUIET_LIST_CAP 条；
+                # remind_days 是「继续跟进」默认给的截止日（天后），前端据此算日期，口径只在这里。
+                'quiet': {'days': PIPELINE_REVIEW_STALE_DAYS, 'count': len(quiet),
+                          'remind_days': pipeline_hygiene.FOLLOW_UP_REMIND_DAYS,
+                          'items': [strip(item) for item in quiet[:pipeline_hygiene.QUIET_LIST_CAP]]},
                 # 漏斗转化与归因（2026-11-22）：曾到达口径 + 来源/定制简历/可靠度分带切片。
                 'funnel': repo.pipeline_funnel(),
                 # Offer 对比（2026-11-22 P1）：Offer 状态岗位并排，基线差值只对可比岗位计算。
@@ -982,7 +999,8 @@ def create_app(data_dir=None):
 
     @app.get('/api/jobs/duplicates/scan')
     def duplicates_scan():
-        """规则扫描候选对（只读不写）+ 现有重复组；标记永远由人工确认。"""
+        """规则扫描（只读不写）：同公司同标题的整组返回（exact_groups，2026-12-11 批次 6）+ 标题互相
+        包含的候选对（上限只管这一类）+ 现有重复组；标记永远由人工确认。"""
         return {**repo.duplicate_candidates(), **repo.duplicate_groups()}
 
     @app.post('/api/jobs/duplicates/mark')
@@ -1073,10 +1091,12 @@ def create_app(data_dir=None):
     from .api_backfill import register as register_backfill
     register_backfill(app, repo)
 
-    # ── 主体归并：规则+LLM 扫描产候选；人工确认/手动合并/拆分是最终事实源。 ──
+    # ── 主体归并：规则分层只出建议（自动合并数为 0）；一键全收 / 逐对确认 / 手动合并 / 拆分是最终事实源。 ──
 
     def _merge_overview_payload():
-        return dict(entities=repo.list_merge_entities(), proposals=repo.list_merge_proposals())
+        entities = repo.list_merge_entities()
+        return dict(entities=entities,
+                    proposals=company_merge.annotate(repo.list_merge_proposals(), entities))
 
     def _resolve_pair(name_a, name_b):
         a, b = repo.find_company(name_a), repo.find_company(name_b)
@@ -1084,6 +1104,37 @@ def create_app(data_dir=None):
             missing = name_a if a is None else name_b
             raise HTTPException(422, f'主体「{missing}」不存在或已被合并')
         return a, b
+
+    def _proposal_pair(proposal):
+        """一条建议当前的双方（实体摘要：id / name / credit_code / jobs_count）。
+
+        同名两行（主体确认前的裸名行 + 确认后的代码行）不能按名解析——两边会解析到同一行——
+        按名字取出那两行。其余按 `company_merge.find_entity` 的口径找：精确同名优先（多行时已绑
+        信用代码的在前），一方已被并走时按别名找它现在的实体。"""
+        first_name, second_name = proposal['company_a'], proposal['company_b']
+        rows = repo.list_merge_entities()
+        if first_name == second_name:
+            same = [item for item in rows if item['name'] == first_name]
+            if len(same) != 2:
+                raise HTTPException(422, f'「{first_name}」已不是两行同名实体，这条建议作废，请忽略它')
+            return same
+        first, second = company_merge.find_entity(rows, first_name), company_merge.find_entity(rows, second_name)
+        if first is None or second is None:
+            raise HTTPException(422, f'主体「{first_name if first is None else second_name}」不存在或已被合并')
+        return first, second
+
+    def _accept_proposal(proposal, choice):
+        """执行一条待审建议：合并（调用方已校验过它仍待审）→ 标记 accepted → 重算主名报告。
+        合并在前、标记在后：两步之间失败时建议不会被白白消耗。返回 (主名实体, 已处理的建议)。"""
+        primary, secondary = company_merge.merge_order(*_proposal_pair(proposal), choice)
+        try:
+            entity = repo.merge_companies(primary['id'], secondary['id'])
+            settled = repo.resolve_merge_proposal(proposal['id'], 'accepted')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        # 合并后数据面变了（别名岗位并入），本地重算毫秒级，让报告立即反映合并结果。
+        _recompute(entity['name'])
+        return entity, settled
 
     def _recompute(company_name):
         from .reliability.service import ReliabilityService
@@ -1095,14 +1146,14 @@ def create_app(data_dir=None):
 
     @app.post('/api/companies/merge/scan')
     def merge_scan():
-        # LLM 判定在一批候选上只调一次模型，放后台线程；规则候选本身不依赖模型。
+        # 规则分层不依赖模型；LLM 只对「需要你判断」那层调一次，放后台线程。
         task = repo.create_task('company_merge', '主体归并扫描')
 
         def worker():
             try:
                 with use_config(settings.effective()):
                     summary = company_merge.scan(repo)
-                task.update(status='completed', message=summary['message'], count=summary.get('merged', 0))
+                task.update(status='completed', message=summary['message'], count=summary.get('proposed', 0))
             except Exception as exc:
                 logger.exception('主体归并扫描失败：%s', exc)
                 task.update(status='failed', message=f'归并扫描失败：{exc}')
@@ -1114,7 +1165,8 @@ def create_app(data_dir=None):
     @app.post('/api/companies/merge')
     def merge_companies_manual(data: MergeInput):
         a, b = _resolve_pair(data.company_a, data.company_b)
-        primary, secondary = (a, b) if data.primary == 'a' else (b, a)
+        # 方向与建议合并同一口径：只有一方登记了信用代码时固定由它做主名（代码才是身份）。
+        primary, secondary = company_merge.merge_order(a, b, data.primary)
         try:
             entity = repo.merge_companies(primary['id'], secondary['id'])
         except ValueError as exc:
@@ -1131,23 +1183,35 @@ def create_app(data_dir=None):
             proposal = repo.merge_proposal(proposal_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        a, b = _resolve_pair(proposal['company_a'], proposal['company_b'])
-        if data.primary == 'auto':
-            jobs = {item['name']: item['jobs_count'] for item in repo.list_merge_entities()}
-            keep = 'a' if jobs.get(a['name'], 0) >= jobs.get(b['name'], 0) else 'b'
-        else:
-            keep = data.primary
-        primary, secondary = (a, b) if keep == 'a' else (b, a)
-        try:
-            entity = repo.merge_companies(primary['id'], secondary['id'])
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        try:
-            proposal = repo.resolve_merge_proposal(proposal_id, 'accepted')
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        _recompute(entity['name'])
+        entity, proposal = _accept_proposal(proposal, data.primary)
         return dict(company=entity, proposal=proposal, **_merge_overview_payload())
+
+    @app.post('/api/companies/merge/accept-confident')
+    def accept_confident_proposals():
+        """一键全收（2026-12-11 批次 6）：把当前「规则确信」层的待审建议全部合并。
+
+        只收规则确信层——「需要你判断」的那层必须逐对过目。方向同 auto（已绑信用代码的一方做主名，
+        否则岗位多者）。单对失败（扫描后被并发处理、实体已不在）不中断其余，失败明细随响应回去。
+        每合并一对重算一次主名报告（本地、毫秒级）；确信层在生产库是个位数，整批仍在亚秒级。"""
+        merged, failed = [], []
+        # 同名两行先收：把主体确认前的裸名行并回代码行，后面的建议按名找实体才找得到带码的那行。
+        order = {'same-name': 0, 'alias': 1}
+        targets = sorted((item for item in _merge_overview_payload()['proposals']
+                          if item['status'] == 'pending' and item.get('tier') == 'confident'),
+                         key=lambda item: order.get(item['rule'], 2))
+        for proposal in targets:
+            try:
+                entity, _settled = _accept_proposal(repo.merge_proposal(proposal['id']), 'auto')
+            except HTTPException as exc:
+                failed.append(dict(a=proposal['company_a'], b=proposal['company_b'], error=str(exc.detail)))
+                continue
+            except Exception as exc:  # noqa: BLE001 —— 未预期异常同样只坏一对：留日志，整批不中断
+                logger.exception('主体归并一键全收：「%s」×「%s」出错', proposal['company_a'], proposal['company_b'])
+                failed.append(dict(a=proposal['company_a'], b=proposal['company_b'],
+                                   error=f'处理时出错（{type(exc).__name__}），其余照常'))
+                continue
+            merged.append(dict(primary=entity['name'], a=proposal['company_a'], b=proposal['company_b']))
+        return dict(merged=merged, failed=failed, **_merge_overview_payload())
 
     @app.post('/api/companies/merge/proposals/{proposal_id}/dismiss')
     def dismiss_merge_proposal(proposal_id: str = PathParam(min_length=3, max_length=40)):
@@ -1201,6 +1265,7 @@ def create_app(data_dir=None):
         # 关联证据列表同样裁正文：详情页一次带 22 条卡片，全文字段会把响应撑到 MB 级。
         snapshots = repo.page('evidence', linked_job_id=job_id, company=job['company'], page_size=10, trim_text=600)
         company = repo.page('evidence', company=job['company'], include_job_postings=False, page_size=12, trim_text=600)
+        pipeline_hygiene.annotate([job])
         return {"job": job, "evidence": snapshots['evidence'], "company_evidence": company['evidence'],
                 'evidence_total': related['total']}
 

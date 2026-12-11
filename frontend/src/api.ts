@@ -33,6 +33,9 @@ export type Job = {
   pipeline_note?: string; // 跟进备注（2026-11-18）：下一步行动；'' 清空
   pipeline_due?: string; // 截止日 YYYY-MM-DD：今日概览据此生成待办
   pipeline_track?: "main" | "shift"; // 求职线（2026-11-22 P1）：主线=现有经验保底，转型线=新叙事；漏斗按线分母
+  // 大概无回音（2026-12-11 批次 6）：已投递超过 14 天没变化且没设截止日。后端读路径现算、不落库，
+  // 只有确有此事的岗位才带这个键（值 = 已多少天没变化）。
+  quiet_days?: number;
 };
 // 漏斗转化与归因（2026-11-22）：曾到达口径（事件流∪当前状态），分母不足时 rate 为 null。
 // 推进天数给中位+四分位；1 条样本就算，n<10 时前端标注「参考有限」。
@@ -90,33 +93,29 @@ export type PipelineFunnel = {
   by_weekday?: PipelineFunnelWeekday[];
 };
 // 机会管线回顾（收藏夹顶部）：纯本地统计，各列表截前 8 条。
+export type PipelineReviewItem = {
+  id: string;
+  title: string;
+  company: string;
+  status: string;
+  changed_at: string;
+  starred_at: string;
+};
+// 大概无回音（2026-12-11 批次 6）：已投递超过 days 天没变化、且没设截止日的岗位，从每日提醒里收起。
+// count 是全量；items 最多 30 条（没变化最久的排前）；remind_days 是「继续跟进」默认给的截止日（天后）。
+export type PipelineQuiet = {
+  days: number;
+  remind_days: number;
+  count: number;
+  items: (PipelineReviewItem & { quiet_days: number })[];
+};
 export type PipelineReview = {
   totals: Record<string, number>;
   stale_days: number;
-  new_favorites: {
-    id: string;
-    title: string;
-    company: string;
-    status: string;
-    changed_at: string;
-    starred_at: string;
-  }[];
-  recent_changes: {
-    id: string;
-    title: string;
-    company: string;
-    status: string;
-    changed_at: string;
-    starred_at: string;
-  }[];
-  follow_ups: {
-    id: string;
-    title: string;
-    company: string;
-    status: string;
-    changed_at: string;
-    starred_at: string;
-  }[];
+  new_favorites: PipelineReviewItem[];
+  recent_changes: PipelineReviewItem[];
+  follow_ups: PipelineReviewItem[];
+  quiet?: PipelineQuiet;
   funnel?: PipelineFunnel;
   offers?: OfferComparison[];
   prescriptions?: Prescriptions;
@@ -1200,12 +1199,20 @@ export type DedupCandidate = {
   a: DedupJobSummary;
   b: DedupJobSummary;
 };
+// 同名组（2026-12-11 批次 6）：同公司 + 标题归一相等（去空格、去括号装饰）的岗位整组返回，
+// 新的在前。后端不再受「互相包含」候选对的 50 对上限挤占；旧后端没有这个字段时前端按候选对本地成组。
+export type DedupExactGroup = {
+  company: string;
+  title: string;
+  members: DedupJobSummary[];
+};
 export type DedupGroup = {
   primary: DedupJobSummary;
   duplicates: DedupJobSummary[];
 };
 export type DedupScan = {
   candidates: DedupCandidate[];
+  exact_groups?: DedupExactGroup[];
   truncated: boolean;
   groups: DedupGroup[];
   promoted?: number;
@@ -1543,8 +1550,8 @@ export function openBossSearch(company: string) {
     company,
   });
 }
-// 主体归并：规则+LLM 扫描产候选，人工确认/手动合并/拆分是最终事实源；合并即别名并集，
-// jobs/evidence 的原始名不动，读路径按「名称+别名」集合聚数据。
+// 主体归并：规则分层只出建议（自动合并数为 0，2026-12-11 批次 6）；一键全收 / 逐对确认 / 手动合并 /
+// 拆分是最终事实源。合并即别名并集，jobs/evidence 的原始名不动，读路径按「名称+别名」集合聚数据。
 export type MergeEntity = {
   id: string;
   name: string;
@@ -1560,6 +1567,12 @@ export type MergeProposal = {
   status: "pending" | "accepted" | "dismissed";
   created_at: string;
   resolved_at: string;
+  // 当前档位（后端按现状现判，2026-12-11 批次 6）：confident=规则确信（可一键全收）；
+  // review=需要你判断；""=判不出来（一方已不在等），面板归到「需要你判断」兜底。
+  tier?: "confident" | "review" | "";
+  rule?: string; // same-name / alias / code / suffix / bracket / city-form / prefix / contain
+  note?: string; // 一句话依据（界面直接显示）
+  primary?: "a" | "b"; // auto 方向下谁做主名：已绑信用代码的一方优先，否则岗位多者
 };
 export type MergeOverview = {
   entities: MergeEntity[];
@@ -1589,6 +1602,15 @@ export function dismissMergeProposal(id: string) {
     `/companies/merge/proposals/${encodeURIComponent(id)}/dismiss`,
     {},
   );
+}
+// 一键全收（2026-12-11 批次 6）：只合并当前「规则确信」层的待审建议。单对失败不中断其余。
+export function acceptConfidentProposals() {
+  return post<
+    MergeOverview & {
+      merged: { primary: string; a: string; b: string }[];
+      failed: { a: string; b: string; error: string }[];
+    }
+  >("/companies/merge/accept-confident", {});
 }
 export function splitCompanyAlias(companyId: string, alias: string) {
   return post<{ company: MergeEntity } & MergeOverview>(

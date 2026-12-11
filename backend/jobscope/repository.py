@@ -406,9 +406,9 @@ class Repository:
             identity = digest(json.dumps([identity, item.get('original_job_id'), item.get('source_note')], ensure_ascii=False))
         item.update(id="E-" + identity[:24], collected_at=now())
         conn.execute("INSERT OR IGNORE INTO evidence VALUES (?,?,?,?,?)", (item["id"], identity, item["company"], item["kind"], json.dumps(item, ensure_ascii=False)))
-        # 与 save_job 同一口径：证据落库即登记其公司主体，资料库随材料生长。
+        # 与 save_job 同一口径：证据落库即登记其公司主体，资料库随材料生长（已绑码主体的名字不另起裸名行）。
         if str(item["company"]).strip():
-            self._upsert_company(conn, item["company"])
+            self._register_company(conn, item["company"])
         return json.loads(conn.execute("SELECT payload FROM evidence WHERE identity=?", (identity,)).fetchone()["payload"])
 
     def save_job(self, data, source):
@@ -454,8 +454,9 @@ class Repository:
             # 给出的数据本体，不是查询参数，不违反「拼错的查询不留 companies 行」的读路径约定；
             # 也只登记存在、不做变体合并——错合并比漏登记更糟，合并仍由 reliability 流程的
             # credit_code 强键完成。空名不登记：那不是主体，只是缺失字段。
+            # 名字已是某个已绑码主体的名/别名时不另起裸名行（_register_company，2026-12-11）。
             if str(item["company"]).strip():
-                self._upsert_company(conn, item["company"])
+                self._register_company(conn, item["company"])
         return self.job(item["id"])
 
     def link_evidence(self, job_id, evidence_id):
@@ -2181,9 +2182,15 @@ class Repository:
         return text
 
     def duplicate_candidates(self, max_pairs=50):
-        """规则扫描候选重复对：同公司 + 标题归一相等或互相包含 + 双方都未标记。
+        """规则扫描疑似重复：同公司 + 标题归一相等（同名组）或互相包含（候选对），双方都未标记。
 
-        只返回候选，绝不自动合并——错合并比漏合并糟（删错的统计口径要人工回溯）。"""
+        只返回候选，绝不自动合并——错合并比漏合并糟（删错的统计口径要人工回溯）。
+
+        同名组整组返回、不受 max_pairs 限制（2026-12-11 批次 6）：此前同名与「互相包含」混在
+        同一份配对里按 50 对截断——一组 N 条同名要占 C(N,2) 对，而「互相包含」多半是不同岗位
+        （「python开发工程师」⇄「资深python开发工程师」），排队在前时把别家公司的同名组挡在
+        截断线后面（生产库 134 对截掉 63%，37 个同名组只看得到 14 个）。现在 candidates 只放
+        互相包含的对，上限只管它。"""
         with self.connection() as conn:
             rows = conn.execute("""SELECT payload FROM jobs
                                    ORDER BY json_extract(payload,'$.company'), json_extract(payload,'$.title')""").fetchall()
@@ -2194,6 +2201,8 @@ class Repository:
                     'source': item.get('source', ''), 'updated_at': item.get('updated_at', ''),
                     'starred': bool(item.get('starred')), 'pipeline_status': item.get('pipeline_status') or ''}
         candidates = []
+        exact_groups = []
+        truncated = False
         groups: dict[str, list[dict]] = {}
         for item in jobs:
             if item.get('duplicate_of'):
@@ -2203,18 +2212,33 @@ class Repository:
             if len(members) < 2 or len(members) > 60:  # 超大组多半是泛化公司名，配对噪声大，不扫
                 continue
             keyed = [(self._job_title_key(item.get('title')), item) for item in members]
+            same: dict[str, list[dict]] = {}
+            for key, item in keyed:
+                if key:
+                    same.setdefault(key, []).append(item)
+            for bucket in same.values():
+                if len(bucket) < 2:
+                    continue
+                counts: dict[str, int] = {}
+                for item in bucket:
+                    counts[str(item.get('title') or '')] = counts.get(str(item.get('title') or ''), 0) + 1
+                # 组名取成员里最常写的那个标题（并列取最短的）；成员新的在前——界面默认保留最新一份。
+                label = min(counts, key=lambda title: (-counts[title], len(title), title))
+                exact_groups.append({'company': company, 'title': label,
+                                     'members': [summary(item) for item in
+                                                 sorted(bucket, key=lambda item: str(item.get('updated_at') or ''), reverse=True)]})
             for i in range(len(keyed)):
                 for j in range(i + 1, len(keyed)):
                     key_a, item_a = keyed[i]
                     key_b, item_b = keyed[j]
-                    if not key_a or not key_b:
+                    if not key_a or not key_b or key_a == key_b:  # 同名对由同名组整组表达
                         continue
-                    if key_a == key_b or key_a in key_b or key_b in key_a:
-                        candidates.append({'company': company, 'a': summary(item_a), 'b': summary(item_b),
-                                           'match': 'exact' if key_a == key_b else 'contains'})
+                    if key_a in key_b or key_b in key_a:
                         if len(candidates) >= max_pairs:
-                            return {'candidates': candidates, 'truncated': True}
-        return {'candidates': candidates, 'truncated': False}
+                            truncated = True  # 只截「互相包含」的对，后面公司的同名组照常收全
+                            continue
+                        candidates.append({'company': company, 'a': summary(item_a), 'b': summary(item_b), 'match': 'contains'})
+        return {'candidates': candidates, 'exact_groups': exact_groups, 'truncated': truncated}
 
     def mark_duplicates(self, primary_id, duplicate_ids):
         """标记主次：重复项的用户意图字段（收藏/管线/跟进）主记录缺什么就上提什么，
@@ -2224,9 +2248,11 @@ class Repository:
             raise ValueError('主记录岗位不存在')
         duplicate_ids = [job_id for job_id in dict.fromkeys(duplicate_ids) if job_id != primary_id]
         carried: dict[str, bool] = {}
+        # 整批单事务（2026-12-12 修）：BEGIN 原先写在循环里，一次标两条以上就报「事务里不能再开
+        # 事务」——接口参数一直是列表，只是旧界面每次只传一条，从没走到。同名组一次标多条即 500。
         with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
             for job_id in duplicate_ids:
-                conn.execute('BEGIN IMMEDIATE')
                 row = conn.execute('SELECT payload FROM jobs WHERE id=?', (job_id,)).fetchone()
                 if row is None:
                     continue
@@ -2628,6 +2654,28 @@ class Repository:
             row = conn.execute('SELECT payload FROM companies WHERE id=?', (company_id,)).fetchone()
         return json.loads(row['payload']) if row else None
 
+    def _bound_entity_by_name(self, conn, cleaned):
+        """按规范化名 / 别名找**已绑信用代码**的实体（纯 SQL，落库事务内逐条调用也便宜）。找不到返回 None。"""
+        row = conn.execute("""SELECT payload FROM companies WHERE credit_code<>''
+                              AND (name=? OR EXISTS (SELECT 1 FROM json_each(companies.aliases) WHERE json_each.value=?))
+                              LIMIT 1""", (cleaned, cleaned)).fetchone()
+        try:
+            return json.loads(row['payload']) if row else None
+        except ValueError:
+            return None
+
+    def _register_company(self, conn, name):
+        """证据 / 岗位落库时登记其公司主体，口径与 resolve_company 一致：名字或别名已经指向一个
+        已绑信用代码的实体就原样返回、不写行。
+
+        2026-12-11 批次 6 连带修：此前这里无条件按裸名 upsert——主体确认后每存一条证据（包括每次
+        报告重算落的本地信号）就重建一行同名裸名实体，生产库里 3 组「同名双行」由此而来，
+        合并多少次都会被下一次存证写回来。没绑码的照旧登记裸名（错合并比漏登记更糟，不做变体合并）。"""
+        cleaned = self.normalise_name(name)
+        if not cleaned:
+            return None
+        return self._bound_entity_by_name(conn, cleaned) or self._upsert_company(conn, name)
+
     def _upsert_company(self, conn, name, credit_code='', aliases=()):
         """resolve_company 的身份与合并逻辑，跑在调用方已打开的连接里（落库事务内登记主体时用）。"""
         cleaned = self.normalise_name(name)
@@ -2947,6 +2995,14 @@ class Repository:
             if primary_id not in rows or secondary_id not in rows:
                 raise ValueError('公司主体不存在或已被合并')
             primary, secondary = rows[primary_id], rows[secondary_id]
+            # 信用代码是身份，而合并只留主名这一行（2026-12-11）：两家绑了不同代码 = 两个法人
+            # （子公司 / 关联公司），并了就丢掉一个用户确认过的主体；有码方被并进裸名同理。
+            # 两种都在这唯一的落库入口拒绝，手动合并 / 对调 / 建议合并都绕不过。
+            if primary['credit_code'] and secondary['credit_code'] and primary['credit_code'] != secondary['credit_code']:
+                raise ValueError(f'「{primary["name"]}」与「{secondary["name"]}」登记了不同的统一社会信用代码，'
+                                 '不是同一主体；子公司 / 关联公司保持隔离，不合并')
+            if secondary['credit_code'] and not primary['credit_code']:
+                raise ValueError(f'「{secondary["name"]}」已登记统一社会信用代码，必须由它做主名（代码才是身份）')
             entity = json.loads(primary['payload'])
             try:
                 absorbed = json.loads(secondary['aliases'] or '[]')
@@ -2990,11 +3046,14 @@ class Repository:
             reborn = self._upsert_company(conn, cleaned)
         return reborn
 
-    def add_merge_proposal(self, name_a, name_b, reason):
+    def add_merge_proposal(self, name_a, name_b, reason, allow_same_name=False):
         """登记一对合并候选（pending）。同一对（任一方向）出现过任何状态就跳过：pending/accepted
-        不重复提，dismissed 的也不重提——用户明确忽略过的一对，下一轮扫描再弹出来只是打扰。"""
+        不重复提，dismissed 的也不重提——用户明确忽略过的一对，下一轮扫描再弹出来只是打扰。
+
+        allow_same_name（2026-12-11 批次 6）：两边名字相同的一对默认拒收（防自合并）；主体确认会留下
+        「裸名行 + 代码行」两行同名实体，把它们并回去的建议是合法的，扫描显式放开这一种。"""
         a, b = self.normalise_name(name_a), self.normalise_name(name_b)
-        if not a or not b or a == b:
+        if not a or not b or (a == b and not allow_same_name):
             return None
         with self.connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
