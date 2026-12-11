@@ -126,7 +126,18 @@ class RunRegistry:
                 after_register(handle)
             if start_payload is not None:
                 handle.push('start', start_payload(handle))
-        thread = threading.Thread(target=target, args=(handle, *args), daemon=True)
+        # contextvar 不跨线程（2026-12-11，D1 同类）：在提交线程取生效配置全典，带到工作线程重新挂载。
+        # 不带的话，经注册表起线程的 run 管理器在请求线程里发起时读不到设置中心绑定的渠道，
+        # 只剩环境变量兜底——空窗叙事/触达话术/简历优化三个管理器因此静默退回规则版或报「尚未配置」。
+        # 管理器自己的 use_config(ModelSettings(...).effective()) 照旧生效（内层覆盖、退出还原）。
+        from .settings import get_active_configs, use_config
+        config = get_active_configs()
+
+        def run():
+            with use_config(config):
+                target(handle, *args)
+
+        thread = threading.Thread(target=run, daemon=True)
         handle.thread = thread
         thread.start()
         return handle, False

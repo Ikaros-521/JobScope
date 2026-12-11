@@ -39,8 +39,12 @@ class OutreachManager:
 
     def _execute(self, handle, kind):
         from .outreach import generate
+        from .settings import ModelSettings, use_config
         try:
-            version = generate(self.repo, handle.job_id, kind)
+            # worker 线程收不到请求线程的模型配置（contextvar 不跨线程）：显式绑定，否则设置中心
+            # 绑定的抽取渠道在这里读不到，话术永远退规则模板（2026-12-11，D1 同类）。
+            with use_config(ModelSettings(self.repo).effective()):
+                version = generate(self.repo, handle.job_id, kind)
             handle.push('done', dict(version=version))
         except ValueError as exc:
             logger.warning('触达话术生成失败 job=%s：%s', handle.job_id, exc)

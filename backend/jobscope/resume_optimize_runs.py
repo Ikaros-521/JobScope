@@ -38,8 +38,12 @@ class ResumeOptimizeManager:
 
     def _execute(self, handle, payload):
         from .resume_workshop import optimize_and_save
+        from .settings import ModelSettings, use_config
         try:
-            version = optimize_and_save(self.repo, payload)
+            # worker 线程收不到请求线程的模型配置（contextvar 不跨线程）：显式绑定，否则设置中心
+            # 已绑定的分析渠道在这里读不到，优化一律报「尚未配置分析模型」（2026-12-11，D1 同类）。
+            with use_config(ModelSettings(self.repo).effective()):
+                version = optimize_and_save(self.repo, payload)
             handle.push('done', dict(version=version))
         except ValueError as exc:
             logger.warning('简历定向优化失败：%s', exc)

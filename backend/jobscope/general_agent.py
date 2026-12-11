@@ -20,7 +20,7 @@ from .extensions import ExtensionStore, MCPClient, fingerprint, tool_alias, sche
 from .model_transport import (ContextOverflowError, OutputLimitError, OverloadedError,
                               RateLimitError, learned_cap, output_budget, tool_turn, stream_turn)
 from .repository import Repository, now
-from .settings import AGENT_LIMIT_DEFAULTS, SystemSettingsStore, get_model_config
+from .settings import AGENT_LIMIT_DEFAULTS, SystemSettingsStore, get_active_configs, get_model_config, use_config
 from .research.index import ResearchIndex
 from .research.providers import EmbeddingProvider
 from .research.query import plan_query, conversation_conditions, condition_context
@@ -1335,10 +1335,14 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
             time.sleep(slice_wait)
             waited += slice_wait
 
-    def _invoke_read(self, state, name, args):
-        """读类内置工具的线程工作体：只读仓库 + 锁保护的共享状态写；返回 (result, started)。"""
+    def _invoke_read(self, state, name, args, configs=None):
+        """读类内置工具的线程工作体：只读仓库 + 锁保护的共享状态写；返回 (result, started)。
+
+        contextvar 不跨线程（D1 同类，2026-12-11）：池线程里重新挂上本轮生效配置，否则
+        project_search / knowledge_search 读不到设置中心绑定的嵌入渠道，混合检索静默降级为纯词法。"""
         started = time.perf_counter()
-        return self._builtin(state, name, args), started
+        with use_config(configs if configs is not None else get_active_configs()):
+            return self._builtin(state, name, args), started
 
     def _take_read_batch(self, state, limits):
         """从队首取一段连续的读类内置工具（≤并行宽度、≤剩余额度）供并行执行；
@@ -1367,8 +1371,10 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         results, errors = {}, {}
         runnable = [job for job in jobs if job[2] is None]
         if runnable:
+            # 在 Agent 线程里取生效配置全典，带进池线程重新挂载（见 _invoke_read）。
+            configs = get_active_configs()
             with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_WIDTH, len(runnable))) as pool:
-                waits = {call['id']: pool.submit(self._invoke_read, state, call['function']['name'], args)
+                waits = {call['id']: pool.submit(self._invoke_read, state, call['function']['name'], args, configs)
                          for call, args, _error in runnable}
             for call_id, future in waits.items():
                 try:

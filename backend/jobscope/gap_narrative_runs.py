@@ -37,9 +37,13 @@ class GapNarrativeManager:
 
     def _execute(self, handle, payload):
         from .gap_narrative import generate
+        from .settings import ModelSettings, use_config
         try:
-            narrative = generate(self.repo, job_id=payload.get('job_id', ''),
-                                 jd_text=payload.get('jd_text', ''), job_title=payload.get('job_title', ''))
+            # worker 线程收不到请求线程的模型配置（contextvar 不跨线程）：显式绑定，否则设置中心
+            # 已绑定的分析渠道在这里读不到，叙事永远退规则骨架（2026-12-11，D1 同类）。
+            with use_config(ModelSettings(self.repo).effective()):
+                narrative = generate(self.repo, job_id=payload.get('job_id', ''),
+                                     jd_text=payload.get('jd_text', ''), job_title=payload.get('job_title', ''))
             handle.push('done', dict(narrative=narrative))
         except ValueError as exc:
             logger.warning('空窗期叙事生成失败：%s', exc)

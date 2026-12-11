@@ -100,6 +100,33 @@ def test_company_research_runs_all_channels_and_isolates_failures(client, stub_c
     assert evidence['total'] >= 1
 
 
+def test_company_research_worker_sees_settings_center_model(client, stub_channels, monkeypatch):
+    """D1 回归（2026-12-11）：worker 线程必须读到设置中心绑定的模型。contextvar 不跨线程，
+    修复前线程里只剩环境变量兜底 → AI 行业判断与材料抽取被静默跳过（生产 75 次「未配置模型，跳过」）。"""
+    import httpx
+    import json
+    assert client.put('/api/settings/models', json={'llm': dict(
+        mode='remote', url='https://fixture.example/v1', model='fixture', protocol='openai')}).status_code == 200
+    seen = []
+
+    def post(self, url, **kwargs):
+        user = kwargs['json']['messages'][-1]['content']
+        extracting = '"rules"' in user  # 材料抽取的载荷带规则表；行业判断的载荷带材料
+        seen.append('extract' if extracting else 'industry')
+        body = {'signals': []} if extracting else {
+            'industry': '通信设备', 'trend': '上行', 'summary': '通信设备行业需求保持增长。', 'basis': '依据已存材料中的经营范围。'}
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(body, ensure_ascii=False)}}]},
+                              request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(httpx.Client, 'post', post)
+    tasks = client.post('/api/company-research', json={'company': '海宁辰曦科技有限公司'}).json()['tasks']
+    finals = {task['source']: wait_task(client, task['id']) for task in tasks}
+    assert finals['signal_llm_industry']['status'] == 'completed'
+    assert finals['reliability_extract']['status'] == 'completed'
+    assert sorted(seen) == ['extract', 'industry']
+    assert finals['reliability_compute']['status'] == 'completed'
+
+
 def test_company_research_rejects_blank_company(client):
     assert client.post('/api/company-research', json={'company': ''}).status_code == 422
     assert client.post('/api/company-research', json={'company': '  '}).status_code == 422
@@ -279,11 +306,17 @@ def test_research_runs_only_selected_channels(client, stub_channels):
     assert [task['source'] for task in bare] == ['reliability_extract', 'reliability_compute']
     assert wait_task(client, bare[-1]['id'])['status'] == 'completed'
 
-    # 不传 channels = 默认全渠道（一键完备/横评行为不变）。
+    # 不传 channels = 默认全渠道（一键完备/横评行为不变）。等 worker 收尾再离开用例：
+    # 线程比用例活得久的话，stub 一拆它后半段就 import 到真模块（2026-12-11：这里每跑一次
+    # 全量就真开一个 Chrome 去做企查查快查，进程永久遗留）。
     default = client.post('/api/company-research', json=dict(company='甲公司', signal_sources=[])).json()['tasks']
     assert [task['source'] for task in default if not task['source'].startswith('signal_')
             and task['source'] not in ('reliability_extract', 'reliability_compute')] == \
         ['cninfo', 'qcc', 'tyc', 'boss', 'zhaopin', '51job', 'liepin']
+    assert wait_task(client, default[-1]['id'])['status'] == 'completed'
+    finals = {task['source']: wait_task(client, task['id']) for task in default}
+    # 快查走的是桩（qcc 正常、tyc 抛错），不是真浏览器。
+    assert finals['qcc']['status'] == 'completed' and finals['tyc']['status'] == 'failed'
 
 
 def test_research_rejects_unknown_channel_before_creating_tasks(client, monkeypatch):

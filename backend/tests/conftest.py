@@ -21,6 +21,27 @@ _previous_auto_sync = os.environ.get('JOBSCOPE_DISABLE_AUTO_SYNC')
 os.environ['JOBSCOPE_DISABLE_AUTO_SYNC'] = '1'
 
 
+class _NoRealBrowser:
+    """pytest 会话级的浏览器总闸（2026-12-11）：任何路径实例化 DrissionPage 的 Chromium 都立即报错。
+
+    起因：异步端点的 worker 线程比用例活得久，用例的 stub 一拆，线程后半段就 import 到真模块——
+    test_research_runs_only_selected_channels 因此每跑一次全量就真开一个 Chrome（企查查首页 + 真实
+    快查），进程还永久遗留。逐个用例打桩拦不住这种竞态，只能在驱动边界上全会话封死；需要浏览器
+    行为的用例照旧 monkeypatch('DrissionPage.Chromium', 假实现)，撤掉后回到本闸。"""
+
+    def __init__(self, *args, **kwargs):
+        raise RuntimeError('pytest 禁止启动或连接真实浏览器：需要浏览器行为的用例请打桩')
+
+
+try:
+    import DrissionPage as _drission
+except Exception:  # 未装可选依赖的机器上本来就起不了浏览器
+    _drission = None
+_real_chromium = getattr(_drission, 'Chromium', None)
+if _drission is not None:
+    _drission.Chromium = _NoRealBrowser
+
+
 @pytest.fixture(autouse=True)
 def _stub_memory_extraction(monkeypatch):
     """对话记忆提取默认打桩为空（2026-11-25）：chat_runs 每轮成功后都会尝试提取，而
@@ -32,6 +53,8 @@ def _stub_memory_extraction(monkeypatch):
 
 def pytest_sessionfinish(session, exitstatus):
     _import_data.cleanup()
+    if _drission is not None:
+        _drission.Chromium = _real_chromium
     if _previous_data_dir is None:
         os.environ.pop('JOBSCOPE_DATA_DIR', None)
     else:

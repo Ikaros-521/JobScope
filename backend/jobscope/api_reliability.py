@@ -95,6 +95,20 @@ def register(app, repo, data_dir):
             repo.update_task(task)
 
         def worker():
+            # 请求线程的模型配置不跨线程（contextvar）：worker 必须显式绑定，否则线程里只剩环境变量
+            # 兜底（mode=disabled），AI 行业判断 / 舆情提炼 / 材料抽取会被静默跳过（2026-12-11 D1：
+            # 设置中心绑定的渠道对这条主路径自 11-11 起从未生效）。
+            from .settings import ModelSettings, environment, use_config
+            try:
+                config = ModelSettings(repo).effective()
+            except Exception:
+                # 读不出配置也不让任务悬在「进行中」：按线程级兜底（环境变量）继续，模型步骤如实 skipped。
+                logger.exception('读取模型配置失败，一键调研按环境变量兜底继续：「%s」', company)
+                config = environment()
+            with use_config(config):
+                run_pipeline()
+
+        def run_pipeline():
             logger.info('一键调研开始：「%s」渠道=%s 信号源=%s 待补JD=%s',
                         company, ','.join(plan), ','.join(selected) or '无', len(detail_ids) if detail_task else 0)
             try:
