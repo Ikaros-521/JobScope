@@ -28,6 +28,7 @@ import { MAX_COMPANIES } from "./compareSelectionStore";
 import {
   SignalSourceChoices,
   SignalTaskResults,
+  isTaskIncomplete,
   useSignalSourceSelection,
 } from "./SignalSources";
 
@@ -449,11 +450,9 @@ export function EvidenceWorkspace({
       );
       setResearchTasks(results);
       // identity_pending 是宁缺毋滥的待确认闸门：同名多主体没确认前不落数据，它有
-      // 自己的「去快查确认」入口，不算进失败红 toast（口径同横评页）。
-      const failed = results.filter(
-        (task) =>
-          !["completed", "success", "identity_pending"].includes(task.status),
-      );
+      // 自己的「去快查确认」入口，不算进失败红 toast（口径同横评页）。skipped 是按
+      // 规则主动不执行（未配置模型等），同理不算——口径见 SignalSources.isTaskIncomplete。
+      const failed = results.filter((task) => isTaskIncomplete(task.status));
       await Promise.all([load(pageRef.current), refreshMetadata()]);
       setRailTick((tick) => tick + 1);
       toast(

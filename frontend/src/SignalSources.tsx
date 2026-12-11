@@ -67,6 +67,16 @@ const ATTENTION_STATUSES = new Set([
   "degraded",
   "identity_pending",
 ]);
+// 批量检索收尾 toast 的「未完整完成」口径（2026-12-11 定）：skipped 是按规则主动不执行
+// （未配置模型跳过自动抽取、样本不足闸门、manual_only 未勾），不是渠道故障——算进红 toast
+// 会让用户去找一个不存在的错误（「涂鸦智能」轮：唯一非 completed 就是 reliability_extract
+// 的 skipped「未配置模型」）。跳过原因仍在逐来源列表里如实展示。单源采集页的
+// ATTENTION_STATUSES 口径不同（用户点名要该来源，跳过也要当场说），两者各自独立。
+export function isTaskIncomplete(status: string): boolean {
+  return !["completed", "success", "identity_pending", "skipped"].includes(
+    status,
+  );
+}
 
 // 产出评价材料（web_review 证据）的社交来源：结果行给「查看评价材料」直达按钮，
 // 跳公司资料库锁主体选「自述」组——采集提示说「原文见资料库」，没有按钮用户找不到。
