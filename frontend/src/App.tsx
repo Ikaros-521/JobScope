@@ -284,7 +284,7 @@ export default function App() {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [chatNavigation, setChatNavigation] =
     useState<ConversationNavigation | null>(null);
-  // 全局对话的预填指令（如求职参考的「让 Agent 协同补齐」、资料库导入）：token 保证同一段指令可
+  // 全局对话的预填指令（如收藏页「问 Agent」、资料库导入）：token 保证同一段指令可
   // 重复触发；newSession 让这类任务入口先落到全新会话，不混进用户上次停留的旧会话。工作区应用后
   // 回调置空，避免用户之后每次进入全局对话都被这段旧指令重新打断。
   const [chatPrompt, setChatPrompt] = useState<{
@@ -839,7 +839,6 @@ export default function App() {
             }}
             onOpenCompanyChat={openCompanyChat}
             onOpenLibrary={openLibrary}
-            onOpenGlobalAgent={openGlobalAgent}
             onOpenCompare={() => setView("compare")}
             onOpenKnowledge={() => setView("knowledge")}
             onOpenResume={() => setView("resume")}

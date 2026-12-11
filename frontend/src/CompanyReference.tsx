@@ -10,6 +10,7 @@ import type {
 } from "./api";
 import { toast } from "./toast";
 import { addCompareCompany } from "./compareSelectionStore";
+import type { ResearchProgress } from "./researchWatch";
 import { SignalCollector, signalStatusNames } from "./SignalSources";
 
 // 措辞只能来自后端 wording.py 的模板：这个组件只排版，不替公司写任何结论。
@@ -530,7 +531,8 @@ export function CompanyReference({
   onSignalBusy,
   onSignalCollected,
   onConfigureSources,
-  onAgentCollect,
+  onAutoCollect,
+  progress,
   onConfirmIdentity,
   onOpenLibrary,
 }: {
@@ -552,8 +554,12 @@ export function CompanyReference({
     history: ReliabilityHistory | null,
   ) => void;
   onConfigureSources: () => void;
-  // 把「按缺口补齐」的指令交给全局对话的 Agent：跳转 + 预填由外层（App）完成。
-  onAgentCollect?: (prompt: string) => void;
+  // 「一键补齐」走确定性的后台管线（多平台检索 → 快查 → 补 JD → 信号 → 抽取 → 重算），由宿主接到
+  // 岗位页那条一键完备上。缺口不再交给全局对话的 Agent 去编排（同一条模板指令要 4~9 分钟，
+  // 2026-12-11 易用性批次 4 杠杆 C）；开放式问题走旁边的「公司对话」。
+  onAutoCollect?: () => void;
+  // 标星 / 设状态触发的后台补齐进度（批次 4 D）：有值时面板常驻一条，全部步骤到终态后由宿主刷新报告。
+  progress?: ResearchProgress | null;
   // identity_pending（同名多主体待确认）的引导回调：宿主带用户去快查页确认主体。
   onConfirmIdentity?: (company: string) => void;
   // 社交评价材料的直达回调：采集完成跳「公司资料库」锁主体选「自述」组。
@@ -577,29 +583,10 @@ export function CompanyReference({
         map[rule] = Boolean(map[rule]) || item.ready;
     return map;
   }, [sources]);
-  // 暂不出分的维度清单 + 给 Agent 的预填指令：缺口文案取各维度第一条 missing（去掉规则名前缀）。
+  // 暂不出分的维度清单：每个维度自带缺口与补法（文案取各维度第一条 missing）。
   const unscored = (report?.dimensions ?? []).filter(
     (item) => item.score === null,
   );
-  const agentPrompt = unscored.length
-    ? [
-        `请帮我补齐「${company}」的求职参考数据。当前 ${unscored.length} 个维度暂不出分，缺口如下：`,
-        ...unscored.map((item) => {
-          const reason = (item.missing[0] || "尚无来源")
-            .replace(/^[a-z_]+（/, "")
-            .replace(/）$/, "");
-          const channel = (DIMENSION_CHANNELS[item.dimension] || "").replace(
-            "补法：",
-            "",
-          );
-          return `- ${item.label}：${reason}${channel ? "；" + channel : ""}`;
-        }),
-        "请先用 company_profile 看缺口，再按需依次执行：collect_jobs 采集该公司岗位 → job_deep_read 补完整 JD → " +
-          "signal_collect 逐免费来源（jobscope_jobs/aiqicha_web/qcc_web/tyc_web）→ signal_extract 抽取 → reliability_refresh 重算。",
-        "每步如实汇报：遇到 needs_login/needs_verification 停下来告诉我怎么处理（不重试不绕过）；" +
-          "结束后说明哪些维度仍缺、还缺什么口径。分数保持「主观参考」口径。",
-      ].join("\n")
-    : "";
   const gapActionHandler = (kind: "local" | "extract" | "material") => {
     if (kind === "local") onCoverage();
     else if (kind === "extract") onExtract();
@@ -688,7 +675,21 @@ export function CompanyReference({
         </p>
       ) : null}
 
-      {/* 暂不出分必须自带原因与补法（用户反馈：只写「暂不出分」像哑谜）；Agent 入口把整份缺口交给全局对话协同补齐。 */}
+      {progress ? (
+        <p className="reliability-action" role="status">
+          <span className="reliability-action-status">后台补齐中</span>
+          <span>
+            求职参考正在后台补齐：{progress.done}/{progress.total} 步完成
+            {progress.queued
+              ? `，${progress.queued} 步在排队等浏览器（位次见顶栏「浏览器队列」）`
+              : ""}
+            ；全部完成后自动刷新，先看到的这一版按已保存的材料算。
+          </span>
+        </p>
+      ) : null}
+
+      {/* 暂不出分必须自带原因与补法（用户反馈：只写「暂不出分」像哑谜）；补齐动作就地给：确定性的一键管线，
+          不再让用户把整份缺口交给 Agent 去编排。 */}
       {unscored.length > 0 && report ? (
         <div className="reliability-coach">
           <div>
@@ -712,14 +713,15 @@ export function CompanyReference({
               })}
             </ul>
           </div>
-          {onAgentCollect ? (
+          {onAutoCollect ? (
             <button
               type="button"
               className="button secondary small"
               disabled={Boolean(busy)}
-              onClick={() => onAgentCollect(agentPrompt)}
+              onClick={onAutoCollect}
+              title="后台依次跑：多平台检索岗位与公告 → 快查公开页 → 补读完整职责 → 采集已启用的信号源 → 抽取材料数字 → 重算报告。通常 1~2 分钟，进度见提示与「数据与采集 → 任务记录」；遇到登录 / 人工验证会如实标出，不会绕过"
             >
-              让 Agent 协同补齐
+              一键补齐
             </button>
           ) : null}
         </div>

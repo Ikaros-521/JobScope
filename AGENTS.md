@@ -103,6 +103,22 @@
    次数上限，否则正常排队会被界面报成「等待超时」）。守卫：`tests/test_browser_queue.py`
    （AST 扫绕过队列直接抢会话锁）、`tests/test_frontend_style.py`（轮询任务必须带预算）。
 
+7. **模板意图走确定性管线；事件触发的后台作业必须带闸**（2026-12-11 定规）：
+   - 能用确定性后台管线做完的事，不许做成「拼一段模板指令交给 Agent 去编排」——求职参考的
+     缺口入口此前就是这样（生产 5 次同模板指令各 4~9 分钟、同一公司被问 3 次，而岗位页那条
+     一键完备 1~2 分钟做完）。Agent 只接开放式问题。守卫：`tests/test_frontend_style.py`
+     （参考面板里不许再出现模板指令）。
+   - 岗位进入管理篮子（标星 / 设管线状态 / 捕获篮确认入库 / Boss 收藏与投递同步 / Agent 收藏）
+     的副作用统一走 `predigest.digest_tracked_jobs`（评估 + 补齐求职参考），不许在路由里另起
+     一套；补齐与手动「一键完备」是同一份编排（`research_pipeline.start_company_research`）。
+   - 会自动访问外部站点的后台作业必须带四道闸，缺一不可：设置开关、在途去重、新鲜度、限速
+     （参照 `predigest.py`）；新鲜度按「任务记录」判而不是按报告时间——自动路径会先用手头材料
+     把报告算一遍，报告刚更新不等于外部检索做过。
+   - 后台作业的任务清单随响应回给前端（如 `PATCH /api/jobs` 的 `research_tasks`），界面据此跟
+     进度（`researchWatch.watchResearchTasks`，轮询走 `taskPollBudget`），别让用户去任务记录里翻。
+   - pytest 里给岗位加星的路径很多：会话总闸 `JOBSCOPE_DISABLE_AUTO_RESEARCH` 在 conftest 恒为 1，
+     要验证真实流程的用例摘掉它（`monkeypatch.delenv`）并等 worker 收尾。
+
 ## 后台 run + SSE 实施规范（新增生成功能照此执行）
 
 上一节的落地契约，参照实现 `analyze_runs.py` / `interview_runs.py` / `prep_plan_runs.py`（同一套

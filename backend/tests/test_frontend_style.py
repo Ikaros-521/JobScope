@@ -7,6 +7,7 @@
 - 任务轮询预算：浏览器作业先排队再执行，轮询循环的次数上限不许把排队时间算进去（2026-12-11）。
 - 弹窗 / 请求走统一外壳：原生弹窗、绕过 api.ts 的直接 fetch、手写 .modal-backdrop 都会绕开
   错误归一、焦点与 Esc 约定（2026-12-11 批次 3）。
+- 模板意图走确定性管线：求职参考面板的缺口不许再拼成模板指令交给 Agent 编排（2026-12-11 批次 4）。
 """
 from pathlib import Path
 import re
@@ -102,3 +103,23 @@ def test_dialogs_and_requests_go_through_the_shared_layers():
             if name != 'BaseModal.tsx' and 'modal-backdrop' in line:
                 offenders.append(f'{name}:{lineno} 手写弹窗遮罩（应走 BaseModal / ConfirmDialog）')
     assert not offenders, '弹窗 / 请求绕过了统一外壳：\n' + '\n'.join(offenders)
+
+
+def test_reference_gaps_use_the_deterministic_pipeline():
+    """模板意图走确定性管线（2026-12-11 易用性批次 4 杠杆 C）。
+
+    求职参考面板的缺口入口此前把整份缺口拼成一段模板指令交给全局对话的 Agent 去编排：
+    生产里 5 次同模板指令各跑 4~9 分钟、同一公司被问 3 次。同样的活岗位页那条「一键完备」
+    后台管线 1~2 分钟做完。面板里不许再出现这条模板指令；补齐入口必须接到确定性管线上；
+    开放式问题走旁边的「公司对话」。"""
+    panel = (ROOT / 'CompanyReference.tsx').read_text(encoding='utf-8')
+    stale = [text for text in ('请帮我补齐「', 'signal_collect 逐免费来源', '让 Agent 协同补齐',
+                               'reliability_refresh 重算') if text in panel]
+    assert not stale, '求职参考面板又把缺口交回给 Agent 编排：' + '、'.join(stale)
+    assert 'onAutoCollect' in panel, '缺口引导块缺确定性的一键补齐入口'
+    host = (ROOT / 'JobResearch.tsx').read_text(encoding='utf-8')
+    assert 'onAutoCollect={() => void collectCompany()}' in host, '一键补齐必须接到岗位页那条一键完备上'
+    assert 'onAgentCollect' not in host and 'onOpenGlobalAgent' not in host, '岗位研究不再需要带模板跳全局对话'
+    # 一键完备任务的轮询只留一份：手动、一键补齐、标星后的后台补齐共用 researchWatch。
+    watcher = (ROOT / 'researchWatch.ts').read_text(encoding='utf-8')
+    assert 'taskPollBudget(' in watcher and 'isQueuedTask(' in watcher

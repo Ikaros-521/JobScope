@@ -38,7 +38,9 @@ def test_plain_and_interested_jobs_become_applied_with_real_time(repo):
     plain = make_job(repo, 'syncPlain001')
     interested = make_job(repo, 'syncInterest1', status='interested')
     outcome = repo.sync_applied([(plain['id'], APPLIED), (interested['id'], APPLIED)])
-    assert outcome == {'changed': 2, 'kept': 0, 'archived': 0, 'events': 2}
+    # changed_ids：本次新标成已投递的岗位（批次 4 预消化只对它们发起）。
+    assert outcome == {'changed': 2, 'kept': 0, 'archived': 0, 'events': 2,
+                       'changed_ids': [plain['id'], interested['id']]}
     for job_id in (plain['id'], interested['id']):
         job = repo.job(job_id)
         assert job['pipeline_status'] == 'applied' and job['starred'] is True
@@ -58,7 +60,7 @@ def test_later_stages_keep_status_but_get_backfilled_event(repo):
     offer = make_job(repo, 'syncOffer0001', status='offer')
     archived = make_job(repo, 'syncArchived01', status='archived')
     outcome = repo.sync_applied([(job['id'], APPLIED) for job in (interviewing, offer, archived)])
-    assert outcome == {'changed': 0, 'kept': 2, 'archived': 1, 'events': 3}
+    assert outcome == {'changed': 0, 'kept': 2, 'archived': 1, 'events': 3, 'changed_ids': []}
     assert repo.job(interviewing['id'])['pipeline_status'] == 'interviewing'
     assert repo.job(offer['id'])['pipeline_status'] == 'offer'
     assert repo.job(archived['id'])['pipeline_status'] == 'archived'
@@ -76,14 +78,14 @@ def test_existing_applied_event_aligns_to_platform_time_and_stays_idempotent(rep
     job = make_job(repo, 'syncManual001', status='applied')
     assert events_of(repo, job['id'])[0]['created_at'] != APPLIED
     first = repo.sync_applied([(job['id'], APPLIED)])
-    assert first == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 1}
+    assert first == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 1, 'changed_ids': []}
     assert [(e['from_status'], e['created_at']) for e in events_of(repo, job['id'])] == [('', APPLIED)]
     assert repo.job(job['id'])['pipeline_status_changed_at'] != APPLIED  # 已是已投递：状态位不动
     again = repo.sync_applied([(job['id'], APPLIED)])
     assert again['events'] == 0 and len(events_of(repo, job['id'])) == 1
     # 平台没给时刻（DOM 兜底通道）：不拿「现在」去改写已有事件。
     third = repo.sync_applied([(job['id'], '')])
-    assert third == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 0}
+    assert third == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 0, 'changed_ids': []}
     assert events_of(repo, job['id'])[0]['created_at'] == APPLIED
 
 
@@ -93,7 +95,7 @@ def test_unknown_time_and_unknown_jobs_are_safe(repo):
     # 不存在的岗位静默跳过；非法/未来时刻按现在记，且不拿「现在」去改写已有事件。
     outcome = repo.sync_applied([('J-missing0000000000000000', APPLIED), (job['id'], 'not-a-date'),
                                  (job['id'], '2099-01-01T00:00:00+00:00')])
-    assert outcome == {'changed': 1, 'kept': 1, 'archived': 0, 'events': 1}
+    assert outcome == {'changed': 1, 'kept': 1, 'archived': 0, 'events': 1, 'changed_ids': [job['id']]}
     assert datetime.fromisoformat(repo.job(job['id'])['applied_at']) >= before
     assert events_of(repo, 'J-missing0000000000000000') == []
 

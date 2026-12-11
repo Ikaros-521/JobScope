@@ -1145,8 +1145,9 @@ class Repository:
             row = conn.execute("SELECT payload FROM tasks WHERE id=?", (task_id,)).fetchone()
         return json.loads(row["payload"]) if row else None
 
-    def create_task(self, source, query):
-        task = dict(id="T-" + uuid.uuid4().hex, source=source, query=query, status="running", message="采集中", created_at=now(), count=0)
+    def create_task(self, source, query, **extra):
+        # extra：落在任务体上的附加标记（如自动预消化的 auto=True），不影响既有读取方。
+        task = dict(id="T-" + uuid.uuid4().hex, source=source, query=query, status="running", message="采集中", created_at=now(), count=0, **extra)
         self.update_task(task)
         return task
 
@@ -1164,6 +1165,68 @@ class Repository:
     def tasks(self):
         with self.connection() as conn:
             return [json.loads(row[0]) for row in conn.execute("SELECT payload FROM tasks ORDER BY rowid DESC LIMIT 100")]
+
+    def active_task_count(self, query):
+        """同一关键词（公司名）下在途（running / pending）的任务数。
+
+        自动预消化的去重闸（2026-12-11 批次 4）：这家公司已有检索 / 信号任务在跑或排队，
+        就不再起第二批。重启遗留的 running 任务由启动清扫标为中断，不会把去重闸永久堵死。"""
+        with self.connection() as conn:
+            return conn.execute("SELECT count(*) FROM tasks WHERE json_extract(payload,'$.query')=? "
+                                "AND json_extract(payload,'$.status') IN ('running','pending')", (query,)).fetchone()[0]
+
+    def count_auto_research_since(self, prefix):
+        """某时间前缀（UTC，小时 'YYYY-MM-DDTHH' 或日期 'YYYY-MM-DD'）以来自动预消化发起的
+        一键完备批次数——每批恰有一条带 auto 标记的重算任务，按它计数。与 count_reports_since
+        同一口径：护栏防的是触发洪水，不是精确配额。"""
+        with self.connection() as conn:
+            # tasks 表只有 id / payload 两列，时间戳在任务体里。
+            return conn.execute("SELECT count(*) FROM tasks WHERE json_extract(payload,'$.auto')=1 "
+                                "AND json_extract(payload,'$.source')='reliability_compute' "
+                                "AND substr(json_extract(payload,'$.created_at'),1,?)>=?",
+                                (len(prefix), prefix)).fetchone()[0]
+
+    def auto_research_in_flight(self):
+        """在途（重算任务还在 running）的自动预消化批次数：补位循环同一时刻只放一批。"""
+        with self.connection() as conn:
+            return conn.execute("SELECT count(*) FROM tasks WHERE json_extract(payload,'$.auto')=1 "
+                                "AND json_extract(payload,'$.source')='reliability_compute' "
+                                "AND json_extract(payload,'$.status')='running'").fetchone()[0]
+
+    def researched_companies_since(self, completed_since, failed_since=''):
+        """近期检索过的公司名集合——自动预消化的新鲜度口径。
+
+        completed_since（ISO，UTC）以来跑完过一键完备（重算任务 completed，手动 / 自动发起都算）的
+        公司算新鲜；failed_since 以来失败过的也算近期试过（给失败一个短冷却，免得一家注定失败的
+        公司每个补位周期都被重试、白白占用限速额度）。按任务判而不是按报告的 computed_at：自动
+        路径会先用手头材料把报告算一遍，报告刚更新不等于外部检索做过。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT json_extract(payload,'$.query') AS company, json_extract(payload,'$.status') AS status, "
+                "json_extract(payload,'$.created_at') AS created_at FROM tasks "
+                "WHERE json_extract(payload,'$.source')='reliability_compute' "
+                "AND json_extract(payload,'$.created_at')>=?", (min(completed_since, failed_since),)).fetchall()
+        fresh = set()
+        for row in rows:
+            if (row['status'] == 'completed' and row['created_at'] >= completed_since) or \
+                    (row['status'] == 'failed' and failed_since and row['created_at'] >= failed_since):
+                fresh.add(str(row['company'] or '').strip())
+        return fresh
+
+    def starred_companies(self, skip=frozenset()):
+        """管理篮子（已收藏；给管线状态会自动收藏）里的公司名，最近更新的在前；skip 里的不返回。
+        去重标记的重复项不算。自动预消化的补位查询：篮子里还有哪些公司的参考没备好。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT json_extract(payload,'$.company') AS company, max(updated_at) AS touched "
+                "FROM jobs WHERE json_extract(payload,'$.duplicate_of') IS NULL "
+                "AND json_extract(payload,'$.starred')=1 GROUP BY json_extract(payload,'$.company')").fetchall()
+        order = {}
+        for row in rows:
+            name = str(row['company'] or '').strip()
+            if name and name not in skip:
+                order[name] = max(order.get(name, ''), row['touched'] or '')
+        return [name for name, _ in sorted(order.items(), key=lambda item: item[1], reverse=True)]
 
     @staticmethod
     def _job_filters(q='', location='', source='', salary_min=None, salary_max=None, starred=False, pipeline_status=''):
@@ -1305,6 +1368,7 @@ class Repository:
         不走 save_job：那是整包覆盖；状态回填只改状态位，档案正文、跟进信息与证据快照原样保留。
         """
         changed = kept = archived = events = 0
+        changed_ids = []
         # 整批单事务（2026-11-28 审计 P1-5）：同步一批投递记录原子落库，中断不留半批。
         with self.connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -1324,6 +1388,7 @@ class Repository:
                         item['starred'] = True
                         item['starred_at'] = now()
                     changed += 1
+                    changed_ids.append(job_id)
                 elif previous == 'archived':
                     archived += 1
                 else:
@@ -1341,7 +1406,10 @@ class Repository:
                 item['updated_at'] = now()
                 conn.execute('UPDATE jobs SET payload=?, updated_at=? WHERE id=?',
                              (json.dumps(item, ensure_ascii=False), item['updated_at'], job_id))
-        return {'changed': changed, 'kept': kept, 'archived': archived, 'events': events}
+        # changed_ids：本次新标成已投递的岗位——「已投递即补齐求职参考」只对这批触发，
+        # 状态没动的（已是已投递 / 更后阶段）不重复发起（2026-12-11 批次 4）。
+        return {'changed': changed, 'kept': kept, 'archived': archived, 'events': events,
+                'changed_ids': changed_ids}
 
     def delete_jobs(self, ids):
         """连同岗位的专属证据、报告与岗位对话一并删除；多岗位共享的公司证据保留。"""

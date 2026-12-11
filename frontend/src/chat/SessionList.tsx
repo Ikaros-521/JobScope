@@ -28,10 +28,10 @@ export function SessionList({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  // 会话过滤（批次 3 D11）：任务入口（协同补齐等）自动落会话后列表易被淹没，
+  // 会话过滤（批次 3 D11）：任务入口（资料库导入、「问 Agent」等）自动落会话后列表易被淹没，
   // 标题/预览子串即时过滤，无高亮无排序——找会话比管理会话高频。
   const [filter, setFilter] = useState("");
-  // 任务会话归组（批次 3）：origin='task' 的会话（协同补齐等任务入口创建）折叠到底部
+  // 任务会话归组（批次 3）：origin='task' 的会话（资料库导入、「问 Agent」等任务入口创建）折叠到底部
   // 「任务会话」组，默认收起；搜索时两组合并平铺——找会话时分组反而碍事。
   const [taskOpen, setTaskOpen] = useState(false);
   const needle = filter.trim().toLowerCase();

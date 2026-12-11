@@ -159,8 +159,8 @@ NO_MODEL_WORKERS = {
     ('main.py', 'POST /api/company/lookup::worker'): '企查查/天眼查公开页快查，调用链无模型调用',
     ('main.py', 'POST /api/jobs/{job_id}/detail::worker'): '单岗完整 JD 读取，调用链无模型调用',
     ('main.py', 'POST /api/browser/details::worker'): '完整 JD 批量补采，调用链无模型调用',
-    ('main.py', 'POST /api/import/boss/favorites::worker'): 'Boss 收藏导入（浏览器 + 落库），模型步骤由各自 run 线程绑定',
-    ('main.py', 'POST /api/import/boss/applied::worker'): 'Boss 已投递同步（浏览器 + 落库），调用链无模型调用',
+    ('main.py', 'POST /api/import/boss/favorites::worker'): 'Boss 收藏导入（浏览器 + 落库）；确认入库收尾的评估 / 预消化（predigest）只排任务并起各自的线程，模型步骤在那两个线程里各自绑定',
+    ('main.py', 'POST /api/import/boss/applied::worker'): 'Boss 已投递同步（浏览器 + 落库）；同步收尾的预消化（predigest）只排任务并起各自的线程，模型步骤在那两个线程里各自绑定',
     ('main.py', 'POST /api/asr/install::worker'): '安装可选依赖 pip，调用链无模型调用',
     ('main.py', 'POST /api/asr/models/{size}/download::worker'): '下载 ASR 模型文件，调用链无模型调用',
     ('main.py', 'POST /api/tts/install::worker'): '安装可选依赖 pip，调用链无模型调用',
@@ -171,7 +171,8 @@ NO_MODEL_WORKERS = {
 # 路由之外的启动点：不在请求上下文里。登记前逐个核对调用链（静态可达性分析）无模型调用。
 OFF_REQUEST_LAUNCHERS = {
     ('backup.py', 'BackupScheduler.start::self._loop'): '每日备份循环，调用链无模型调用',
-    ('sync_schedule.py', 'SyncScheduler.start::self._loop'): 'Boss 已投递定时同步，调用链无模型调用',
+    ('sync_schedule.py', 'SyncScheduler.start::self._loop'): 'Boss 已投递定时同步；同步收尾的预消化（predigest）只排任务并起各自的线程，模型步骤在那两个线程里各自绑定',
+    ('predigest.py', 'AutoResearch.start::self._loop'): '自动补齐参考的补位循环：只按限速起一键完备线程（research_pipeline 的 worker 自带 use_config），循环本身无模型调用',
     ('browser.py', '_ensure_reaper::_reader_reaper_loop'): '只读浏览器会话回收循环，调用链无模型调用',
     ('boss_import.py', 'browse_start::_browse_worker'): '捕获篮页面浏览，调用链无模型调用',
     ('extensions.py', '_MCPSession.__init__::self._run'): 'MCP 子进程/HTTP 客户端循环，调用链无模型调用',

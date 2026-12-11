@@ -516,6 +516,9 @@ export type Task = {
   candidates?: ExperienceCandidate[];
   result_status?: string;
   log?: string;
+  // 自动预消化标记（2026-12-11 批次 4）：由「标星 / 已投递即补齐参考」在后台发起的任务（采集记录里
+  // 据此标出「自动补齐」，与用户手动发起的区分）。
+  auto?: boolean;
   // 排队位（2026-12-11 易用性批次 2）：浏览器忙时作业先排队，running 期间带位次、轮到执行即清掉；
   // updated_at 每次落盘都盖（后端 2026-12-11 起补齐），终态任务的 updated_at − created_at 即耗时。
   queue_position?: number;
@@ -807,6 +810,9 @@ export type SystemSettings = {
   auto_prune_enabled: boolean;
   // 标星即评估（2026-12-06 批次 2 D2）：新收藏岗位自动后台起评估 run（默认开）。
   auto_analyze_on_star: boolean;
+  // 标星即补齐求职参考（2026-12-11 批次 4 D）：新收藏 / 新标记已投递的岗位，后台自动为这家公司
+  // 跑一遍一键完备（本地层先算、浏览器步骤排队；每小时 6 家、每天 30 家，7 天内不重复）。
+  auto_research_on_star: boolean;
   // 面经 ASR（2026-11-29）：faster-whisper 档位（可选依赖，设置中心安装）与媒体保留。
   asr_model: "tiny" | "base" | "small" | "medium";
   experience_keep_media: boolean;
@@ -843,7 +849,7 @@ export type ConversationSummary = {
   permission_mode: PermissionMode;
   // ''=跟随渠道默认档；非空=本会话显式选定的推理档位键。
   reasoning_level: string;
-  // 会话来源（批次 3 会话任务归组）：'task'=「让 Agent 协同补齐」等任务入口创建；''=普通对话。
+  // 会话来源（批次 3 会话任务归组）：'task'=资料库导入、「问 Agent」等任务入口创建；''=普通对话。
   origin: string;
   updated_at: string;
   message_count: number;
@@ -1145,6 +1151,15 @@ export function getCompanyLayers(
 }
 // 岗位收藏与反查：PATCH 支持部分字段（starred 显式 false = 取消收藏）；批量反查 ids 与完整JD补采共用一条任务管道。
 // 跟进信息（2026-11-18）：pipeline_note '' 清空、pipeline_due 'YYYY-MM-DD' 或 '' 清空，均不影响管线状态。
+export type PatchJobsResult = {
+  updated: number;
+  // auto_analysis_started（批次 2 D2）：本次标星触发后台评估 run 的数量（开关关闭时恒 0）。
+  auto_analysis_started?: number;
+  // 标星即补齐求职参考（批次 4 D）：auto_research_started = 本次在后台起跑的公司数；
+  // research_tasks = 这些补齐任务的清单（随响应返回，参考面板据此跟进度，不用再去采集记录里翻）。
+  auto_research_started?: number;
+  research_tasks?: Task[];
+};
 export function patchJobs(
   ids: string[],
   patch: {
@@ -1159,8 +1174,7 @@ export function patchJobs(
     pipeline_track?: "main" | "shift" | "";
   },
 ) {
-  // auto_analysis_started（批次 2 D2）：本次标星触发后台评估 run 的数量（开关关闭时恒 0）。
-  return api<{ updated: number; auto_analysis_started?: number }>("/jobs", {
+  return api<PatchJobsResult>("/jobs", {
     method: "PATCH",
     body: JSON.stringify({ ids, ...patch }),
   });

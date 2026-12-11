@@ -126,6 +126,7 @@ function BackupPanel() {
   const [autoDaily, setAutoDaily] = useState<boolean | null>(null);
   const [autoPrune, setAutoPrune] = useState<boolean | null>(null);
   const [autoAnalyze, setAutoAnalyze] = useState<boolean | null>(null);
+  const [autoResearch, setAutoResearch] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
   const [pendingRestore, setPendingRestore] = useState<{ file: File } | null>(
     null,
@@ -143,6 +144,12 @@ function BackupPanel() {
       setAutoDaily(settings.backup_auto_daily);
       setAutoPrune(settings.auto_prune_enabled);
       setAutoAnalyze(settings.auto_analyze_on_star);
+      // 后端还没重启（不认识这个键）时为 null：开关置灰，而不是显示成「关」让人去点、再吃一个 422。
+      setAutoResearch(
+        typeof settings.auto_research_on_star === "boolean"
+          ? settings.auto_research_on_star
+          : null,
+      );
     } catch {
       /* 设置读取失败不阻塞备份面板 */
     }
@@ -179,6 +186,12 @@ function BackupPanel() {
     const previous = autoAnalyze;
     setAutoAnalyze(next);
     void toggleSetting({ auto_analyze_on_star: next }, () => setAutoAnalyze(previous));
+  }
+
+  function toggleAutoResearch(next: boolean) {
+    const previous = autoResearch;
+    setAutoResearch(next);
+    void toggleSetting({ auto_research_on_star: next }, () => setAutoResearch(previous));
   }
 
   function backupNow() {
@@ -285,6 +298,19 @@ function BackupPanel() {
               onChange={(event) => void toggleAutoAnalyze(event.target.checked)}
             />
             标星即评估（收藏后自动出适配分）
+          </label>
+          <label
+            className="body-small muted"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            title="新收藏、新标记已投递的岗位，后台自动为这家公司补齐求职参考（多平台检索、快查公开页、信号采集后重算）；打开详情时参考已经在。本地层先算、浏览器步骤排队；每小时最多 6 家、每天 30 家，7 天内检索过的公司不重复访问外部站点。关闭后退回手动「一键完备」"
+          >
+            <input
+              type="checkbox"
+              checked={autoResearch === true}
+              disabled={autoResearch === null || Boolean(busy)}
+              onChange={(event) => void toggleAutoResearch(event.target.checked)}
+            />
+            标星即补齐求职参考（后台自动备好）
           </label>
           <button
             type="button"

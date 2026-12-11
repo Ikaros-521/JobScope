@@ -22,6 +22,9 @@ const DEFAULTS: SystemSettings = {
   auto_prune_enabled: true,
   // 标星即评估（批次 2 D2）：默认开，可在设置中心关闭。
   auto_analyze_on_star: true,
+  // 标星即补齐求职参考（批次 4 D）：默认开。保存时发的是服务器返回的整份设置（见 updateSystemSettings），
+  // 所以这里的默认值不会在后端还没重启时被硬塞进请求。
+  auto_research_on_star: true,
   asr_model: "small",
   experience_keep_media: false,
   tts_engine: "edge-tts",

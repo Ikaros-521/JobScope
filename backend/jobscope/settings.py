@@ -89,6 +89,10 @@ class SystemSettingsInput(BaseModel):
     # 标星即评估（2026-12-06 批次 2 D2）：新收藏的岗位自动后台起评估 run。
     # 仅完整 JD + 已绑定分析模型才触发，每日上限 20 份（analyze_runs.AUTO_ANALYZE_DAILY_CAP）。
     auto_analyze_on_star: bool = True
+    # 标星即补齐求职参考（2026-12-11 易用性批次 4 杠杆 D）：新收藏 / 新标记已投递的岗位，
+    # 后台自动为这家公司跑一遍一键完备（本地层先算，浏览器步骤排队）。受 predigest 的小时 / 日
+    # 上限与去重闸约束。
+    auto_research_on_star: bool = True
     # 面经 ASR（2026-11-29）：faster-whisper 档位与媒体保留。ASR 本体是可选依赖
     # （设置中心一键安装），档位只在转写时生效；媒体默认转写成功即删，轻量化。
     asr_model: Literal['tiny', 'base', 'small', 'medium'] = 'small'
@@ -660,6 +664,7 @@ class SystemSettingsStore:
                       market_source='official', agent_fallback_channel='', chat_memory_enabled=True,
                       chat_auto_compress=True, backup_auto_daily=True, auto_prune_enabled=True,
                       auto_analyze_on_star=True,
+                      auto_research_on_star=True,
                       asr_model='small', experience_keep_media=False,
                       tts_engine='edge-tts', tts_voice='zh-CN-XiaoxiaoNeural', tts_rate='+0%')
         with self.repo.connection() as conn:
@@ -700,6 +705,8 @@ class SystemSettingsStore:
                          ('auto_prune_enabled', json.dumps(bool(data.auto_prune_enabled))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('auto_analyze_on_star', json.dumps(bool(data.auto_analyze_on_star))))
+            conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
+                         ('auto_research_on_star', json.dumps(bool(data.auto_research_on_star))))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',
                          ('asr_model', json.dumps(data.asr_model)))
             conn.execute('INSERT OR REPLACE INTO system_settings VALUES (?,?)',

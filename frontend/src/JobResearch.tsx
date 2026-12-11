@@ -14,7 +14,6 @@ import {
   startReliabilityBackfill,
   startAnalyzeBackfill,
   cancelBackfill,
-  isQueuedTask,
   taskPollBudget,
 } from "./api";
 import type {
@@ -33,6 +32,8 @@ import { CityInput } from "./CityInput";
 import type { SavedLocation } from "./CityInput";
 import { Button, Empty, External, LoadError } from "./ui";
 import { CompanyReference } from "./CompanyReference";
+import { trackedFeedback, watchResearchTasks } from "./researchWatch";
+import type { ResearchProgress, ResearchWatchResult } from "./researchWatch";
 import { ManualJobDescription } from "./ManualJobDescription";
 import { JobCard } from "./JobCard";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
@@ -83,7 +84,6 @@ export function JobResearch({
   onOpenSources,
   onOpenCompanyChat,
   onOpenLibrary,
-  onOpenGlobalAgent,
   onOpenCompare,
   onOpenKnowledge,
   onOpenResume,
@@ -123,7 +123,6 @@ export function JobResearch({
   onOpenSources: (tab: SourcesTab, prefillCompany?: string) => void;
   onOpenCompanyChat: (company: string) => void;
   onOpenLibrary: (company: string) => void;
-  onOpenGlobalAgent: (prompt: string) => void;
   onOpenCompare: () => void;
   onOpenKnowledge: () => void;
   onOpenResume: () => void;
@@ -458,65 +457,38 @@ export function JobResearch({
       const started = await startCompanyResearch(company);
       // 一键完备的进度聚合到一条常驻提示：每完成一步更新计数，失败的步骤单独弹出原因。
       // 浏览器被别的作业占着时若干步会先排队，提示里带一句「几步在排队」，不让用户以为卡死。
-      let done = 0;
-      const queued = new Set<string>();
-      const announce = () => {
-        dismissToast(progress);
-        progress = toast(
-          `一键完备「${company}」：${done}/${started.tasks.length} 步完成` +
-            (queued.size
-              ? `，${queued.size} 步在排队等浏览器（位次见顶栏「浏览器队列」）`
-              : ""),
-          "notice",
-          true,
-        );
-      };
-      const noteQueue = (id: string, isQueued: boolean) => {
-        if (isQueued === queued.has(id)) return;
-        if (isQueued) queued.add(id);
-        else queued.delete(id);
-        announce();
-      };
+      // 轮询本体在 researchWatch（与标星后的后台补齐共用同一份）。
       let progress = toast(
         `一键完备「${company}」：0/${started.tasks.length} 步完成`,
         "notice",
         true,
       );
+      let result: ResearchWatchResult | null = null;
       try {
-        await Promise.all(
-          started.tasks.map(async (initial) => {
-            // 排队等浏览器的轮次不计入 300 轮上限（taskPollBudget）：那是正常排队，不是超时。
-            const budget = taskPollBudget(300);
-            let latest: Task | null = null;
-            while (budget.tick(latest)) {
-              await new Promise((resolve) =>
-                setTimeout(resolve, budget.delay(latest, 2000)),
-              );
-              const { task } = await getTask(initial.id);
-              latest = task;
-              if (isQueuedTask(task)) {
-                noteQueue(initial.id, true);
-                continue;
-              }
-              noteQueue(initial.id, false);
-              if (task.status !== "running" && task.status !== "pending") {
-                done += 1;
-                announce();
-                const name = sourceNames[task.source] || task.source;
-                if (!taskSucceeded(task) && task.status !== "skipped")
-                  failedTaskToast(task, name);
-                return;
-              }
-            }
-            toast(
-              `${sourceNames[initial.source] || initial.source}：等待超时，请到采集记录查看`,
-              "error",
-            );
-          }),
-        );
+        result = await watchResearchTasks(started.tasks, (value) => {
+          dismissToast(progress);
+          progress = toast(
+            `一键完备「${company}」：${value.done}/${value.total} 步完成` +
+              (value.queued
+                ? `，${value.queued} 步在排队等浏览器（位次见顶栏「浏览器队列」）`
+                : ""),
+            "notice",
+            true,
+          );
+        });
+        for (const task of result.finals) {
+          const name = sourceNames[task.source] || task.source;
+          if (!taskSucceeded(task) && task.status !== "skipped")
+            failedTaskToast(task, name);
+        }
+        for (const task of result.unfinished)
+          toast(
+            `${sourceNames[task.source] || task.source}：等待超时，请到采集记录查看`,
+            "error",
+          );
       } finally {
         dismissToast(progress);
-        if (done >= started.tasks.length)
+        if (result && result.progress.done >= result.progress.total)
           toast(`一键完备完成，求职参考已按最新材料重算。`, "notice", false);
         await Promise.all([
           job.id === activeJobId.current
@@ -802,6 +774,33 @@ export function JobResearch({
       toast((err as Error).message, "error");
     }
   }
+  // 标星 / 设状态触发的后台补齐（批次 4 D）：参考面板常驻一条进度，全部步骤到终态后刷新参考。
+  // 令牌防止换一批任务后旧循环回写；进度按岗位记，只在对应岗位的详情里显示。
+  const researchWatch = useRef(0);
+  const [researchProgress, setResearchProgress] = useState<
+    (ResearchProgress & { jobId: string }) | null
+  >(null);
+  function followResearch(
+    jobId: string,
+    tasks: { id: string; source: string }[],
+  ) {
+    const token = ++researchWatch.current;
+    setResearchProgress({ jobId, done: 0, total: tasks.length, queued: 0 });
+    void watchResearchTasks(tasks, (value) => {
+      if (researchWatch.current === token)
+        setResearchProgress({ jobId, ...value });
+    })
+      .then(async () => {
+        if (researchWatch.current !== token) return;
+        setResearchProgress(null);
+        if (activeJobId.current === jobId) await loadDetail(jobId);
+        void refreshMetadata();
+      })
+      .catch(() => {
+        // 读不到任务记录（后端断连等）：进度条撤掉；恢复后 useBackendReload 会重读详情。
+        if (researchWatch.current === token) setResearchProgress(null);
+      });
+  }
   // 星标切换：本地先改列表/详情状态再刷角标，PATCH 很快，无需整页重载。
   async function toggleStar(item: Job) {
     await perform("star", async () => {
@@ -825,10 +824,13 @@ export function JobResearch({
           : current,
       );
       void refreshFavorites();
-      // 标星即提示（批次 2 D2）：toast 带一键评估动作（后端开关打开时 star 钩子已自动起 run，
-      // 这里再点会命中同一注册表 reused，不会重复跑）。
+      // 标星即提示（批次 2 D2 + 批次 4 D）：后端起了评估 / 补齐参考就如实说（没起不提）；toast 带
+      // 一键评估动作（后端开关打开时 star 钩子已自动起 run，这里再点会命中同一注册表 reused，
+      // 不会重复跑）。
       toast(
-        starred ? "已收藏，可在收藏夹反查与横评" : "已取消收藏",
+        starred
+          ? trackedFeedback(result, "已收藏，可在收藏夹反查与横评")
+          : "已取消收藏",
         "notice",
         false,
         starred && !needsFullJd(item)
@@ -839,6 +841,9 @@ export function JobResearch({
             }
           : undefined,
       );
+      // 详情正开着这家岗位：补齐任务在参考面板里跟进度，全部到终态后刷新参考。
+      if (starred && result.research_tasks?.length)
+        followResearch(item.id, result.research_tasks);
     });
   }
 
@@ -850,7 +855,7 @@ export function JobResearch({
       "interested" | "applied" | "interviewing" | "offer" | "archived" | "",
   ) {
     await perform("pipeline", async () => {
-      await patchJobs([item.id], { pipeline_status: value });
+      const result = await patchJobs([item.id], { pipeline_status: value });
       const local = value
         ? {
             pipeline_status: value as Job["pipeline_status"],
@@ -869,7 +874,15 @@ export function JobResearch({
           : current,
       );
       void refreshFavorites();
-      toast(value ? `已标记为「${PIPELINE_NAMES[value]}」` : "已移出管线");
+      // 设状态会自动收藏：后端因此起了补齐参考就如实说（批次 4 D）。
+      toast(
+        trackedFeedback(
+          result,
+          value ? `已标记为「${PIPELINE_NAMES[value]}」` : "已移出管线",
+        ),
+      );
+      if (value && value !== "archived" && result.research_tasks?.length)
+        followResearch(item.id, result.research_tasks);
     });
   }
 
@@ -910,12 +923,19 @@ export function JobResearch({
   }
   async function setStarredSelected(starred: boolean) {
     await perform("star-batch", async () => {
-      const result = await patchJobs([...selectedIds], { starred });
-      toast(`${starred ? "已收藏" : "已取消收藏"} ${result.updated} 份岗位`);
+      const ids = [...selectedIds];
+      const result = await patchJobs(ids, { starred });
+      toast(trackedFeedback(result, `${starred ? "已收藏" : "已取消收藏"} ${result.updated} 份岗位`));
       setSelectedIds(new Set());
       await loadJobs(undefined, jobsInfo.page);
       if (selectedId) await loadDetail(selectedId);
       void refreshFavorites();
+      // 批量收藏触发的补齐：进度挂在「当前选中的那一份」上（没选中就挂第一份），详情切到它才显示。
+      if (starred && result.research_tasks?.length)
+        followResearch(
+          selectedId && ids.includes(selectedId) ? selectedId : ids[0],
+          result.research_tasks,
+        );
     });
   }
   function openJobChat() {
@@ -1947,7 +1967,12 @@ export function JobResearch({
                               void refreshMetadata();
                             }}
                             onConfigureSources={() => onOpenSources("catalog")}
-                            onAgentCollect={onOpenGlobalAgent}
+                            onAutoCollect={() => void collectCompany()}
+                            progress={
+                              researchProgress?.jobId === job.id
+                                ? researchProgress
+                                : null
+                            }
                             onConfirmIdentity={(name) =>
                               onOpenSources("lookup", name)
                             }

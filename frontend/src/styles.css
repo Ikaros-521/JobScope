@@ -2594,7 +2594,7 @@ b {
   color: var(--muted);
   line-height: 1.5;
 }
-/* Agent 协同补齐引导块：左清单右入口。 */
+/* 暂不出分引导块：左清单右入口（一键补齐）。 */
 .reliability-coach {
   display: flex;
   align-items: center;

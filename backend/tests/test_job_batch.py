@@ -81,7 +81,9 @@ def test_batch_update_patches_fields_and_keeps_identity(client):
     job = repo.save_job(make_job(salary='面议', location='北京-朝阳区'), 'boss')
     evidence_before = len(repo.job(job['id'])['evidence_ids'])
     response = client.patch('/api/jobs', json={'ids': [job['id']], 'location': '北京', 'salary': '15-25K', 'tags': ['薪资已核实', '优先']})
-    assert response.status_code == 200 and response.json() == {'updated': 1, 'auto_analysis_started': 0}
+    assert response.status_code == 200 and response.json() == {
+        # 批量编辑字段不是「进入管理篮子」：评估 / 补齐参考的副作用计数恒为 0（批次 4）。
+        'updated': 1, 'auto_analysis_started': 0, 'auto_research_started': 0, 'research_tasks': []}
     item = repo.job(job['id'])
     assert item['id'] == job['id']
     assert item['location'] == '北京'
@@ -112,7 +114,8 @@ def test_batch_update_validates_payload(client):
     assert client.patch('/api/jobs', json={'ids': [f'J-{i}' for i in range(1001)], 'location': '北京'}).status_code == 422
     # extra=forbid：JD、链接、公司名等不在批量编辑范围内。
     assert client.patch('/api/jobs', json={'ids': ['J-x'], 'description': '改描述'}).status_code == 422
-    assert client.patch('/api/jobs', json={'ids': ['J-x']}).json() == {'updated': 0, 'auto_analysis_started': 0}
+    assert client.patch('/api/jobs', json={'ids': ['J-x']}).json() == {
+        'updated': 0, 'auto_analysis_started': 0, 'auto_research_started': 0, 'research_tasks': []}
 
 
 def test_batch_delete_cascades_but_keeps_shared_evidence(client):
@@ -152,7 +155,8 @@ def test_batch_delete_clears_foreign_key_children_and_research_index(client):
     一删就 FOREIGN KEY constraint failed，batch-delete 直接 500。"""
     repo = client.app.state.repo
     job = repo.save_job(make_job(title='管线岗位'), 'boss')
-    assert client.patch('/api/jobs', json={'ids': [job['id']], 'pipeline_status': 'applied'}).json() == {'updated': 1, 'auto_analysis_started': 0}
+    assert client.patch('/api/jobs', json={'ids': [job['id']], 'pipeline_status': 'applied'}).json() == {
+        'updated': 1, 'auto_analysis_started': 0, 'auto_research_started': 0, 'research_tasks': []}
     repo.save_override(job['id'], 'digest-1', 'ok', '面试验证过这条要求')
     repo.save_outreach_version(job['id'], 'greeting', '您好，看到岗位很匹配…', 'model')
     with sqlite3.connect(repo.path) as conn:

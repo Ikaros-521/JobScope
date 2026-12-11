@@ -334,18 +334,23 @@ def confirm(repo, ids=None, auto_star=False):
     saved = [repo.save_job(_to_job(entry), 'boss') for entry in selected.values()]
     for entry, job in zip(selected.values(), saved):
         persist_company_statement(repo, job, entry.get('company_evidence'))
-    auto_started = 0
+    # 本次新进入管理篮子的岗位：加了星的、以及按投递记录新标成已投递的（后者会自动收藏）。
+    tracked = []
     if auto_star:
         starred_ids = [job['id'] for job in saved]
         repo.update_jobs(starred_ids, {'starred': True})
-        # 标星即评估（2026-12-11 D2）：此前钩子只挂在 PATCH /api/jobs，收藏同步「确认入库并加星」
-        # 绕过了它——最主要的标星路径从不触发自动评估。
-        from .analyze_runs import auto_analyze_for_stars
-        auto_started = auto_analyze_for_stars(repo, starred_ids)
+        tracked += starred_ids
     applied = sum(1 for entry in selected.values() if 'applied_at' in entry)
     if applied:
-        repo.sync_applied([(job['id'], entry.get('applied_at') or '')
-                           for entry, job in zip(selected.values(), saved) if 'applied_at' in entry])
+        outcome = repo.sync_applied([(job['id'], entry.get('applied_at') or '')
+                                     for entry, job in zip(selected.values(), saved) if 'applied_at' in entry])
+        tracked += outcome['changed_ids']
+    # 岗位进入管理篮子的副作用（标星即评估 2026-12-11 D2；标星 / 已投递即补齐求职参考 批次 4）：
+    # 此前评估钩子只挂在 PATCH /api/jobs，收藏同步「确认入库并加星」绕过了它——最主要的标星路径
+    # 从不触发自动评估；只走投递记录通道（不勾加星）入库的岗位更是连钩子都没有。
+    from .predigest import digest_tracked_jobs
+    digest = digest_tracked_jobs(repo, tracked)
+    auto_started, auto_research = digest['analysis'], digest['research']
     with _basket_lock:
         store = _store(repo.data_dir)
         for key in selected:
@@ -357,8 +362,11 @@ def confirm(repo, ids=None, auto_star=False):
     tail = '详情已随导入读取，可直接评估' if complete else '可继续「补全详情」读取完整 JD'
     if auto_started:
         tail += f'；{auto_started} 个的评估适配已在后台开始（约 1–2 分钟）'
+    if auto_research:
+        tail += f'；{auto_research} 家公司的求职参考正在后台补齐（进度见「数据与采集 → 任务记录」）'
     applied_note = f'，其中 {applied} 条按 Boss 投递记录标记为已投递' if applied else ''
     return {'status': 'ok', 'imported': len(saved), 'jobs': saved, 'auto_analysis_started': auto_started,
+            'auto_research_started': auto_research,
             'message': f'已导入 {len(saved)} 条 Boss 岗位{applied_note}；重复岗位自动归并，{tail}。'}
 
 
@@ -1133,6 +1141,11 @@ def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None, wa
             in_library = [record for record in records.values() if job_id_for(record['external_id']) in known]
             fresh = [record for record in records.values() if job_id_for(record['external_id']) not in known]
             result = repo.sync_applied([(job_id_for(record['external_id']), record['applied_at']) for record in in_library])
+            # 已投递即预消化（2026-12-11 批次 4）：本次新标成已投递的岗位进入了管理篮子，评估与
+            # 求职参考在后台备好；状态没动的（已是已投递 / 更后阶段）不重复发起。只排任务不起
+            # 浏览器，不占当前这轮会话——补齐的浏览器步骤自己领号排队。
+            from .predigest import digest_tracked_jobs
+            digest = digest_tracked_jobs(repo, result['changed_ids'])
             added = basket_add(fresh, data_dir=data_dir)['added'] if fresh else 0
             source_note = '投递时间取自 Boss 记录' if all(record['applied_at'] for record in records.values()) \
                 else '未取到 Boss 投递时间的按同步时间记'
@@ -1146,6 +1159,13 @@ def import_applied(repo, task, data_dir=None, max_pages=10, should_stop=None, wa
                 parts.append(f'库里 {len(in_library)} 条：{detail}')
             if fresh:
                 parts.append(f'{len(fresh)} 条不在库，已入捕获篮（确认入库时标记已投递）')
+            if digest['analysis'] or digest['research']:
+                started = []
+                if digest['analysis']:
+                    started.append(f'评估适配 {digest["analysis"]} 个')
+                if digest['research']:
+                    started.append(f'补齐求职参考 {digest["research"]} 家')
+                parts.append('后台已开始：' + '、'.join(started) + '（进度见「数据与采集 → 任务记录」）')
             logger.info('投递记录同步完成：共=%s 库内=%s 回填=%s 入篮=%s 通道=%s 截断=%s',
                         len(records), len(in_library), result, added, transport, known_more)
             outcome = {'status': 'completed', 'truncated': known_more,

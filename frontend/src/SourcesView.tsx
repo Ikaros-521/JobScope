@@ -641,7 +641,11 @@ export function SourcesView({
                     <tr key={task.id}>
                       <td data-label="查询 / 来源">
                         <strong>{task.query || "未指定"}</strong>
-                        <small>{sourceNames[task.source] || task.source}</small>
+                        <small>
+                          {sourceNames[task.source] || task.source}
+                          {/* 标星 / 已投递触发的后台补齐（批次 4）：标明是自动发起的，用户没点过也能认出来历。 */}
+                          {task.auto ? " · 自动补齐" : ""}
+                        </small>
                       </td>
                       <td data-label="状态">
                         <Badge value={task.status} />

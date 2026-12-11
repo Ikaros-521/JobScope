@@ -97,7 +97,7 @@ export function ChatWorkspace({
   // 基础模式引导（2026-12-04，仅全局欢迎态）：无模型时直达不依赖模型的工作区与配置刷新
   onBasicNavigate?: (target: BasicModeTarget) => void;
   onModelConfigured?: () => Promise<void>;
-  // 外部（如求职参考的「让 Agent 协同补齐」按钮）带来的预填指令：token 变化时写入输入框一次，
+  // 外部（如收藏页「问 Agent」、资料库导入）带来的预填指令：token 变化时写入输入框一次，
   // 不覆盖用户随后手动改动；只在输入框为空时应用，避免打断正在编辑的内容。应用后回调消费，
   // 避免之后每次进入工作区都被同一段指令顶出来；newSession 的入口先落到全新会话再预填——
   // 否则指令会写进用户上次停留的旧会话，看起来像功能失灵。

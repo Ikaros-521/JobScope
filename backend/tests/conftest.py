@@ -19,6 +19,11 @@ os.environ['JOBSCOPE_DATA_DIR'] = str(Path(_import_data.name).resolve())
 # 定时同步调度线程的总闸：用例里打开「自动同步」也只验证设置读写，绝不起线程去拉浏览器。
 _previous_auto_sync = os.environ.get('JOBSCOPE_DISABLE_AUTO_SYNC')
 os.environ['JOBSCOPE_DISABLE_AUTO_SYNC'] = '1'
+# 标星 / 已投递即补齐求职参考的总闸（2026-12-11 批次 4）：它是加星、标已投递的副作用，会为每家
+# 公司在后台起一键完备线程（走真实采集器）。既有用例里加星的路径很多，不闸住就会有线程比用例
+# 活得久、向真实站点发请求。需要真实流程的用例 monkeypatch.delenv 摘掉它。
+_previous_auto_research = os.environ.get('JOBSCOPE_DISABLE_AUTO_RESEARCH')
+os.environ['JOBSCOPE_DISABLE_AUTO_RESEARCH'] = '1'
 
 
 class _NoRealBrowser:
@@ -51,6 +56,19 @@ def _stub_memory_extraction(monkeypatch):
     monkeypatch.setattr(chat_memory, 'complete', lambda *args, **kwargs: ('[]', {}))
 
 
+@pytest.fixture(autouse=True)
+def _no_patents_network(monkeypatch):
+    """专利信号源默认不联网（2026-12-11）：它经本机代理 httpx 直连 Google Patents，不走 connectors
+    桩——跑一键完备管线的用例此前每次都向真实站点发请求，代理不在时每个用例先挂到 20 秒超时。
+    collect() 对取数异常一律降级为 failed，不影响管线其余步骤；需要这条路径的用例
+    （test_reliability_patents）自行打桩 _fetch，后打的桩覆盖本桩。"""
+    from jobscope.reliability import patents
+
+    def refused(url, proxy):
+        raise RuntimeError('pytest 默认不访问 Google Patents：需要这条路径的用例请自行打桩 _fetch')
+    monkeypatch.setattr(patents, '_fetch', refused)
+
+
 def pytest_sessionfinish(session, exitstatus):
     _import_data.cleanup()
     if _drission is not None:
@@ -63,3 +81,7 @@ def pytest_sessionfinish(session, exitstatus):
         os.environ.pop('JOBSCOPE_DISABLE_AUTO_SYNC', None)
     else:
         os.environ['JOBSCOPE_DISABLE_AUTO_SYNC'] = _previous_auto_sync
+    if _previous_auto_research is None:
+        os.environ.pop('JOBSCOPE_DISABLE_AUTO_RESEARCH', None)
+    else:
+        os.environ['JOBSCOPE_DISABLE_AUTO_RESEARCH'] = _previous_auto_research

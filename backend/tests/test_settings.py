@@ -145,7 +145,7 @@ def test_system_settings_defaults_persist_and_clamp(client, tmp_path):
                         'agent_limits': {'max_model_calls': 60, 'max_tool_calls': 50, 'context_characters': 160000, 'max_seconds': 900},
                         'market_source': 'official', 'agent_fallback_channel': '', 'chat_memory_enabled': True,
                         'chat_auto_compress': True, 'backup_auto_daily': True, 'auto_prune_enabled': True,
-                            'auto_analyze_on_star': True,
+                            'auto_analyze_on_star': True, 'auto_research_on_star': True,
                         'asr_model': 'small', 'experience_keep_media': False,
                         'tts_engine': 'edge-tts', 'tts_voice': 'zh-CN-XiaoxiaoNeural', 'tts_rate': '+0%'}
     saved = client.put('/api/settings/system', json={'chat_display_mode': 'sequential', 'show_reasoning': False,

@@ -23,9 +23,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from .analysis import analyze, parse_resume
-from .analyze_runs import AUTO_ANALYZE_DAILY_CAP, AnalyzeManager, auto_analyze_for_stars
+from .analyze_runs import AUTO_ANALYZE_DAILY_CAP, AnalyzeManager
 from .browser_queue import AGENT_WAIT, QUEUE, task_progress
 from .outreach_runs import OutreachManager
+from .predigest import DISABLE_ENV, AutoResearch, digest_tracked_jobs
 from .gap_narrative_runs import GapNarrativeManager
 from .resume_optimize_runs import ResumeOptimizeManager
 from .compress_runs import CompressManager
@@ -111,6 +112,10 @@ def create_app(data_dir=None):
     # 标星即评估的领域入口（analyze_runs.auto_analyze_for_stars）经它取管理器：PATCH 路由、
     # 捕获篮确认加星、Agent favorite_add 三条标星路径共用同一个注册表与复用语义。
     repo.analyze_runs = analyze_runs
+    # 标星 / 已投递即补齐求职参考（2026-12-11 批次 4 杠杆 D）：与上面同一个挂法，
+    # predigest.digest_tracked_jobs 是评估 + 补齐的统一副作用入口；start/stop 是补位循环。
+    auto_research = AutoResearch(repo, data_dir)
+    repo.auto_research = auto_research
     interview_runs = InterviewManager(repo)
     transcript_runs = TranscriptManager(repo)
     experience_runs = ExperienceManager(repo)
@@ -1035,10 +1040,14 @@ def create_app(data_dir=None):
     def batch_update_jobs(data: JobBatchUpdate):
         patch = {key: value for key, value in data.model_dump(exclude_none=True).items() if key != 'ids'}
         updated = repo.update_jobs(data.ids, patch)
-        # 标星即评估（批次 2 D2）：本次确有新标星时后台起 run；数量随响应提示。
-        # 2026-12-11 D2 下沉为领域入口：收藏同步 / Agent 收藏走同一个函数。
-        auto_started = auto_analyze_for_stars(repo, data.ids) if patch.get('starred') is True else 0
-        return {"updated": updated, "auto_analysis_started": auto_started}
+        # 岗位进入管理篮子的副作用（标星即评估 2026-12-11 D2；标星 / 已投递即补齐求职参考 批次 4）：
+        # 本次确有新标星、或给了管线状态（设状态会自动收藏）时后台起跑；数量与补齐任务随响应回给
+        # 前端（参考面板据此显示进度、完成即刷新）。下沉为领域入口后，收藏同步 / 投递同步 / Agent
+        # 收藏走的是同一个函数。
+        tracked = patch.get('starred') is True or patch.get('pipeline_status') not in (None, '', 'archived')
+        digest = digest_tracked_jobs(repo, data.ids) if tracked else dict(analysis=0, research=0, research_tasks=[])
+        return {"updated": updated, "auto_analysis_started": digest['analysis'],
+                "auto_research_started": digest['research'], "research_tasks": digest['research_tasks']}
 
     @app.post("/api/jobs/batch-delete")
     def batch_delete_jobs(data: JobBatchDelete):
@@ -3032,6 +3041,11 @@ def create_app(data_dir=None):
     if backup_scheduler is not None:
         app.on_event('startup')(backup_scheduler.start)
         app.on_event('shutdown')(backup_scheduler.stop)
+
+    # 自动补齐参考的补位循环随应用启停；测试总闸 JOBSCOPE_DISABLE_AUTO_RESEARCH 在 conftest 里恒为 1。
+    if os.environ.get(DISABLE_ENV) != '1':
+        app.on_event('startup')(auto_research.start)
+        app.on_event('shutdown')(auto_research.stop)
 
     return app
 

@@ -42,6 +42,7 @@ import { Icon } from "./Icon";
 import { PipelineFollowEditor } from "./PipelineFollowEditor";
 import { OutreachEditor } from "./OutreachEditor";
 import { analyzeBatch, quickAnalyzeJob } from "./jobs/quickAnalyze";
+import { trackedFeedback } from "./researchWatch";
 import { needsFullJd } from "./jobs/shared";
 
 // 任务状态中文名（局部子集即可；档案页的完整表随来源注册表动态组装，这里不必复用）。
@@ -855,13 +856,11 @@ export function FavoritesView({
       await load();
       onChange();
       if (!item.starred) {
-        // 标星即评估（批次 2 D2）：开关打开时后端已自动起 run，这里只提示；
-        // 开关关闭且未出分时给一键评估动作（点击命中同一注册表，不会重复跑）。
+        // 标星即评估（批次 2 D2）+ 标星即补齐求职参考（批次 4 D）：开关打开时后端已自动起跑，
+        // 这里只如实提示；开关关闭且未出分时给一键评估动作（点击命中同一注册表，不会重复跑）。
         const auto = result.auto_analysis_started || 0;
         toast(
-          auto > 0
-            ? `已收藏，评估已在后台开始（约 1–2 分钟）`
-            : "已收藏，可在收藏夹反查与横评",
+          trackedFeedback(result, "已收藏，可在收藏夹反查与横评"),
           "notice",
           false,
           auto === 0 && !needsFullJd(item)
@@ -1154,13 +1153,17 @@ export function FavoritesView({
                             | "offer"
                             | "archived"
                             | "";
-                          await patchJobs([item.id], {
+                          const result = await patchJobs([item.id], {
                             pipeline_status: value,
                           });
+                          // 设状态会自动收藏：后端因此起了评估 / 补齐参考就如实说（批次 4 D）。
                           toast(
-                            value
-                              ? `已标记为「${PIPELINE_NAMES[value]}」`
-                              : "已移出管线",
+                            trackedFeedback(
+                              result,
+                              value
+                                ? `已标记为「${PIPELINE_NAMES[value]}」`
+                                : "已移出管线",
+                            ),
                           );
                           await load();
                           await loadReview();

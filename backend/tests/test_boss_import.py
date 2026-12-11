@@ -593,7 +593,7 @@ def test_confirm_marks_basket_items_from_applied_records(tmp_path):
     assert '按 Boss 投递记录标记为已投递' in outcome['message']
     # 再同步一次同一条：幂等，不重复落事件。
     again = repo.sync_applied([(job['id'], '2026-11-20T11:15:03+00:00')])
-    assert again == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 0}
+    assert again == {'changed': 0, 'kept': 1, 'archived': 0, 'events': 0, 'changed_ids': []}
 
 
 def test_applied_endpoint_runs_as_background_task(client, tmp_path, monkeypatch):

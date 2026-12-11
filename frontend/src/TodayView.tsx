@@ -17,6 +17,7 @@ import type {
   TodayPlan,
 } from "./api";
 import { toast } from "./toast";
+import { trackedFeedback } from "./researchWatch";
 import { Icon } from "./Icon";
 import { sourceNames } from "./JobCard";
 import { AgentQuickEntry } from "./AgentQuickEntry";
@@ -129,15 +130,24 @@ export function TodayView({
     void patchJobs([item.id], {
       pipeline_status: status as Job["pipeline_status"],
     })
-      .then(() => {
-        toast(`已推进到「${PIPELINE_STATUSES.find((entry) => entry.value === status)?.label || status}」`, "notice", false, {
-          label: "撤销",
-          onClick: () => {
-            void patchJobs([item.id], {
-              pipeline_status: item.status as Job["pipeline_status"],
-            }).then(() => void load());
+      .then((result) => {
+        // 设状态会自动收藏：后端因此起了评估 / 补齐参考就如实说（批次 4 D）。
+        toast(
+          trackedFeedback(
+            result,
+            `已推进到「${PIPELINE_STATUSES.find((entry) => entry.value === status)?.label || status}」`,
+          ),
+          "notice",
+          false,
+          {
+            label: "撤销",
+            onClick: () => {
+              void patchJobs([item.id], {
+                pipeline_status: item.status as Job["pipeline_status"],
+              }).then(() => void load());
+            },
           },
-        });
+        );
         return load();
       })
       .catch((err) => toast((err as Error).message, "error"))
