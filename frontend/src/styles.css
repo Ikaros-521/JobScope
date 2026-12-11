@@ -5534,38 +5534,78 @@ button.today-stat::after {
 }
 /* 整页滚动布局（2026-12-10）：翻页/换筛选后把列表顶带回视野时留 12px 呼吸位（配合
    EvidenceWorkspace.revealListTop）。底部还有一份分页，最后一条资料不再由 :last-child 兜底
-   去掉底边线，改按「最后一个 article」判，避免与底部分页的上边线叠成双线。 */
+   去掉底边线，改按「最后一个 article」判，避免与底部分页的上边线叠成双线。
+   内边距 24→12/16（2026-12-11 紧凑化），与上方控件面板同一节奏。 */
 .evidence-library-list {
+  padding: 12px 16px;
   scroll-margin-top: 12px;
 }
 .evidence-library-list > .library-item:last-of-type {
   border-bottom: 0;
 }
-.evidence-library-list .section-heading {
+/* 头部工具条（2026-12-11 紧凑化）：标题 + 条数说明 + 搜索框一行。原先搜索框上方独占一行
+   label、下方说明在 330px 宽里折两行，面板顶到第一条资料之间共占 245px。 */
+.library-toolbar {
   flex-wrap: wrap;
-  align-items: flex-start;
+  gap: 6px 16px;
+  margin-bottom: 8px;
+}
+.library-toolbar-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.library-toolbar-title .tiny-label {
+  line-height: 1.6;
 }
 .library-search {
-  flex: none;
-  width: min(330px, 100%);
-}
-.library-search .field-label {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 400;
+  flex: 0 1 300px;
+  min-width: 200px;
 }
 .library-search-field {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
 .library-search-field input {
   flex: 1;
   min-width: 0;
 }
-.library-search .tiny-label {
-  margin-top: 8px;
+/* 与下方 680px 断点的「输入框 16px 防 iOS 聚焦缩放」同优先级、位置在前：窄屏字号照旧放大，
+   高度由行高 + 内边距撑出（32px），不写死 height 以免放大后裁字。 */
+.library-search input {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.library-search-field .text-button {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+/* 来源 chips + 分页同排（2026-12-11）：筛选条件与「当前范围 / 翻页」是一件事的两面，各占一行时
+   chips 行下方大片留白。窄屏放不下时分页自动折到下一行。 */
+.library-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.library-filter-row .library-kind-chips {
+  margin: 0;
+}
+.library-filter-row .pagination {
+  margin-left: auto;
+  padding: 0;
+  border-top: 0;
+  gap: 8px;
 }
 .evidence-hit {
   display: block;
@@ -5584,42 +5624,68 @@ mark.search-hit {
   border-radius: 2px;
   padding: 0 2px;
 }
+/* 资料行（2026-12-11 紧凑化；两列主体布局是 2026-12-06 D9）：每条固定两行——标题行 / meta 行，
+   行高、行距、上下留白走 --row-* 变量，主体列与版本切换钮按同一套值对齐标题行。
+   grid 两列（主体列 | 资料区），子元素逐一显式指定 grid-column：此前靠自动落位，带版本副标的
+   条目把资料卡挤进了主体列（见 EvidenceWorkspace.LibraryItem 注释）。 */
 .library-item {
+  --row-line: 22px;
+  --row-gap: 2px;
+  --row-pad: 5px;
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
+  margin: 0 -16px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
-  padding: 20px 0;
+  transition: background 0.15s ease;
 }
-.library-item:last-child {
-  border-bottom: 0;
+.library-item:hover {
+  background: #f8fbf9;
+}
+.library-side {
+  grid-column: 1;
+  /* 版本切换钮列固定预留（没有切换钮的行留空）：列宽随内容变化时，同一个长公司名会在相邻行
+     截得一长一短（带版本钮的行公司格被挤窄 80px）。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, auto);
+  column-gap: 8px;
+  align-items: start;
+  min-width: 0;
+  padding-top: var(--row-pad);
 }
 .library-company {
   display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   color: #525252;
   font-size: 13px;
-  line-height: 1.9;
 }
-.library-company > span:last-child {
-  color: var(--muted);
-  font-size: 12px;
-}
-.library-company-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+/* 主体名过长在行内省略（全文挂 title），不把「加入横评」挤到下一行。 */
+.library-company .company-link {
+  flex: 0 1 auto;
   min-width: 0;
+  padding: 2px 8px;
+  line-height: 18px;
+  border-radius: 6px;
+}
+.library-company .company-link > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .library-compare-add {
   flex: none;
-  padding: 2px 9px;
+  padding: 1px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: none;
   color: #43615a;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 16px;
   cursor: pointer;
 }
 .library-compare-add:hover:not(:disabled) {
@@ -5631,35 +5697,136 @@ mark.search-hit {
   cursor: default;
   border-style: dashed;
 }
-/* 信息源徽章（2026-12-10）：左栏公司名下方的来源 pill，扫一眼区分这条资料从哪来。 */
-.library-source-badge {
-  display: inline-block;
-  margin-top: 4px;
-  padding: 1px 8px;
+/* 版本切换钮（多版本条目才有）：占主体列右侧一格，行盒与标题行等高对齐。 */
+.library-version-toggle {
+  justify-self: start;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: var(--row-line);
+  white-space: nowrap;
+}
+.library-version-toggle:hover {
+  background: var(--accent-soft);
+}
+.library-version-toggle .toggle-sign {
+  transition: transform 0.15s ease;
+}
+.library-version-toggle.open .toggle-sign {
+  transform: rotate(90deg);
+}
+/* 信息源徽章（2026-12-10 用户反馈要区分信息源）：2026-12-11 起起头资料卡的 meta 行——每条都在
+   同一位置（标题下方行首），扫一眼区分这条资料从哪来，不再在主体列独占一行。 */
+.evidence-source-badge {
+  flex: none;
+  max-width: 200px;
+  padding: 1px 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 16px;
   white-space: nowrap;
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.library-item > .evidence-card {
+  grid-column: 2;
+}
 .library-item .evidence-card {
-  margin-bottom: 0;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.library-item .evidence-card summary {
+  padding: var(--row-pad) 0;
+  gap: 10px;
+}
+.library-item .evidence-card strong {
+  font-size: 13px;
+  line-height: var(--row-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library-item .evidence-card .evidence-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--row-gap) 8px;
+  margin-top: var(--row-gap);
+  line-height: var(--row-line);
+}
+.library-item .evidence-card .evidence-meta-line > span:last-child {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library-item .evidence-hit {
+  margin-top: 4px;
+  padding: 4px 10px;
+  line-height: 1.7;
+}
+.library-item .evidence-body {
+  padding: 10px 12px;
+}
+/* 历史版本（展开后）：缩进挂在资料区下方，旧版本卡之间用虚线分隔；降透明度走上方共用规则。 */
+.library-item > .evidence-history {
+  grid-column: 2;
+  margin: 0 0 var(--row-pad);
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.library-item > .evidence-history > .evidence-card + .evidence-card {
+  border-top: 1px dashed var(--line);
+}
+/* 共用规则 .evidence-history summary（给岗位研究页「历史版本」小标题用的 width: fit-content）
+   会连带命中里面旧版本卡的 summary，让旧卡缩成内容宽、右端「+」跟在文字后面——旧结构里一直
+   如此。资料库的旧版本卡与上方主卡同宽对齐。 */
+.library-item .evidence-history summary {
+  width: auto;
+  margin: 0;
 }
 .extraction-action {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  margin-top: 12px;
+}
+.library-item > .extraction-action {
+  grid-column: 2;
+  margin: 0 0 var(--row-pad);
 }
 .extraction-action p {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.9;
+}
+/* 资料库内分页按钮收小一档（桌面）；680px 以下的 44px 触控目标保持（规则在后方断点块里）。 */
+@media (min-width: 681px) {
+  .evidence-library-list .pagination button,
+  .library-item > .extraction-action .button {
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 12px;
+  }
+}
+/* 中窄屏：主体列收窄，版本切换钮换到公司名下方一行，把宽度让给标题。 */
+@media (max-width: 1100px) {
+  .library-item {
+    grid-template-columns: 210px minmax(0, 1fr);
+  }
+  .library-side {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--row-gap);
+  }
+  .library-version-toggle {
+    margin-left: -6px;
+  }
 }
 .modal-backdrop {
   position: fixed;
@@ -6284,7 +6451,7 @@ mark.search-hit {
     font-size: 13px;
   }
   .library-search {
-    width: 100%;
+    flex-basis: 100%;
   }
   .extraction-action {
     flex-direction: column;
@@ -6519,40 +6686,6 @@ mark.search-hit {
 .detail-batch > .tiny-label {
   margin-top: 16px;
 }
-.library-item {
-  display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
-  gap: 16px;
-  padding: 12px;
-  margin: 0 -12px;
-  border-radius: 10px;
-  align-items: start;
-  transition: background 0.15s ease;
-}
-.library-item:hover {
-  background: #f8fbf9;
-}
-.library-company {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
-  padding-top: 8px;
-}
-.library-item .evidence-card {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-}
-.library-item .evidence-card summary {
-  padding: 12px 0;
-}
-.library-item .extraction-action {
-  grid-column: 2;
-}
-.evidence-library-list > .pagination:first-of-type {
-  border-top: 0;
-  padding-top: 0;
-}
 .description-text {
   max-height: 560px;
   overflow-y: auto;
@@ -6667,16 +6800,26 @@ mark.search-hit {
   }
 }
 @media (max-width: 680px) {
+  /* 单列堆叠：主体行（公司名 + 加入横评，版本切换钮换行）在上，资料卡在下。 */
+  .evidence-library-list {
+    padding: 12px;
+  }
   .library-item {
-    grid-template-columns: 1fr;
-    gap: 0;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0 -12px;
+    padding: 0 12px;
   }
-  .library-company {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
+  .library-side {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--row-gap);
   }
-  .library-item .extraction-action {
+  .library-version-toggle {
+    margin-left: -6px;
+    padding: 2px 6px;
+  }
+  .library-item > .evidence-card,
+  .library-item > .evidence-history,
+  .library-item > .extraction-action {
     grid-column: 1;
   }
   .jd-state {

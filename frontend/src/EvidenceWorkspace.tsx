@@ -15,8 +15,12 @@ import type {
   Task,
 } from "./api";
 import { Pagination, emptyPage } from "./Pagination";
-import { EvidenceCard, evidenceSourceNames } from "./EvidenceCard";
-import { groupEvidenceVersions, versionCountLabel } from "./jobs/evidenceVersions";
+import { EvidenceCard } from "./EvidenceCard";
+import {
+  groupEvidenceVersions,
+  versionCountLabel,
+  type EvidenceGroup,
+} from "./jobs/evidenceVersions";
 import { CompanyMerge } from "./CompanyMerge";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { navigateTabs } from "./tabNavigation";
@@ -47,6 +51,102 @@ const CHANNELS_STORAGE_KEY = "jobscope.library-channels-v1";
 // 资料库每页条数（2026-12-10）：一屏内滚时代是 50 条/页（列表自己滚，页长不占页面）；
 // 回到整页滚动后 50 条约 5000px 一页太长，改回适合阅读的 20 条 + 顶部/底部双分页。
 const EVIDENCE_PAGE_SIZE = 20;
+
+// 资料行（2026-12-11 紧凑化）：主体列（公司名 + 加入横评同一行；多版本时右侧跟版本切换钮）+
+// 资料卡两行（标题 / 信息源徽章 + 日期 + 类型）。article 是两列网格，子元素逐一显式指定列——
+// 此前靠自动落位：带「N 个版本」副标的条目有 3~4 个子元素，资料卡被挤进 160px 的公司列、
+// 标题与日期各折两行，右列只剩一行「历史版本」（实测 221px/条，单版本 95px/条）。
+// 历史版本由行内状态控制：切换钮是 <summary> 外的独立按钮（summary 里不放交互元素）。
+function LibraryItem({
+  group,
+  query,
+  busy,
+  extracting,
+  inCompare,
+  onChooseCompany,
+  onJoinCompare,
+  onExtract,
+}: {
+  group: EvidenceGroup;
+  query: string;
+  busy: boolean;
+  extracting: boolean;
+  inCompare: boolean;
+  onChooseCompany: (company: string) => void;
+  onJoinCompare: (company: string) => void;
+  onExtract: (id: string) => Promise<void>;
+}) {
+  const item = group.latest;
+  const { versions } = group;
+  const [historyOpen, setHistoryOpen] = useState(false);
+  return (
+    <article className="library-item">
+      <div className="library-side">
+        <div className="library-company">
+          <button
+            className="company-link"
+            title={item.company || undefined}
+            onClick={() => onChooseCompany(item.company)}
+            aria-label={`与${item.company}对话`}
+          >
+            <span>{item.company || "主体未知"}</span>
+          </button>
+          {item.company.trim() !== "" && (
+            <button
+              type="button"
+              className="library-compare-add"
+              disabled={inCompare}
+              onClick={() => onJoinCompare(item.company)}
+            >
+              {inCompare ? "已加入横评" : "加入横评"}
+            </button>
+          )}
+        </div>
+        {/* 版本合并（批次 3 D9 存量 half）：同名条目只展示最新一张，多版本可展开逐版回看。
+            行上只留「N 个版本」；「最新 M/D」（采集日）收进 title——meta 行显示的是发布时间。 */}
+        {versions.length > 1 && (
+          <button
+            type="button"
+            className={`library-version-toggle${historyOpen ? " open" : ""}`}
+            aria-expanded={historyOpen}
+            title={`${versionCountLabel(versions)}，点击${historyOpen ? "收起" : "展开"}历史版本`}
+            onClick={() => setHistoryOpen((open) => !open)}
+          >
+            <span className="toggle-sign" aria-hidden="true">
+              ▸
+            </span>
+            {versions.length} 个版本
+          </button>
+        )}
+      </div>
+      <EvidenceCard dense evidence={item} query={query} />
+      {historyOpen && versions.length > 1 && (
+        <div className="evidence-history">
+          {versions.slice(1).map((version) => (
+            <EvidenceCard
+              dense
+              key={version.id}
+              evidence={version}
+              query={query}
+            />
+          ))}
+        </div>
+      )}
+      {item.source === "cninfo" && item.kind === "disclosure_metadata" && (
+        <div className="extraction-action">
+          <button
+            className="button secondary small"
+            disabled={busy}
+            onClick={() => void onExtract(item.id)}
+          >
+            {extracting ? <span className="spinner" /> : null}
+            提取报告正文
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}
 
 export function EvidenceWorkspace({
   refreshMetadata,
@@ -497,6 +597,20 @@ export function EvidenceWorkspace({
       onOpenCompare ? { label: "去横评", onClick: onOpenCompare } : undefined,
     );
   }
+  // 公告索引条目的「提取报告正文」（cninfo disclosure_metadata）：提取后重读当前页。
+  function extractReport(id: string) {
+    return run(id, async () => {
+      const result = await post<{
+        pages: number;
+        total_pages: number;
+        truncated: boolean;
+      }>(`/evidence/${encodeURIComponent(id)}/extract`);
+      toast(
+        `已提取 ${result.pages}/${result.total_pages} 页${result.truncated ? "，报告已截断，请核对覆盖范围" : ""}`,
+      );
+      await load(info.page);
+    });
+  }
   const navigationSeen = useRef("");
   useEffect(() => {
     if (
@@ -761,12 +875,25 @@ export function EvidenceWorkspace({
           ref={listRef}
           className={`paper-panel evidence-library-list${itemsLoading && items.length ? " refreshing" : ""}`}
         >
-        <div className="section-heading">
-          <div>
+        {/* 头部工具条（2026-12-11 紧凑化）：标题 + 条数说明 + 搜索框一行，来源 chips + 分页一行。
+            原先搜索框上方独占一行 label、下方说明在 330px 宽里折两行，再加 chips 行与分页行，
+            面板顶到第一条资料之间占 245px。搜索 label 改为仅读屏可见，提示由占位符承担。 */}
+        <div className="section-heading library-toolbar">
+          <div className="library-toolbar-title">
             <h2>全部资料</h2>
+            <p className="tiny-label" aria-live="polite">
+              {filter.q
+                ? `「${filter.q}」命中 ${info.total} 条资料`
+                : groups
+                  ? // 页头数字与下方列表同一作用域（2026-12-10）：筛了公司 groups 就是该公司的
+                    // 三组分解（后端随 company 参数），不筛是全库口径——与今日概览对账。
+                    // 说明紧挨 h2，未筛公司时不再重复「全部资料」四字。
+                    `${filter.company ? `「${filter.company}」资料 ` : ""}${groups.total.toLocaleString()} 条：岗位快照 ${groups.job_posting.toLocaleString()} · 公司证据 ${groups.company.toLocaleString()} · 本机派生 ${groups.derived.toLocaleString()}`
+                  : `共 ${info.total} 条资料 · 搜索覆盖标题与正文`}
+            </p>
           </div>
           <div className="library-search">
-            <label className="field-label" htmlFor="evidence-text-search">
+            <label className="sr-only" htmlFor="evidence-text-search">
               搜索标题与内容
             </label>
             <div className="library-search-field">
@@ -795,139 +922,62 @@ export function EvidenceWorkspace({
                 )
               )}
             </div>
-            <p className="tiny-label" aria-live="polite">
-              {filter.q
-                ? `「${filter.q}」命中 ${info.total} 条资料`
-                : groups
-                  ? // 页头数字与下方列表同一作用域（2026-12-10）：筛了公司 groups 就是该公司的
-                    // 三组分解（后端随 company 参数），不筛是全库口径——与今日概览对账。
-                    `${filter.company ? `「${filter.company}」资料` : "全部资料"} ${groups.total.toLocaleString()} 条：岗位快照 ${groups.job_posting.toLocaleString()} · 公司证据 ${groups.company.toLocaleString()} · 本机派生 ${groups.derived.toLocaleString()}`
-                  : `共 ${info.total} 条资料 · 搜索覆盖标题与正文`}
-            </p>
           </div>
         </div>
-        <div className="library-kind-chips" role="group" aria-label="来源类型筛选">
-          {(
-            [
-              ["disclosure", "公告"],
-              ["web", "网页企业信息"],
-              ["statement", "平台自述"],
-              ["derived", "本机计算"],
-              ["other", "其他"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              className={`library-kind-chip${kindGroup === value ? " active" : ""}`}
-              disabled={busy === "kind"}
-              title={`只看${label}；计数随当前公司/关键词过滤`}
-              onClick={() => applyKindGroup(kindGroup === value ? "" : value)}
-            >
-              {label} <b>{kindCounts ? kindCounts[value].toLocaleString() : "—"}</b>
-            </button>
-          ))}
+        <div className="library-filter-row">
+          <div className="library-kind-chips" role="group" aria-label="来源类型筛选">
+            {(
+              [
+                ["disclosure", "公告"],
+                ["web", "网页企业信息"],
+                ["statement", "平台自述"],
+                ["derived", "本机计算"],
+                ["other", "其他"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`library-kind-chip${kindGroup === value ? " active" : ""}`}
+                disabled={busy === "kind"}
+                title={`只看${label}；计数随当前公司/关键词过滤`}
+                onClick={() => applyKindGroup(kindGroup === value ? "" : value)}
+              >
+                {label} <b>{kindCounts ? kindCounts[value].toLocaleString() : "—"}</b>
+              </button>
+            ))}
+          </div>
+          <Pagination
+            info={info}
+            label="全部资料"
+            busy={Boolean(busy)}
+            onPage={(page) =>
+              void run("page", () => load(page, filtersRef.current, true))
+            }
+          />
         </div>
-        <Pagination
-          info={info}
-          label="全部资料"
-          busy={Boolean(busy)}
-          onPage={(page) =>
-            void run("page", () => load(page, filtersRef.current, true))
-          }
-        />
         {itemsLoading && !items.length ? (
           <div className="loading-state">
             <span className="spinner" />
             正在读取全部资料…
           </div>
         ) : items.length ? (
-          groupEvidenceVersions(items).map((group) => {
-            const item = group.latest;
-            const inCompare =
-              item.company.trim() !== "" &&
-              compareSelected.includes(item.company.trim());
-            return (
-              <article className="library-item" key={group.key}>
-                <div className="library-company">
-                  <div className="library-company-name">
-                    <button
-                      className="company-link"
-                      onClick={() => chooseCompany(item.company)}
-                      aria-label={`与${item.company}对话`}
-                    >
-                      {item.company || "主体未知"}
-                    </button>
-                    {item.company.trim() !== "" && (
-                      <button
-                        type="button"
-                        className="library-compare-add"
-                        disabled={inCompare}
-                        onClick={() => joinCompare(item.company)}
-                      >
-                        {inCompare ? "已加入横评" : "加入横评"}
-                      </button>
-                    )}
-                  </div>
-                  {/* 信息源徽章（2026-12-10 用户反馈要区分信息源）：左栏给出具体来源
-                      （企查查/知乎讨论/巨潮资讯…），卡片 meta 行的 12px 小字不够醒目；
-                      显示的是来源本身，与 meta 行的日期/类型不重复。 */}
-                  <span
-                    className="library-source-badge"
-                    title={`信息源：${evidenceSourceNames[item.source] || item.source}`}
-                  >
-                    {evidenceSourceNames[item.source] || item.source}
-                  </span>
-                </div>
-                {/* 版本合并（批次 3 D9 存量 half）：同名条目只展示最新一张，多版本标数量可展开。 */}
-                {group.versions.length > 1 && (
-                  <p className="tiny-label evidence-versions-label">
-                    {versionCountLabel(group.versions)}
-                  </p>
-                )}
-                <EvidenceCard evidence={item} query={filter.q} />
-                {group.versions.length > 1 && (
-                  <details className="evidence-history">
-                    <summary className="tiny-label">历史版本</summary>
-                    {group.versions.slice(1).map((version) => (
-                      <EvidenceCard
-                        key={version.id}
-                        evidence={version}
-                        query={filter.q}
-                      />
-                    ))}
-                  </details>
-                )}
-                {item.source === "cninfo" &&
-                  item.kind === "disclosure_metadata" && (
-                    <div className="extraction-action">
-                      <button
-                        className="button secondary small"
-                        disabled={Boolean(busy)}
-                        onClick={() =>
-                          void run(item.id, async () => {
-                            const result = await post<{
-                              pages: number;
-                              total_pages: number;
-                              truncated: boolean;
-                            }>(
-                              `/evidence/${encodeURIComponent(item.id)}/extract`,
-                            );
-                            toast(
-                              `已提取 ${result.pages}/${result.total_pages} 页${result.truncated ? "，报告已截断，请核对覆盖范围" : ""}`,
-                            );
-                            await load(info.page);
-                          })
-                        }
-                      >
-                        {busy === item.id ? <span className="spinner" /> : null}
-                        提取报告正文
-                      </button>
-                    </div>
-                  )}
-              </article>
-            );
-          })
+          groupEvidenceVersions(items).map((group) => (
+            <LibraryItem
+              key={group.key}
+              group={group}
+              query={filter.q}
+              busy={Boolean(busy)}
+              extracting={busy === group.latest.id}
+              inCompare={
+                group.latest.company.trim() !== "" &&
+                compareSelected.includes(group.latest.company.trim())
+              }
+              onChooseCompany={chooseCompany}
+              onJoinCompare={joinCompare}
+              onExtract={extractReport}
+            />
+          ))
         ) : (
           <div className="empty">
             <h3>

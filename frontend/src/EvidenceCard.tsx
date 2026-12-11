@@ -51,6 +51,16 @@ export const evidenceSourceNames: Record<string, string> = {
   knowledge: "知识库",
 };
 
+// 来源键 → 中文名。岗位详情页顺带落库的公司自述，来源键是「岗位来源 + _detail」
+// （job_details.persist_company_statement）：按前缀取岗位来源的中文名，新增岗位来源不必在这里再
+// 登记一遍——boss_detail 此前原样露出内部键（生产库 339 条平台自述，2026-12-11 资料库验收时发现）。
+export function evidenceSourceName(source: string) {
+  const direct = evidenceSourceNames[source];
+  if (direct) return direct;
+  const match = /^([a-z0-9_]+)_detail$/.exec(source);
+  return (match && evidenceSourceNames[match[1]]) || source;
+}
+
 // 信号证据的标题是「公司名 规则键」（reliability/service.py persist_outcome 用 item['rule']
 // 拼接），展示时把尾部的规则键换成中文名——历史落库的英文标题也在展示层一并矫正。
 const RULE_LABELS: Record<string, string> = {
@@ -122,12 +132,20 @@ export function excerpt(text: string, words: string[]) {
 export function EvidenceCard({
   evidence,
   query = "",
+  dense = false,
 }: {
   evidence: Evidence;
   query?: string;
+  // 紧凑行形态（2026-12-11，仅公司资料库列表传入）：标题单行省略（全文挂 title），信息源以
+  // 徽章起头 meta 行而不是混在小字里。排版见 styles.css 的 .library-item 段；不传保持原样。
+  dense?: boolean;
 }) {
   const url = safeUrl(evidence.url);
   const words = searchTerms(query);
+  const title = friendlyTitle(evidence.title);
+  const source = evidenceSourceName(evidence.source);
+  const when = date(evidence.published_at || evidence.collected_at);
+  const kind = kindNames[evidence.kind] || evidence.kind;
   // 列表接口对长正文做了裁剪：展开时按需取全文；摘要窗口优先用后端基于全文算出的 text_hit
   // （命中可能落在长报告中段，裁剪后的本地 text 找不到）。
   const [fullText, setFullText] = useState<string | null>(null);
@@ -158,11 +176,27 @@ export function EvidenceCard({
     <details className="evidence-card" onToggle={ensureFull}>
       <summary>
         <div>
-          <strong>{highlight(friendlyTitle(evidence.title), words)}</strong>
-          <span>
-            {evidenceSourceNames[evidence.source] || evidence.source} ·{" "}
-            {date(evidence.published_at || evidence.collected_at)} ·{" "}
-            {kindNames[evidence.kind] || evidence.kind}
+          <strong title={dense ? title : undefined}>
+            {highlight(title, words)}
+          </strong>
+          <span className="evidence-meta-line">
+            {dense ? (
+              <>
+                <span
+                  className="evidence-source-badge"
+                  title={`信息源：${source}`}
+                >
+                  {source}
+                </span>
+                <span>
+                  {when} · {kind}
+                </span>
+              </>
+            ) : (
+              <>
+                {source} · {when} · {kind}
+              </>
+            )}
           </span>
           {hit && <span className="evidence-hit">{highlight(hit, words)}</span>}
         </div>
