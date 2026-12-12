@@ -3604,6 +3604,64 @@ button.today-stat::after {
   min-height: 24px;
   padding: 0 6px;
 }
+/* 卡片「更多」菜单（2026-12-12 批次 7C'）：低频动作收进来，操作行只剩主操作 + 更多。
+   流内展开（手风琴）而不是绝对定位弹出：卡列表 .job-list 是滚动容器，绝对定位的弹出层
+   越过容器边界会被裁掉（实测开得出菜单、画不出来、命中落到别的元素上）。 */
+.card-more {
+  display: inline-flex;
+}
+/* 展开时改块级：菜单换到「更多」下一行（details 默认内容纵向排），把卡撑高。 */
+.card-more[open] {
+  display: block;
+}
+.card-more summary {
+  list-style: none;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.card-more summary::-webkit-details-marker,
+.card-more summary::marker {
+  display: none;
+  content: "";
+}
+.card-more[open] summary {
+  text-decoration: underline;
+}
+.card-more-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.card-more-menu button {
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: 13px;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  min-height: 32px;
+  /* 全局 button 是居中的 inline-flex：菜单项要块级左对齐。 */
+  display: block;
+  cursor: pointer;
+}
+.card-more-menu button:hover:not(:disabled) {
+  background: var(--paper);
+  text-decoration: underline;
+}
+.card-more-menu button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .decide-hint {
   display: flex;
   align-items: center;

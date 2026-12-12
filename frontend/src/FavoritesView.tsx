@@ -45,6 +45,7 @@ import { analyzeBatch, quickAnalyzeJob } from "./jobs/quickAnalyze";
 import { trackedFeedback } from "./researchWatch";
 import { needsFullJd } from "./jobs/shared";
 import { QuietFollowUps, continueFollowing } from "./jobs/QuietFollowUps";
+import { CardMoreMenu } from "./jobs/CardMoreMenu";
 
 // 任务状态中文名（局部子集即可；档案页的完整表随来源注册表动态组装，这里不必复用）。
 const taskStatusNames: Record<string, string> = {
@@ -1156,7 +1157,8 @@ export function FavoritesView({
                 onToggleStar={toggleStar}
                 actions={
                   <span className="job-card-actions">
-                    {/* 管线状态下拉：给未收藏岗位设状态会自动收藏（后端语义），换状态即盖新时间戳。 */}
+                    {/* 管线状态下拉：给未收藏岗位设状态会自动收藏（后端语义），换状态即盖新时间戳。
+                        一卡一主操作（2026-12-12 批次 7C'）：其余动作收进「更多」。 */}
                     <select
                       className="pipeline-select"
                       value={item.pipeline_status || ""}
@@ -1197,7 +1199,8 @@ export function FavoritesView({
                       ))}
                     </select>
                     {/* 大概无回音的岗位（2026-12-11 批次 6）：卡片带标记，在这里就能一键恢复提醒——
-                        设一个几天后的截止日，到期回到待办（与今日页 / 回顾区是同一个动作）。 */}
+                        设一个几天后的截止日，到期回到待办（与今日页 / 回顾区是同一个动作）。
+                        信号驱动的动作不进「更多」：它出现 = 有事要办。 */}
                     {item.quiet_days ? (
                       <button
                         type="button"
@@ -1222,36 +1225,32 @@ export function FavoritesView({
                         恢复提醒
                       </button>
                     ) : null}
-                    <button
-                      className="text-button"
-                      disabled={Boolean(busy)}
-                      title="设置下一步行动、截止日与求职线；到期的会出现在「今日概览」待办"
-                      onClick={() => setFollowJob(item)}
-                    >
-                      {item.pipeline_due ? "改跟进" : "跟进"}
-                    </button>
-                    <button
-                      className="text-button"
-                      disabled={Boolean(busy)}
-                      title="生成打招呼/跟进话术并记录版本；发送仍在招聘站手动完成"
-                      onClick={() => setOutreachJob(item)}
-                    >
-                      话术
-                    </button>
-                    <button
-                      className="text-button"
-                      disabled={Boolean(busy)}
-                      title="重读源站原帖，刷新薪资与完整JD"
-                      onClick={() => void recheckOne(item)}
-                    >
-                      反查
-                    </button>
-                    <button
-                      className="text-button"
-                      onClick={() => joinCompare(item)}
-                    >
-                      加入横评
-                    </button>
+                    <CardMoreMenu
+                      items={[
+                        {
+                          label: item.pipeline_due ? "改跟进" : "跟进",
+                          title:
+                            "设置下一步行动、截止日与求职线；到期的会出现在「今日概览」待办",
+                          onClick: () => setFollowJob(item),
+                        },
+                        {
+                          label: "话术",
+                          title:
+                            "生成打招呼/跟进话术并记录版本；发送仍在招聘站手动完成",
+                          onClick: () => setOutreachJob(item),
+                        },
+                        {
+                          label: "反查",
+                          title: "重读源站原帖，刷新薪资与完整JD",
+                          onClick: () => void recheckOne(item),
+                        },
+                        {
+                          label: "加入横评",
+                          title: "把这家公司加入横评（公司级，一次就够）",
+                          onClick: () => joinCompare(item),
+                        },
+                      ]}
+                    />
                   </span>
                 }
                 footer={
