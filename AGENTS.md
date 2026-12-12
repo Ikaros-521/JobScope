@@ -56,6 +56,12 @@
   不得与强候选抢同一个上限名额（去重扫描的同名组整组返回、不受 50 对上限挤占）。合并只保留
   主名那一行，**已登记信用代码的一方必须做主名**（`company_merge.merge_order` 与
   `Repository.merge_companies` 双重把守，界面不给对调），两家绑了不同代码一律拒绝。
+- **滚动容器里禁用绝对定位弹出层（2026-12-12 定规，批次 7C' 实测）**：卡列表这类
+  `overflow-y: auto` 的滚动容器（`.job-list` 等），从卡内绝对定位弹出的菜单**越过容器边界
+  会被静默裁掉**——`open` 属性是开的、`getBoundingClientRect` 量得到、`elementsFromPoint`
+  里却没有，点击落到被它「盖住」的元素上。行内轻量菜单用 `jobs/CardMoreMenu.tsx` 的
+  流内展开（`<details>` 手风琴）；真要浮层就得 portal 到 body。另：全局 `button` 是居中的
+  inline-flex，按钮当标题 / 菜单项用时要显式 `display: block; text-align: left`。
 
 - **样式纪律（2026-11-28 定规，pytest 双守卫在 `tests/test_frontend_style.py`）**：字号 12px
   地板，新增样式不得出现 `<12px`；引用的 CSS 变量必须先在 `:root` 定义，禁止只靠回退值
