@@ -1981,6 +1981,77 @@ b {
   gap: 8px;
   max-height: 640px;
 }
+/* 公司索引主面板（2026-12-12 批次 7D）：资料页的默认视图——按公司聚合的卡片栅格。 */
+.library-index {
+  padding: 18px 20px;
+}
+.library-index-grid {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+.library-index-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.library-index-name {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--green);
+  font: inherit;
+  font-weight: 600;
+  /* 全局 button 是居中的 inline-flex：公司名要块级左对齐、可截断。 */
+  display: block;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.library-index-name:hover {
+  text-decoration: underline;
+}
+.library-index-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.library-index-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+.library-index-actions .text-button {
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.library-index-all {
+  margin-top: 14px;
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+}
+/* 时间线工具条的「← 公司索引」返回键 */
+.library-back-index {
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
 .library-rail-search {
   width: 100%;
   font-size: 12px;

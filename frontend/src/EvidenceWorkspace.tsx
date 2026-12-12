@@ -5,6 +5,7 @@ import {
   getMergeOverview,
   getTask,
   post,
+  relativeDays,
   startCompanyResearch,
   taskPollBudget,
 } from "./api";
@@ -66,18 +67,14 @@ function LibraryItem({
   query,
   busy,
   extracting,
-  inCompare,
   onChooseCompany,
-  onJoinCompare,
   onExtract,
 }: {
   group: EvidenceGroup;
   query: string;
   busy: boolean;
   extracting: boolean;
-  inCompare: boolean;
   onChooseCompany: (company: string) => void;
-  onJoinCompare: (company: string) => void;
   onExtract: (id: string) => Promise<void>;
 }) {
   const item = group.latest;
@@ -95,16 +92,6 @@ function LibraryItem({
           >
             <span>{item.company || "主体未知"}</span>
           </button>
-          {item.company.trim() !== "" && (
-            <button
-              type="button"
-              className="library-compare-add"
-              disabled={inCompare}
-              onClick={() => onJoinCompare(item.company)}
-            >
-              {inCompare ? "已加入横评" : "加入横评"}
-            </button>
-          )}
         </div>
         {/* 版本合并（批次 3 D9 存量 half）：同名条目只展示最新一张，多版本可展开逐版回看。
             行上只留「N 个版本」；「最新 M/D」（采集日）收进 title——meta 行显示的是发布时间。 */}
@@ -207,10 +194,13 @@ export function EvidenceWorkspace({
     derived: number;
   } | null>(null);
   // 公司优先（批次 3 D9 主体）：左侧公司索引 rail + 来源类型 chips。
+  // 公司索引主面板（2026-12-12 批次 7D）：资料页默认落「公司索引」，同一份数据源；
+  // 全量时间线降为次级视图（rail 仍在时间线里用于换公司）。
   const [railQuery, setRailQuery] = useState("");
   const [railCompanies, setRailCompanies] = useState<
-    { company: string; evidence_count: number }[] | null
+    { company: string; evidence_count: number; last_evidence_at?: string | null; score?: number | null }[] | null
   >(null);
+  const [recordsMode, setRecordsMode] = useState<"index" | "timeline">("index");
   const [kindGroup, setKindGroup] = useState("");
   const [kindCounts, setKindCounts] = useState<{
     disclosure: number;
@@ -266,6 +256,7 @@ export function EvidenceWorkspace({
     if (!openRecords || openRecords.token === recordsRequestToken.current)
       return;
     recordsRequestToken.current = openRecords.token;
+    setRecordsMode("timeline");
     lockCompanyRecords(openRecords.company);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRecords]);
@@ -427,6 +418,23 @@ export function EvidenceWorkspace({
     const values = { company: name, q: "" };
     setFilter(values);
     void run("search", () => load(1, values, true));
+  }
+
+  // 公司索引主面板（2026-12-12 批次 7D）：点公司进时间线看它的资料（不锁来源组，
+  // 与 rail 点选同语义）；「按时间线看全部」清掉公司作用域回到平铺。
+  function openCompanyRecords(name: string) {
+    setRecordsMode("timeline");
+    pickRailCompany(name);
+  }
+  function openTimelineAll() {
+    setRecordsMode("timeline");
+    if (filter.company || filter.q) {
+      setCompany("");
+      setSearch("");
+      const values = { company: "", q: "" };
+      setFilter(values);
+      void run("search", () => load(1, values, true));
+    }
   }
 
   useEffect(() => {
@@ -601,7 +609,7 @@ export function EvidenceWorkspace({
   function joinCompare(name: string) {
     const trimmed = name.trim();
     if (!trimmed) {
-      toast("这条资料没有公司主体，无法加入横评。");
+      toast("这家公司没有名称，无法加入横评。");
       return;
     }
     const result = addCompareCompany(trimmed);
@@ -842,15 +850,116 @@ export function EvidenceWorkspace({
           主体归并{mergePending > 0 && <span>{mergePending}</span>}
         </button>
       </div>
-      {/* 公司优先（批次 3 留提案项 D9 主体）：左侧公司索引 rail + 右侧资料列表。
-          rail 点选复用 filter.company 作用域；「全部公司」回到平铺。 */}
+      {/* 公司优先（批次 3 D9 主体 + 2026-12-12 批次 7D）：资料页默认落「公司索引」主面板
+          （按公司聚合：资料数 / 参考分 / 最后采集，加入横评每公司一次）；全量时间线降为
+          次级视图（rail 仍在时间线里用于换公司）。 */}
       <div
         hidden={tab !== "records"}
         id="library-records-panel"
-        className="library-workspace"
         role="tabpanel"
         aria-labelledby="library-records-tab"
       >
+        {recordsMode === "index" ? (
+          <section className="paper-panel library-index" aria-label="公司索引">
+            <div className="section-heading library-toolbar">
+              <div className="library-toolbar-title">
+                <h2>公司索引</h2>
+                <p className="tiny-label" aria-live="polite">
+                  {(railCompanies ?? []).length > 0
+                    ? `${(railCompanies ?? []).length} 家有资料的公司 · 按资料数排`
+                    : "按公司看资料：资料数、参考分与最后采集"}
+                </p>
+              </div>
+              <div className="library-search">
+                <label className="sr-only" htmlFor="library-index-search">
+                  检索公司
+                </label>
+                <input
+                  id="library-index-search"
+                  value={railQuery}
+                  onChange={(event) => setRailQuery(event.target.value)}
+                  placeholder="输入公司名，立即过滤"
+                  maxLength={120}
+                />
+              </div>
+            </div>
+            {railCompanies === null ? (
+              <div className="loading-state">
+                <span className="spinner" /> 正在读取公司索引…
+              </div>
+            ) : railCompanies.length === 0 ? (
+              <div className="empty">
+                <h3>{railQuery ? `没有匹配「${railQuery}」的公司` : "还没有按公司归档的资料"}</h3>
+                <p>采集或导入的资料会按公司主体归档；也可以按时间线直接浏览全部资料。</p>
+                <div className="today-empty-actions">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => openTimelineAll()}
+                  >
+                    按时间线看全部资料
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <ul className="library-index-grid">
+                {railCompanies.map((item) => (
+                  <li key={item.company} className="library-index-card">
+                    <button
+                      type="button"
+                      className="library-index-name"
+                      title={`查看${item.company}的资料`}
+                      onClick={() => openCompanyRecords(item.company)}
+                    >
+                      {item.company}
+                    </button>
+                    <div className="library-index-meta">
+                      <span>{item.evidence_count.toLocaleString()} 条资料</span>
+                      <span className={item.score == null ? "muted" : ""}>
+                        {item.score == null ? "参考分未算" : `参考分 ${Math.round(item.score)}`}
+                      </span>
+                      <span className="muted">
+                        {item.last_evidence_at
+                          ? `最后采集 ${relativeDays(item.last_evidence_at)}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="library-index-actions">
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => openCompanyRecords(item.company)}
+                      >
+                        查看资料
+                      </button>
+                      <button
+                        type="button"
+                        className="text-button library-compare-add"
+                        disabled={compareSelected.includes(item.company.trim())}
+                        onClick={() => joinCompare(item.company)}
+                      >
+                        {compareSelected.includes(item.company.trim())
+                          ? "已加入横评"
+                          : "加入横评"}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {railCompanies !== null && railCompanies.length > 0 && (
+              <button
+                type="button"
+                className="text-button library-index-all"
+                onClick={() => openTimelineAll()}
+              >
+                按时间线看全部资料
+                <span aria-hidden="true">→</span>
+              </button>
+            )}
+          </section>
+        ) : (
+          <div className="library-workspace">
         <aside className="library-rail" aria-label="公司索引">
           <input
             className="library-rail-search"
@@ -903,7 +1012,15 @@ export function EvidenceWorkspace({
             面板顶到第一条资料之间占 245px。搜索 label 改为仅读屏可见，提示由占位符承担。 */}
         <div className="section-heading library-toolbar">
           <div className="library-toolbar-title">
-            <h2>全部资料</h2>
+            <button
+              type="button"
+              className="text-button library-back-index"
+              title="回到按公司聚合的公司索引"
+              onClick={() => setRecordsMode("index")}
+            >
+              ← 公司索引
+            </button>
+            <h2>{filter.company ? filter.company : "全部资料"}</h2>
             <p className="tiny-label" aria-live="polite">
               {filter.q
                 ? `「${filter.q}」命中 ${info.total} 条资料`
@@ -916,6 +1033,20 @@ export function EvidenceWorkspace({
             </p>
           </div>
           <div className="library-search">
+            {/* 公司作用域内加入横评只此一处（2026-12-12 批次 7D）：此前每条资料行都带一个
+                「加入横评」——同一家公司 30 条资料就是 30 个一样的按钮。 */}
+            {filter.company.trim() !== "" && (
+              <button
+                type="button"
+                className="text-button library-compare-add"
+                disabled={compareSelected.includes(filter.company.trim())}
+                onClick={() => joinCompare(filter.company)}
+              >
+                {compareSelected.includes(filter.company.trim())
+                  ? "已加入横评"
+                  : "加入横评"}
+              </button>
+            )}
             <label className="sr-only" htmlFor="evidence-text-search">
               搜索标题与内容
             </label>
@@ -994,12 +1125,7 @@ export function EvidenceWorkspace({
               query={filter.q}
               busy={Boolean(busy)}
               extracting={busy === group.latest.id}
-              inCompare={
-                group.latest.company.trim() !== "" &&
-                compareSelected.includes(group.latest.company.trim())
-              }
               onChooseCompany={chooseCompany}
-              onJoinCompare={joinCompare}
               onExtract={extractReport}
             />
           ))
@@ -1052,6 +1178,8 @@ export function EvidenceWorkspace({
           />
         ) : null}
         </section>
+          </div>
+        )}
       </div>
       <div
         hidden={tab !== "chat"}

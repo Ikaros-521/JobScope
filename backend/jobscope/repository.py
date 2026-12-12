@@ -1678,17 +1678,25 @@ class Repository:
             return [(row['id'], row['name']) for row in conn.execute('SELECT id, name FROM companies ORDER BY name')]
 
     def companies_page(self, q='', page=1, page_size=20, order=''):
-        """公司主体列表。order='count'（资料库公司索引 rail 用）：按资料数降序、
-        同数按名称——浏览时资料最多的公司排前；默认仍按名称（选择器不是榜单）。"""
+        """公司主体列表。order='count'（资料库公司索引用）：按资料数降序、
+        同数按名称——浏览时资料最多的公司排前；默认仍按名称（选择器不是榜单）。
+        （2026-12-12 批次 7D）每行带 last_evidence_at（该公司最新一条资料的入库时间）与
+        score（可靠度参考分，名称+别名解析，未评分为 None）——公司索引主面板的
+        「参考分 / 最后采集」两列，不必逐公司再发请求。"""
         with self.connection() as conn:
-            sql = "SELECT company, count(*) AS evidence_count FROM evidence WHERE company!='' AND instr(lower(company),lower(?))>0 GROUP BY company"
+            # 时间戳在 payload 里（evidence 表没有独立的时间列）：collected_at 是入库时间。
+            sql = ("SELECT company, count(*) AS evidence_count, "
+                   "max(json_extract(payload,'$.collected_at')) AS last_evidence_at "
+                   "FROM evidence WHERE company!='' AND instr(lower(company),lower(?))>0 GROUP BY company")
             total = conn.execute('SELECT count(*) FROM (' + sql + ')', (q,)).fetchone()[0]
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)
             suffix = ('ORDER BY evidence_count DESC, company LIMIT ? OFFSET ?' if order == 'count'
                       else 'ORDER BY company LIMIT ? OFFSET ?')
             rows = conn.execute(sql + ' ' + suffix, (q, page_size, (page - 1) * page_size)).fetchall()
-        return dict(companies=[dict(r) for r in rows], total=total, pages=pages, page=page, page_size=page_size)
+            scores = self._reliability_score_index(conn)
+            companies = [{**dict(row), 'score': scores.get(row['company'])} for row in rows]
+        return dict(companies=companies, total=total, pages=pages, page=page, page_size=page_size)
 
     def locations(self, limit=40):
         """按已保存岗位的地点原样统计，供地点框提示；Remotive 与手动导入存的是原文，不并入城市字典。"""

@@ -2,6 +2,7 @@
 
 全部 create_app(tmp_path) / Repository(tmp_path) 隔离。
 """
+import json
 import sys
 from pathlib import Path
 
@@ -116,12 +117,25 @@ def test_evidence_groups_scoped_by_company(client, tmp_path):
 
 
 def test_companies_order_by_count_for_rail(client, tmp_path):
-    seed(Repository(tmp_path))
+    repo = Repository(tmp_path)
+    seed(repo)
     data = client.get('/api/companies?order=count&page_size=20').json()
     rows = data['companies']
     assert rows[0]['company'] == '甲公司'  # 6 条资料排最前
     assert rows[0]['evidence_count'] == 6
     assert rows[1]['company'] == '乙公司'
+    # 公司索引主面板的两列（2026-12-12 批次 7D）：最后采集时间（payload 里的入库时间）与
+    # 参考分（未评分照实 None，不猜分）。
+    assert rows[0]['last_evidence_at'] == max(
+        item['collected_at'] for item in repo.evidence() if item['company'] == '甲公司')
+    assert all(row['score'] is None for row in rows)
+    repo.resolve_company('甲公司')
+    with repo.connection() as conn:
+        conn.execute('INSERT INTO company_reliability (company_id, input_hash, created_at, payload) '
+                     'SELECT id, ?, ?, ? FROM companies WHERE name=?',
+                     ('h1', '2026-12-12T00:00:00+00:00', json.dumps(dict(score=7.5)), '甲公司'))
+    rows = client.get('/api/companies?order=count&page_size=20').json()['companies']
+    assert next(row for row in rows if row['company'] == '甲公司')['score'] == 7.5
     # 默认仍按名称排序
     data = client.get('/api/companies?page_size=20').json()
     assert [row['company'] for row in data['companies']] == sorted(
