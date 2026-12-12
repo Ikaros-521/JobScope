@@ -45,6 +45,11 @@ const MODE_HINTS: Record<PermissionMode, string> = {
   full: "外部工具自动执行",
 };
 
+// 发送键与停止键共用同一个按钮节点（发送后原地换标签）。发送后紧接着的第二下点击——手快双击、
+// 自动发送的入口被补点一下——会落在已经变成「停止」的按钮上，把刚发出的对话立刻取消。
+// 刚变成停止键的这一小段时间内不响应停止；真要停，稍后再点一下即可。
+const STOP_GUARD_MS = 400;
+
 // 下拉选项值编码：''=跟随全局；'|model'=覆盖全局配置上的模型；'channelId|model'=指定渠道的模型；'channelId|'=渠道默认模型
 function selectValue(model: string, channelId: string) {
   return channelId ? `${channelId}|${model}` : model ? `|${model}` : "";
@@ -145,6 +150,17 @@ export function ChatComposer({
     node.style.height = "auto";
     node.style.height = `${Math.min(200, Math.max(48, node.scrollHeight))}px`;
   }, [input]);
+  const runningSinceRef = useRef<number | null>(null);
+  useEffect(() => {
+    // 不在生成中时清空：否则下一轮刚开始会读到上一轮的时刻、窗口形同虚设。
+    runningSinceRef.current = running ? performance.now() : null;
+  }, [running]);
+  function tryStop() {
+    const since = runningSinceRef.current;
+    // since 为空 = 这一帧刚变成停止键、时刻还没记上：同样按「刚开始」处理。
+    if (since === null || performance.now() - since < STOP_GUARD_MS) return;
+    onStop();
+  }
 
   const blocked = Boolean(locked) || awaiting || compressing;
   const placeholder =
@@ -214,7 +230,7 @@ export function ChatComposer({
           <button
             type="button"
             className="composer-stop"
-            onClick={onStop}
+            onClick={tryStop}
             aria-label="停止生成"
           >
             <span aria-hidden="true">■</span>停止

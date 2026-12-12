@@ -4,7 +4,9 @@
 1. 导航重排：五组重排后「今日」组第一项是「全局对话」；
 2. 今日概览顶部 Agent 入口区：无模型态（基础模式引导 + 快速配置卡）与有模型态（chips/发起对话）；
 3. 全局对话欢迎态能力快捷卡 + 无模型引导；
-4. chip 模板 → 新会话 prefill → 假模型 SSE 工具循环：today_brief 只读工具 + interview_job 卡片。
+4. chip 模板 → 发起对话即自动发送（2026-12-09 任务预填即发）→ 假模型 SSE 工具循环：today_brief
+   只读工具 + interview_job 卡片；
+5. 停止键防误触（2026-12-12）：刚变成停止键的短窗口内紧跟的点击不取消，窗口过后照常停止。
 
 约定：打 8766 隔离实例（独立 JOBSCOPE_DATA_DIR，原生 Windows 路径）；假渠道走 channels API
 （与 QuickModelSetup 同一条保存/激活通路）；测试岗位与偏好用 Repository 直种。
@@ -27,6 +29,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 BASE = 'http://127.0.0.1:8766'
 VENV_PYTHON = str(ROOT / '.venv' / 'Scripts' / 'python.exe')
 FAKE_STATE = {'job_id': ''}
+# 「慢速」话术回答前等待的秒数：给「点击停止键」留出时间窗口（停止键防误触的验收用）。
+SLOW_ANSWER_SECONDS = 3.0
 
 
 class Model(BaseHTTPRequestHandler):
@@ -59,6 +63,11 @@ class Model(BaseHTTPRequestHandler):
                                                               'reason': '冒烟验证面试卡'}, ensure_ascii=False)))]
         else:
             answer = '收到。'
+        user_text = next(
+            (item['content'] for item in reversed(messages)
+             if item.get('role') == 'user' and isinstance(item.get('content'), str)), '')
+        if not calls and '慢速' in user_text:
+            time.sleep(SLOW_ANSWER_SECONDS)
         if body.get('stream'):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -168,22 +177,55 @@ def main():
             expect(page.locator('.basic-mode-guide')).to_have_count(0)
             expect(page.get_by_role('button', name='发起对话', exact=True)).to_be_visible()
 
-            # 4) chip 模板填入 → 发起对话 → 全局对话新会话 + today_brief 工具循环
+            # 4) chip 模板 → 发起对话即自动发送（2026-12-09 任务预填即发）→ 全局对话新会话 + today_brief 工具循环。
+            #    这里不再点「发送」：发送键与停止键是同一个按钮，补点那一下会落在停止键上取消刚发出的对话。
             page.locator('.agent-entry-chip', has_text='今日安排').click()
             expect(page.get_by_label('向 AI 求职管家提问')).to_have_value(
                 '我今天该干什么？结合待办、行动处方和备战计划给一个安排')
             page.get_by_role('button', name='发起对话', exact=True).click()
             expect(page.locator('.chat-global')).to_be_visible()
-            composer = page.locator('.chat-global .chat-composer textarea')
-            expect(composer).to_have_value('我今天该干什么？结合待办、行动处方和备战计划给一个安排', timeout=8000)
-            page.locator('.chat-global').get_by_role('button', name='发送消息', exact=True).click()
             expect(page.locator('.chat-global .chat-bubble.assistant').last).to_contain_text(
                 '今日要点已读取', timeout=45000)
             # 收尾后步骤折叠为 hidden，断言用 attached 语义（元素存在且文本正确即可）
             expect(page.locator('.chat-global .tool-step', has_text='读取今日要点').last).to_be_attached()
             page.screenshot(path=str(OUT / '02-today-brief-tool.png'), full_page=True)
 
-            # 5) interview_job 卡片：工具循环 → AI- 卡片 → 点击跳模拟面试
+            # 5) 停止键防误触：按钮刚变成「停止」的同一帧就补点一下（最快的误触），run 不被取消、照常答完
+            page.get_by_role('button', name='＋ 新对话', exact=True).click()
+            composer = page.locator('.chat-global .chat-composer textarea')
+            send = page.locator('.chat-global').get_by_role('button', name='发送消息', exact=True)
+            bubble = page.locator('.chat-global .chat-bubble.assistant').last
+            # 页内观察者：停止键一出现立刻点击（不经 Playwright 的可见 / 稳定检查，避免抢不到窗口内）
+            page.evaluate("""() => {
+                window.__stopGuardClicked = false;
+                const observer = new MutationObserver(() => {
+                    const button = document.querySelector('.chat-global .composer-stop');
+                    if (!button) return;
+                    observer.disconnect();
+                    window.__stopGuardClicked = true;
+                    button.click();
+                });
+                observer.observe(document.querySelector('.chat-global .chat-composer'),
+                                 {subtree: true, childList: true, attributes: true, attributeFilter: ['class']});
+            }""")
+            composer.fill('慢速普通问题')
+            send.click()
+            page.wait_for_function('Boolean(window.__stopGuardClicked)', timeout=10000)
+            expect(bubble).to_contain_text('收到。', timeout=20000)
+            # 窗口过后停止键照常生效：点下去 run 被取消，假模型的回答不会出现
+            page.get_by_role('button', name='＋ 新对话', exact=True).click()
+            composer.fill('慢速再问一次')
+            send.click()
+            expect(page.locator('.chat-global .composer-stop')).to_be_visible()
+            page.wait_for_timeout(700)
+            page.locator('.chat-global .composer-stop').click()
+            expect(send).to_be_visible(timeout=10000)
+            # 等过假模型的应答时长再断言：run 没被取消的话，这时「收到。」已经出现在气泡里
+            page.wait_for_timeout(int(SLOW_ANSWER_SECONDS * 1000) + 500)
+            expect(page.locator('.chat-global .chat-bubble.assistant', has_text='收到。')).to_have_count(0)
+            page.screenshot(path=str(OUT / '02b-stop-guard.png'), full_page=True)
+
+            # 6) interview_job 卡片：工具循环 → AI- 卡片 → 点击跳模拟面试
             page.get_by_role('button', name='＋ 新对话', exact=True).click()
             composer.fill('帮我练一场面试')
             page.locator('.chat-global').get_by_role('button', name='发送消息', exact=True).click()
