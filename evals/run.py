@@ -17,6 +17,11 @@ from jobscope.research.retrieval import retrieve
 from jobscope.research.providers import EmbeddingProvider
 from jobscope.research.tools import salary_query
 
+# Windows 控制台默认 cp1252，报告里的中文会炸 UnicodeEncodeError（CI runner 即此）；
+# stdout 统一走 UTF-8。文件写入已显式 encoding='utf-8'，不受影响。
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+
 
 def evaluate(dense=False):
     dataset = json.loads((Path(__file__).with_name('retrieval.json')).read_text(encoding='utf-8'))
