@@ -10,6 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from .analysis import parse_resume
+from . import decide_queue
 from .agent_scope import AgentScope, CROSS_COMPANY_RULES, resolve_scope
 from .knowledge import KnowledgeStore, READ_WINDOW_CHARS, SEARCH_TEXT_CHARS
 from .scope_expansion import ScopeExpansionStore
@@ -63,10 +64,8 @@ READ_CLASS_BUILTINS = frozenset({
 HIGH_RISK_BUILTINS = frozenset({'favorite_remove'})
 BUILTIN_CONFIRM_LABELS = {'favorite_remove': '取消收藏岗位'}
 
-# match_jobs 偏好薪资解析：只认 k/千 单位的显式数字（区间或下限），面议/年薪/时薪不参与比较。
-# 区间两种写法都认：「20-30k」（单位在尾）与「20k-30k」（单位在前）。
-_PREF_SALARY_RANGE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:[kK千]\s*)?[-–~到至]\s*(\d+(?:\.\d+)?)\s*[kK千]')
-_PREF_SALARY_FLOOR = re.compile(r'(\d+(?:\.\d+)?)\s*[kK千]\s*(?:以上|起步|起)|不低于\s*(\d+(?:\.\d+)?)\s*[kK千]?|至少\s*(\d+(?:\.\d+)?)\s*[kK千]?')
+# match_jobs 的偏好薪资解析与词元抽取已挪到 decide_queue.preference_profile（2026-12-12 批次 7B）：
+# 今日概览的待决策队列与这里是同一份实现。
 
 # 顺序显示模式下单段思维链/正文的落库封顶：与 reasoning 字段同一截断口径，防超长流撑爆会话 JSON。
 TIMELINE_TEXT_CAP = 8000
@@ -1028,43 +1027,6 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         }[name]
         return dict(action=action, note=note)
 
-    @staticmethod
-    def _pref_salary(statements):
-        """偏好语句里的薪资下限/区间（元/月，与岗位 salary_monthly_* 同单位）。
-        只认 k/千单位的显式数字；面议、年薪、时薪不参与，避免把不可比口径硬比。"""
-        lo = hi = None
-        for item in statements:
-            text = item['statement']
-            for a, b in _PREF_SALARY_RANGE.findall(text):
-                a, b = float(a) * 1000, float(b) * 1000
-                if a > b:
-                    a, b = b, a
-                lo = a if lo is None else min(lo, a)
-                hi = b if hi is None else max(hi, b)
-            for groups in _PREF_SALARY_FLOOR.findall(text):
-                value = next((g for g in groups if g), None)
-                if value:
-                    floor = float(value) * 1000
-                    lo = floor if lo is None else min(lo, floor)
-        return lo, hi
-
-    @staticmethod
-    def _pref_terms(statements):
-        """偏好语句的可匹配词元：ASCII 技能词 + 中文整段（≤8字）+ 长段 4 字滑窗。
-        2 字片段只用于地点匹配（城市名普遍 2~3 字），正文匹配不用，避免「期望」「坐标」类噪声。"""
-        ascii_terms, content_terms, location_terms = set(), set(), set()
-        for item in statements:
-            text = item['statement']
-            for token in re.findall(r'[A-Za-z][A-Za-z0-9_+#.]{1,30}', text):
-                ascii_terms.add(token.casefold())
-            for run in re.findall(r'[\u4e00-\u9fff]{2,16}', text):
-                if len(run) <= 8:
-                    content_terms.add(run)
-                else:
-                    content_terms.update(run[i:i + 4] for i in range(len(run) - 3))
-                location_terms.update(run[i:i + 2] for i in range(len(run) - 1))
-        return ascii_terms, content_terms, location_terms
-
     def _match_jobs(self, state, args):
         policy = self._scope(state)
         if policy.kind == 'job':
@@ -1077,37 +1039,14 @@ Skill先看目录，相关时用skill_read加载；带resources的Skill可用ski
         jobs = self.repo.jobs()
         if policy.kind == 'company':
             jobs = [item for item in jobs if item.get('company') == policy.company]
-        salary_lo, salary_hi = self._pref_salary(statements)
-        ascii_terms, content_terms, location_terms = self._pref_terms(statements)
+        # 粗排与今日概览的待决策队列是同一份实现（decide_queue）；这里的理由文案是对模型的契约，别改措辞。
+        profile = decide_queue.preference_profile(statements)
+        salary_lo, salary_hi = profile['salary_lo'], profile['salary_hi']
         query = str(args.get('query') or '').strip().casefold()
         ranked = []
         for job in jobs:
             body = ' '.join([job.get('title', ''), job.get('description', '')]).casefold()
-            salary_min, salary_max = job.get('salary_monthly_min'), job.get('salary_monthly_max')
-            reasons, score = [], 0.0
-            if salary_lo is not None and salary_min is not None:
-                job_hi = salary_max or salary_min
-                if job_hi >= salary_lo:
-                    score += 2.0 if salary_min >= salary_lo * 0.95 else 1.0
-                    reasons.append('薪资 ' + str(job.get('salary') or '') + ' 与偏好薪资要求相容')
-                else:
-                    reasons.append('薪资上限低于偏好下限（仍列出，仅供参考）')
-            location = (job.get('location') or '').casefold()
-            location_hits = sorted(term for term in location_terms if term in location)
-            if location_hits:
-                score += 1.0
-                reasons.append('地点命中：' + '、'.join(location_hits[:3]))
-            hits = sorted({term for term in ascii_terms if term in body} | {term for term in content_terms if term in body},
-                          key=len, reverse=True)
-            distinct = []
-            for hit in hits:
-                if not any(hit in kept for kept in distinct):
-                    distinct.append(hit)
-                if len(distinct) >= 5:
-                    break
-            if distinct:
-                score += float(len(distinct))
-                reasons.append('内容命中偏好词元：' + '、'.join(distinct))
+            score, reasons = decide_queue.match_score(decide_queue.signals(job, profile), profile)
             if query and query in body:
                 score += 2.0
                 reasons.append('命中额外筛选「' + str(args.get('query')) + '」')

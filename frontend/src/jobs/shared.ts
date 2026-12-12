@@ -16,6 +16,9 @@ export function jobQuery(filters: {
    * 此前 false 会随默认草稿一直发出去，把已评估岗位从默认列表里藏掉。 */
   hasReport?: boolean | null;
   order?: string;
+  /** 待决策队列（2026-12-12 批次 7B）：与今日概览同一份口径——未收藏、不在管线、没判不投、
+   * 不在稍后期内；成员判定在后端 decide_queue 一处。 */
+  decideOpen?: boolean;
 }) {
   const params = new URLSearchParams({
     q: filters.q,
@@ -38,6 +41,7 @@ export function jobQuery(filters: {
   if (filters.hasReport === true) params.set("has_report", "true");
   else if (filters.hasReport === false) params.set("has_report", "false");
   if (filters.order) params.set("order", filters.order);
+  if (filters.decideOpen) params.set("decide", "open");
   return params;
 }
 export const transportNames: Record<string, string> = {

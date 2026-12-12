@@ -30,6 +30,7 @@ import type { BasicModeTarget } from "./AgentQuickEntry";
 // 管线状态名走共享元数据（2026-12-09 B4）：此前与 FavoritesView/JobCard 各持一份复制。
 import { PIPELINE_NAMES } from "./jobs/pipelineMeta";
 import { QuietFollowUps } from "./jobs/QuietFollowUps";
+import { DecideQueuePanel } from "./jobs/DecideQueuePanel";
 // 「已 N 天未变化」里的时长（2026-12-11）：relativeDays 返回的是成句的「N 天前」，拼进这句话
 // 会得到「已 18 天前未变化」。
 function elapsedLabel(value: string) {
@@ -69,6 +70,9 @@ export function TodayView({
   onOpenSources,
   onOpenJobs,
   onOpenSettings,
+  onOpenDecideQueue,
+  onOpenProfile,
+  onOpenResume,
   onPrescriptionNavigate,
   onOpenPrepPlan,
   onOpenEvidence,
@@ -83,6 +87,11 @@ export function TodayView({
   onOpenSources: () => void;
   onOpenJobs: () => void;
   onOpenSettings: () => void;
+  // 待决策（2026-12-12 批次 7B）：「看全部」带着当前来源去岗位研究的队列模式；偏好与简历在
+  // 资料库 / 简历页，面板缺什么就指过去。
+  onOpenDecideQueue: (sources: string) => void;
+  onOpenProfile: () => void;
+  onOpenResume: () => void;
   onPrescriptionNavigate?: (target: PipelinePrescription["target"]) => void;
   onOpenPrepPlan: () => void;
   onOpenEvidence: () => void;
@@ -290,7 +299,18 @@ export function TodayView({
             <BriefingStrip briefing={briefing} onOpenSources={onOpenSources} />
           )}
 
+          {/* 三队列（2026-12-12 批次 7B 重排）：第一屏只放「现在做什么」——待决策 / 今日待跟进
+              在第一行，今日备战 / 今日行动在第二行；数据一览是回顾，整块下移。待决策面板自己
+              加载（粗排要逐条过正文，较慢），不拖今日页其余部分的首屏。 */}
           <div className="today-grid">
+            <DecideQueuePanel
+              lowPower={lowPower}
+              onOpenJob={onOpenJob}
+              onOpenQueue={onOpenDecideQueue}
+              onOpenProfile={onOpenProfile}
+              onOpenResume={onOpenResume}
+              onChanged={() => void load()}
+            />
             <section
               className="paper-panel today-panel today-todo"
               aria-label="待跟进"
@@ -368,114 +388,9 @@ export function TodayView({
                 <Icon name="arrow" size={13} />
               </button>
             </section>
-
-            <section className="paper-panel today-panel" aria-label="数据一览">
-              <div className="section-heading">
-                <div>
-                  <h2>数据一览</h2>
-                </div>
-              </div>
-              <div className="today-stats">
-                <button
-                  type="button"
-                  className="today-stat"
-                  onClick={onOpenJobs}
-                >
-                  <b>{counts.jobs.toLocaleString()}</b>
-                  <span>岗位档案</span>
-                </button>
-                <button
-                  type="button"
-                  className="today-stat"
-                  onClick={onOpenFavorites}
-                >
-                  <b>{counts.favorites.toLocaleString()}</b>
-                  <span>收藏</span>
-                </button>
-                <button
-                  type="button"
-                  className="today-stat"
-                  onClick={onOpenFavorites}
-                  title="管线中的岗位都在收藏夹里，点开继续推进"
-                >
-                  <b>{counts.tracked.toLocaleString()}</b>
-                  <span>管线中</span>
-                </button>
-                <button
-                  type="button"
-                  className="today-stat"
-                  onClick={onOpenEvidence}
-                  title="公司资料库：主体档案、证据与检索"
-                >
-                  <b>{counts.companies.toLocaleString()}</b>
-                  <span>公司主体</span>
-                </button>
-                <button
-                  type="button"
-                  className="today-stat"
-                  onClick={onOpenEvidence}
-                  title={`公告、网页企业信息、平台自述等外部材料；另有本机派生记录 ${counts.evidence_derived.toLocaleString()} 条与岗位快照，不计入此数，在公司资料库可见`}
-                >
-                  <b>{counts.evidence.toLocaleString()}</b>
-                  <span>公司证据</span>
-                </button>
-              </div>
-              <div className="section-heading today-second-heading">
-                <div>
-                  <h2>本周节奏</h2>
-                  <p className="body-small muted">
-                    按周聚合管线推进，环比上周——节奏比单日爆发更可靠。
-                  </p>
-                </div>
-              </div>
-              {weekly && (
-                <WeeklyRhythm
-                  weeks={weekly.weeks}
-                  onOpenFavorites={onOpenFavorites}
-                  lowPower={lowPower}
-                />
-              )}
-              <div className="section-heading today-second-heading">
-                <div>
-                  <h2>开战战绩</h2>
-                  <p className="body-small muted">
-                    按「曾到达」口径：到过该阶段的岗位都计入（含之后后退的）；约面含拿
-                    Offer 的岗位。
-                  </p>
-                </div>
-              </div>
-              {pipeline.funnel && <RecordBoard funnel={pipeline.funnel} />}
-              <div className="section-heading today-second-heading">
-                <div>
-                  <h2>近 7 天新入库</h2>
-                </div>
-              </div>
-              {newJobs.length === 0 ? (
-                <div className="inline-empty">近 7 天没有新岗位入库。</div>
-              ) : (
-                <ul className="today-new-list">
-                  {newJobs.map((item) => (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        className="text-button today-due-title"
-                        onClick={() => onOpenJob(item.id)}
-                      >
-                        {item.title} · {item.company}
-                      </button>
-                      <span className="tiny-label">
-                        {sourceNames[item.source] || item.source} ·{" "}
-                        {relativeDays(item.first_seen_at, "本周")}入库
-                        {item.starred ? " · 已收藏" : ""}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
           </div>
 
-          {/* 备战与行动（2026-11-28 重排）：并排收窄放次屏，待跟进/数据一览前置。 */}
+          {/* 备战与行动（2026-11-28 重排；2026-12-12 上移到第二行）：三队列都在首屏。 */}
           <div className="today-duo">
             {/* 面试备战（2026-11-24）：今日页只展示今天的必做进度与连续天数，完整计划在工作区。 */}
             <PrepCard
@@ -500,6 +415,111 @@ export function TodayView({
               )
             )}
           </div>
+
+          {/* 数据一览：规模 + 三个回顾区并排。 */}
+          <section
+            className="paper-panel today-panel today-numbers"
+            aria-label="数据一览"
+          >
+            <div className="section-heading">
+              <div>
+                <h2>数据一览</h2>
+              </div>
+            </div>
+            <div className="today-stats">
+              <button
+                type="button"
+                className="today-stat"
+                onClick={onOpenJobs}
+              >
+                <b>{counts.jobs.toLocaleString()}</b>
+                <span>岗位档案</span>
+              </button>
+              <button
+                type="button"
+                className="today-stat"
+                onClick={onOpenFavorites}
+              >
+                <b>{counts.favorites.toLocaleString()}</b>
+                <span>收藏</span>
+              </button>
+              <button
+                type="button"
+                className="today-stat"
+                onClick={onOpenFavorites}
+                title="管线中的岗位都在收藏夹里，点开继续推进"
+              >
+                <b>{counts.tracked.toLocaleString()}</b>
+                <span>管线中</span>
+              </button>
+              <button
+                type="button"
+                className="today-stat"
+                onClick={onOpenEvidence}
+                title="公司资料库：主体档案、证据与检索"
+              >
+                <b>{counts.companies.toLocaleString()}</b>
+                <span>公司主体</span>
+              </button>
+              <button
+                type="button"
+                className="today-stat"
+                onClick={onOpenEvidence}
+                title={`公告、网页企业信息、平台自述等外部材料；另有本机派生记录 ${counts.evidence_derived.toLocaleString()} 条与岗位快照，不计入此数，在公司资料库可见`}
+              >
+                <b>{counts.evidence.toLocaleString()}</b>
+                <span>公司证据</span>
+              </button>
+              </div>
+            <div className="today-reports">
+              <div className="today-report">
+                <h3 className="today-report-title">本周节奏</h3>
+                <p className="body-small muted">
+                  按周聚合管线推进，环比上周——节奏比单日爆发更可靠。
+                </p>
+                {weekly && (
+                  <WeeklyRhythm
+                    weeks={weekly.weeks}
+                    onOpenFavorites={onOpenFavorites}
+                    lowPower={lowPower}
+                  />
+                )}
+              </div>
+              <div className="today-report">
+                <h3 className="today-report-title">开战战绩</h3>
+                <p className="body-small muted">
+                  按「曾到达」口径：到过该阶段的岗位都计入（含之后后退的）；约面含拿
+                  Offer 的岗位。
+                </p>
+                {pipeline.funnel && <RecordBoard funnel={pipeline.funnel} />}
+              </div>
+              <div className="today-report">
+                <h3 className="today-report-title">近 7 天新入库</h3>
+                {newJobs.length === 0 ? (
+                  <div className="inline-empty">近 7 天没有新岗位入库。</div>
+                ) : (
+                  <ul className="today-new-list">
+                    {newJobs.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          className="text-button today-due-title"
+                          onClick={() => onOpenJob(item.id)}
+                        >
+                          {item.title} · {item.company}
+                        </button>
+                        <span className="tiny-label">
+                          {sourceNames[item.source] || item.source} ·{" "}
+                          {relativeDays(item.first_seen_at, "本周")}入库
+                          {item.starred ? " · 已收藏" : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </section>
 
           <section className="paper-panel today-panel" aria-label="最近采集">
             <div className="section-heading">

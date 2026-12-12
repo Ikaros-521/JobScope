@@ -293,6 +293,10 @@ class JobBatchUpdate(RequestModel):
     pipeline_due: str | None = Field(default=None, max_length=10)
     # 求职线（2026-11-22 P1）：main=主线保底 / shift=转型线，漏斗按线分母；'' 显式清空，None 不改。
     pipeline_track: Literal['main', 'shift', ''] | None = Field(default=None)
+    # 待决策结论（2026-12-12 批次 7B）：no=不投、later=稍后（decide_days 天后回队列，缺省 7 天）、
+    # ''=撤销；None 不改。上限与 decide_queue.DECIDE_MAX_DAYS 一致。
+    decide: Literal['no', 'later', ''] | None = Field(default=None)
+    decide_days: int | None = Field(default=None, ge=1, le=90)
 
     @field_validator("pipeline_due")
     @classmethod

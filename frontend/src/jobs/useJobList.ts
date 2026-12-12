@@ -19,6 +19,8 @@ export type JobFilters = {
   /** 三态：null=不过滤；true=只看已评估；false=只看未评估（待决策队列用）。 */
   hasReport: boolean | null;
   order: string;
+  /** 待决策队列（2026-12-12 批次 7B）：口径与今日概览一致，见 jobQuery。 */
+  decideOpen: boolean;
 };
 
 export function useJobList(options: {
@@ -43,6 +45,7 @@ export function useJobList(options: {
     jdComplete: false,
     hasReport: null,
     order: "",
+    decideOpen: false,
   });
   const jobsRequest = useRef(0);
 
@@ -71,7 +74,8 @@ export function useJobList(options: {
             !active.pipeline &&
             !active.jdComplete &&
             !active.hasReport &&
-            !active.order
+            !active.order &&
+            !active.decideOpen
           ) {
             setJobsTotal(data.total);
             options.onTotalChange(data.total);

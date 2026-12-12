@@ -36,6 +36,11 @@ export type Job = {
   // 大概无回音（2026-12-11 批次 6）：已投递超过 14 天没变化且没设截止日。后端读路径现算、不落库，
   // 只有确有此事的岗位才带这个键（值 = 已多少天没变化）。
   quiet_days?: number;
+  // 待决策结论（2026-12-12 批次 7B）：'不投' / '稍后'（decide_until 之前不回队列）。用户意图，重采集幸存；
+  // 标星或给管线状态（去投）时连带清掉。
+  decide?: "no" | "later";
+  decide_until?: string; // YYYY-MM-DD
+  decided_at?: string;
 };
 // 漏斗转化与归因（2026-11-22）：曾到达口径（事件流∪当前状态），分母不足时 rate 为 null。
 // 推进天数给中位+四分位；1 条样本就算，n<10 时前端标注「参考有限」。
@@ -1171,12 +1176,58 @@ export function patchJobs(
     pipeline_note?: string;
     pipeline_due?: string;
     pipeline_track?: "main" | "shift" | "";
+    // 待决策结论（2026-12-12 批次 7B）：'不投' / '稍后'（decide_days 天后回队列，缺省 7 天）；'' 撤销。
+    decide?: "no" | "later" | "";
+    decide_days?: number;
   },
 ) {
   return api<PatchJobsResult>("/jobs", {
     method: "PATCH",
     body: JSON.stringify({ ids, ...patch }),
   });
+}
+// 待决策队列（2026-12-12 批次 7B）：今日概览里独立加载的一块，不并进 /dashboard——粗排要逐条过
+// 几百个岗位的正文，不该拖慢今日页其余部分的首屏。口径、排序与三理由都在后端 decide_queue 一处。
+// brief 的每一句只陈述核对过的事实；匹配点可以为空（「没命中」不等于「不合适」，照样列出）。
+export type DecideBrief = {
+  score: number;
+  matches: string[];
+  blockers: string[]; // 与偏好的硬冲突：只用来沉底，不用来滤掉
+  cautions: string[];
+};
+export type DecideItem = Pick<
+  Job,
+  | "id"
+  | "title"
+  | "company"
+  | "location"
+  | "salary"
+  | "url"
+  | "source"
+  | "updated_at"
+  | "reliability_score"
+  | "rule_terms_hit"
+  | "rule_terms_total"
+> & { brief: DecideBrief };
+export type DecideQueue = {
+  items: DecideItem[];
+  total: number; // 当前来源口径下的待决策总数
+  counts: Record<string, number>; // 各来源的待决策数（不受来源筛选影响，来源切换按钮显示用）
+  sources: string[];
+  snooze_days: number;
+  preference_count: number;
+  resume_saved: boolean;
+  ranked_with_hits: number; // 粗排分大于 0 的条数：偏好/简历没配时为 0，界面据此说实话
+};
+export function getDecideQueue(
+  params: { sources?: string; limit?: number; offset?: number } = {},
+) {
+  const query = new URLSearchParams();
+  if (params.sources) query.set("sources", params.sources);
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.offset) query.set("offset", String(params.offset));
+  const text = query.toString();
+  return api<DecideQueue>(`/jobs/decide${text ? `?${text}` : ""}`);
 }
 export function startDetailBatch(ids?: string[]) {
   return post<{ task: Task }>("/browser/details", ids ? { ids } : {});

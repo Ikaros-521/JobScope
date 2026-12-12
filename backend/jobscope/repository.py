@@ -429,10 +429,12 @@ class Repository:
             # 机会管线状态与跟进信息（2026-11-17/18）、去重标记（2026-11-19）同为用户意图，随收藏一起幸存。
             # 求职线标记（2026-11-22 P1）与平台投递溯源（2026-11-23）同理（2026-11-24 补入：此前漏了
             # pipeline_track，一次重采集就把「转型线」静默抹掉）。
+            # 待决策结论（2026-12-12 批次 7B）：「不投」「稍后」同是用户意图，不进名单就会被一次
+            # 日常刷新抹掉、岗位重新回到待决策队列顶部。
             if previous:
                 for field in ('starred', 'starred_at', 'pipeline_status', 'pipeline_status_changed_at',
                               'pipeline_note', 'pipeline_due', 'pipeline_track', 'applied_at', 'applied_source',
-                              'duplicate_of'):
+                              'duplicate_of', 'decide', 'decide_until', 'decided_at'):
                     if field in previous:
                         item[field] = previous[field]
             item['platform_tags'] = list(dict.fromkeys(data.get('platform_tags', data.get('tags', []))))
@@ -1277,11 +1279,15 @@ class Repository:
         管线状态（2026-11-17）与收藏共用一个篮子：给未收藏岗位设状态会自动收藏（进入管理视图）；
         取消收藏时管线状态一并清掉（离开篮子即离开管线）。'' 表示显式移出管线。
         跟进信息（2026-11-18）：note/due 独立于状态可改（清空状态/取消收藏时连带清掉），
-        '' 显式清空、缺省不动。求职线（2026-11-22 P1）：main/shift 双轨标记，同 note/due 语义。"""
+        '' 显式清空、缺省不动。求职线（2026-11-22 P1）：main/shift 双轨标记，同 note/due 语义。
+        待决策结论（2026-12-12 批次 7B）：decide='no'（不投）/ 'later'（稍后，decide_until 到期回队列），
+        '' 撤销；标星或给状态（去投）时连带清掉——岗位已经离开待决策。"""
         fields = {key: patch[key] for key in ('location', 'salary', 'tags', 'starred', 'pipeline_status',
-                                              'pipeline_note', 'pipeline_due', 'pipeline_track') if key in patch}
+                                              'pipeline_note', 'pipeline_due', 'pipeline_track',
+                                              'decide', 'decide_days') if key in patch}
         if not fields:
             return 0
+        from . import decide_queue
         updated = 0
         # 整批单事务（2026-11-28 审计 P1-5）：此前逐岗位开连接起事务，N 条 = N 次写库
         # 往返，且批内部分失败会留下半更新状态；批量语义本就该 all-or-nothing。
@@ -1298,7 +1304,8 @@ class Repository:
                     item.setdefault('platform_tags', [])
                     item['personal_tags'] = list(dict.fromkeys(fields['tags']))
                 item.update({key: value for key, value in fields.items()
-                             if key not in ('tags', 'pipeline_note', 'pipeline_due', 'pipeline_track')})
+                             if key not in ('tags', 'pipeline_note', 'pipeline_due', 'pipeline_track',
+                                            'decide', 'decide_days')})
                 if 'tags' in fields:
                     item['tags'] = list(dict.fromkeys(item['platform_tags'] + item['personal_tags']))
                 # 跟进信息/求职线：空串显式清空（键整个移除），缺省不动。
@@ -1324,6 +1331,21 @@ class Repository:
                     if not item.get('starred'):
                         item['starred'] = True
                         item['starred_at'] = now()
+                # 待决策结论：标星 / 给状态说明岗位已经去投或进了管线，结论一并清掉（两者同批传时以去投为准）。
+                left_queue = bool(fields.get('starred')) or bool(fields.get('pipeline_status'))
+                decision = '' if left_queue else fields.get('decide')
+                if decision == '':
+                    for key in ('decide', 'decide_until', 'decided_at'):
+                        item.pop(key, None)
+                elif decision:
+                    item['decide'] = decision
+                    item['decided_at'] = now()
+                    if decision == 'later':
+                        days = max(1, min(decide_queue.DECIDE_MAX_DAYS,
+                                          int(fields.get('decide_days') or decide_queue.DECIDE_SNOOZE_DAYS)))
+                        item['decide_until'] = decide_queue.snooze_until(business_today(), days)
+                    else:
+                        item.pop('decide_until', None)
                 if 'salary' in fields:
                     item.update(self._salary_numbers(item['salary']))
                 item['evidence_ids'] = []
@@ -1560,7 +1582,7 @@ class Repository:
     def page(self, resource, page=1, page_size=20, q='', location='', source='', salary_min=None, salary_max=None,
              company=None, job_id=None, linked_job_id=None, include_job_postings=True,
              trim_description=None, trim_text=None, starred=False, pipeline_status='',
-             order='', jd_complete=False, has_report=None, kind_group=''):
+             order='', jd_complete=False, has_report=None, kind_group='', decide=''):
         """Bounded SQL queries; filters run before count and pagination.
 
         trim_description / trim_text 仅供列表 HTTP 端点裁剪大字段（前端列表只渲染摘要，
@@ -1568,6 +1590,8 @@ class Repository:
         jobs 的 order（2026-12-06 批次 2）：''=最近更新（默认）、'salary'=月薪上限降、
         'score'=最新一份非空适配分降（子查询取该岗位最新出分报告）。jd_complete /
         has_report 是决策信息筛选；排序与筛选都在计数之前，total 随之变化。
+        jobs 的 decide='open'（2026-12-12 批次 7B）：还在待决策队列里——完整 JD、没有报告、
+        未收藏、不在管线、没判「不投」、不在「稍后」期内，口径与 /api/jobs/decide 同一处。
         """
         where, params = [], []
         if resource == 'jobs':
@@ -1587,6 +1611,11 @@ class Repository:
                 where.append('id IN (SELECT DISTINCT job_id FROM reports)')
             elif has_report is False:
                 where.append('id NOT IN (SELECT DISTINCT job_id FROM reports)')
+            if decide == 'open':
+                from . import decide_queue
+                extra, extra_params = decide_queue.open_conditions(business_today())
+                where.extend(extra)
+                params.extend(extra_params)
         elif resource == 'evidence':
             table, order = 'evidence', 'rowid DESC'
             if not include_job_postings:

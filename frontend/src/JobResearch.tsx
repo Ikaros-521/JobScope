@@ -36,6 +36,12 @@ import { trackedFeedback, watchResearchTasks } from "./researchWatch";
 import type { ResearchProgress, ResearchWatchResult } from "./researchWatch";
 import { ManualJobDescription } from "./ManualJobDescription";
 import { JobCard } from "./JobCard";
+import {
+  DecideRowActions,
+  probeDecideSupport,
+  RESTART_HINT,
+  decideSupported,
+} from "./jobs/DecideCard";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { JobResearchDialogs } from "./jobs/JobResearchDialogs";
 import { JobEvidence } from "./jobs/JobEvidence";
@@ -59,7 +65,10 @@ import type { SourcesTab } from "./SourcesView";
 // 筛选与选中状态；跨视图联动经三个信号进来：openRequest（收藏/今日概览点名岗位或列表）、
 // favoritesTick（收藏变动后按需重刷）、refreshTick（顶栏刷新）。
 export type JobOpenRequest =
-  { kind: "job"; id: string; token: number } | { kind: "list"; token: number };
+  | { kind: "job"; id: string; token: number }
+  | { kind: "list"; token: number }
+  // 待决策队列（2026-12-12 批次 7B）：今日概览的「看全部」带着当前来源过来，列表按同一份口径筛。
+  | { kind: "decide"; sources: string; token: number };
 export function JobResearch({
   active,
   loading,
@@ -168,6 +177,8 @@ export function JobResearch({
       jdComplete: false,
       hasReport: null,
       order: "",
+      // 待决策队列模式不落 localStorage：它是个「进来处理一轮」的工作态，刷新后回到默认列表。
+      decideOpen: false,
     };
     try {
       const saved = JSON.parse(
@@ -178,13 +189,14 @@ export function JobResearch({
         ...saved,
         q: "",
         hasReport: saved?.hasReport === true ? true : null,
+        decideOpen: false,
       };
     } catch {
       return base;
     }
   });
   useEffect(() => {
-    const { q: _q, ...rest } = archiveDraft;
+    const { q: _q, decideOpen: _d, ...rest } = archiveDraft;
     try {
       localStorage.setItem("jobscope-jobs-filters-v2", JSON.stringify(rest));
     } catch {
@@ -338,7 +350,10 @@ export function JobResearch({
   useEffect(() => {
     if (!openRequest) return;
     if (openRequest.kind === "job") selectJob(openRequest.id);
-    else setPaneFocus("info");
+    else {
+      setPaneFocus("info");
+      if (openRequest.kind === "decide") void enterDecideQueue(openRequest);
+    }
     onOpenHandled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
@@ -704,6 +719,7 @@ export function JobResearch({
     archiveDraft.pipeline,
     archiveDraft.jdComplete ? "jd" : "",
     archiveDraft.hasReport !== null ? "report" : "",
+    archiveDraft.decideOpen ? "decide" : "",
   ].filter(Boolean).length;
   function clearArchiveFilters() {
     const cleared: JobFilters = {
@@ -717,6 +733,7 @@ export function JobResearch({
       jdComplete: false,
       hasReport: null,
       order: "",
+      decideOpen: false,
     };
     setArchiveDraft(cleared);
     document
@@ -824,6 +841,7 @@ export function JobResearch({
           : current,
       );
       void refreshFavorites();
+      scheduleQueueReload(); // 队列模式：标星即离开待决策
       // 标星即提示（批次 2 D2 + 批次 4 D）：后端起了评估 / 补齐参考就如实说（没起不提）；toast 带
       // 一键评估动作（后端开关打开时 star 钩子已自动起 run，这里再点会命中同一注册表 reused，
       // 不会重复跑）。
@@ -874,6 +892,7 @@ export function JobResearch({
           : current,
       );
       void refreshFavorites();
+      scheduleQueueReload(); // 队列模式：给了状态即离开待决策
       // 设状态会自动收藏：后端因此起了补齐参考就如实说（批次 4 D）。
       toast(
         trackedFeedback(
@@ -896,6 +915,93 @@ export function JobResearch({
         ? { ...current, job: { ...current.job, ...patch } }
         : current,
     );
+  }
+
+  // 「待决策队列」入口（页内按钮，或今日概览带着当前来源点名过来）：先探一下后端认不认新口径
+  // ——旧后端没有 /api/jobs/decide。认就按同一份口径筛（decide=open）并露出行内键；不认退回
+  // 旧的筛选条件（未收藏 + 完整 JD + 未评估，来源不动）并提示重启，行内键不露出——点了只会 422。
+  // 排序用默认的最近更新：这批岗位没有适配分，偏好粗排的顺序只在今日概览那一盘里体现。
+  async function enterDecideQueue(request?: { sources: string }) {
+    const supported = await probeDecideSupport();
+    const next: JobFilters = {
+      ...archiveDraft,
+      q: "",
+      location: "",
+      salaryMin: "",
+      salaryMax: "",
+      starred: false,
+      pipeline: "",
+      source: request
+        ? request.sources === "all"
+          ? ""
+          : request.sources
+        : archiveDraft.source,
+      jdComplete: true,
+      hasReport: false,
+      order: "",
+      decideOpen: supported === true,
+    };
+    setArchiveDraft(next);
+    await perform("filter", async () => {
+      await loadJobs(next, 1);
+    });
+    if (supported !== true)
+      toast(
+        `${RESTART_HINT}。重启前「待决策队列」按旧口径筛选：未收藏 + 完整 JD + 未评估`,
+        "notice",
+        false,
+        undefined,
+        12000,
+      );
+  }
+
+  // 待决策结论（2026-12-12 批次 7B）：队列模式的行内「不投 / 稍后」与详情页「改回待决策」。
+  // 岗位离开队列的方式有三种（判不投 / 稍后、标星、给状态），队列模式下都不立刻重拉——连点时
+  // 列表在鼠标下方位移会点到下一行；停手 800ms 后再补位（同今日概览待决策面板的
+  // 「整盘处理完再换」）。
+  const QUEUE_RELOAD_DELAY_MS = 800;
+  const queueReloadTimer = useRef(0);
+  const jobsInfoRef = useRef(jobsInfo);
+  useEffect(() => {
+    jobsInfoRef.current = jobsInfo;
+  }, [jobsInfo]);
+  useEffect(() => () => window.clearTimeout(queueReloadTimer.current), []);
+  function scheduleQueueReload() {
+    if (!archiveDraft.decideOpen) return;
+    window.clearTimeout(queueReloadTimer.current);
+    queueReloadTimer.current = window.setTimeout(() => {
+      void loadJobs(undefined, jobsInfoRef.current.page || 1).catch(() => {
+        /* 读失败已落 jobsError，列表显示错误态 */
+      });
+    }, QUEUE_RELOAD_DELAY_MS);
+  }
+  async function setDecision(item: Job, verdict: "no" | "later" | "") {
+    await perform("decide", async () => {
+      await patchJobs([item.id], { decide: verdict });
+      // decide_until 由后端按业务日算，本地不猜：下一次列表 / 详情刷新带回。
+      const local: Partial<Job> = {
+        decide: verdict || undefined,
+        decide_until: undefined,
+        decided_at: verdict ? new Date().toISOString() : undefined,
+      };
+      patchLocalJob(item.id, local);
+      setDetail((current) =>
+        current?.job.id === item.id
+          ? { ...current, job: { ...current.job, ...local } }
+          : current,
+      );
+      if (verdict) {
+        toast(
+          verdict === "no"
+            ? "已记下「不投」——档案与证据都还在"
+            : "已记下「稍后」，7 天后回到待决策",
+          "notice",
+          false,
+          { label: "撤销", onClick: () => void setDecision(item, "") },
+        );
+      }
+      scheduleQueueReload();
+    });
   }
 
   // 报告缺口 → 工坊闭环（P1，2026-11-19）：未满足/部分满足的要求与缺口清单组装成优化重点
@@ -1224,26 +1330,8 @@ export function JobResearch({
                 <button
                   type="button"
                   className="text-button small"
-                  title="待决策队列：未收藏 + 完整 JD，按最新适配分排序——从最有把握的开始过一遍（S 键收藏即进管线）"
-                  onClick={() => {
-                    const next: JobFilters = {
-                      ...archiveDraft,
-                      q: "",
-                      source: "",
-                      location: "",
-                      salaryMin: "",
-                      salaryMax: "",
-                      starred: false,
-                      pipeline: "",
-                      jdComplete: true,
-                      hasReport: false,
-                      order: "score",
-                    };
-                    setArchiveDraft(next);
-                    void perform("filter", async () => {
-                      await loadJobs(next, 1);
-                    });
-                  }}
+                  title="待决策队列：完整 JD、没出过报告、未收藏、没判「不投」或「稍后」——与今日概览同一份口径（2026-12-12 批次 7B）。日常在这里处理前 5 个更快：今日概览 → 待决策"
+                  onClick={() => void enterDecideQueue()}
                 >
                   待决策队列
                 </button>
@@ -1586,7 +1674,19 @@ export function JobResearch({
                       keyboardFocus={index === keyboardIndex}
                       onToggleSelection={toggleJobSelection}
                       onOpen={selectJob}
-                      onToggleStar={(item) => void toggleStar(item)}
+                      onToggleStar={(entry) => void toggleStar(entry)}
+                      // 队列模式：行内直接给「不投 / 稍后」，扫列表就能处理（2026-12-12 批次 7B）。
+                      actions={
+                        archiveDraft.decideOpen && decideSupported() ? (
+                          <DecideRowActions
+                            item={item}
+                            busy={Boolean(busy)}
+                            onDecide={(verdict) =>
+                              void setDecision(item, verdict)
+                            }
+                          />
+                        ) : undefined
+                      }
                     />
                   ))}
                 </div>
@@ -1668,6 +1768,18 @@ export function JobResearch({
                           截止 {job.pipeline_due}
                           {isDueOverdue(job.pipeline_due) ? "（逾期）" : ""}
                         </span>
+                      )}
+                      {/* 待决策结论（2026-12-12 批次 7B）：「不投 / 稍后」只是标记，随时改回。 */}
+                      {job.decide && (
+                        <Button
+                          className="button secondary small"
+                          disabled={Boolean(busy)}
+                          title="清掉结论，岗位回到今日概览的待决策队列"
+                          onClick={() => void setDecision(job, "")}
+                        >
+                          <Icon name="close" size={13} />
+                          {job.decide === "no" ? "不投 · 改回待决策" : "稍后 · 改回待决策"}
+                        </Button>
                       )}
                       <Button
                         className="button secondary small"

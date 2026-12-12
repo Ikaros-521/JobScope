@@ -850,6 +850,12 @@ export default function App() {
                 setView("jobs");
               }}
               onOpenSettings={() => openSettings("system")}
+              onOpenDecideQueue={(sources) => {
+                setJobOpenRequest({ kind: "decide", sources, token: Date.now() });
+                setView("jobs");
+              }}
+              onOpenProfile={() => setView("profile")}
+              onOpenResume={() => setView("resume")}
               onPrescriptionNavigate={openPrescriptionTarget}
               onOpenPrepPlan={() => setView("prep-plan")}
               onOpenEvidence={() => setView("evidence")}

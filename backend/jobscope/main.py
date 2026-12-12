@@ -712,16 +712,18 @@ def create_app(data_dir=None):
              salary_min: float | None = Query(default=None, ge=0), salary_max: float | None = Query(default=None, ge=0),
              starred: bool = Query(default=False), pipeline_status: str = Query(default="", max_length=20),
              order: str = Query(default="", max_length=10), jd_complete: bool = Query(default=False),
-             has_report: bool | None = Query(default=None),
+             has_report: bool | None = Query(default=None), decide: str = Query(default='', max_length=10),
              page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
         # 列表卡片只渲染摘要：description 裁剪后整页响应从 MB 级降到几十 KB，全文走 /jobs/{id}。
         # order/jd_complete/has_report（2026-12-06 批次 2）：列表直显决策信息后的排序与筛选；
         # order 仅接受白名单值，非法值退回默认更新序。
+        # decide=open（2026-12-12 批次 7B）：岗位研究页的「待决策队列」与今日概览同一份口径。
         if order not in ("", "salary", "score"):
             order = ""
         result = repo.page('jobs', page, page_size, q=q, location=location, source=source, salary_min=salary_min,
                            salary_max=salary_max, starred=starred, pipeline_status=pipeline_status, trim_description=600,
-                           order=order, jd_complete=jd_complete, has_report=has_report)
+                           order=order, jd_complete=jd_complete, has_report=has_report,
+                           decide='open' if decide == 'open' else '')
         # 大概无回音（2026-12-11 批次 6）：派生标记随列表下发，卡片显示用；不落库。
         pipeline_hygiene.annotate(result['jobs'])
         return result
@@ -1090,6 +1092,10 @@ def create_app(data_dir=None):
     # 全库回填（2026-12-09 决策队列 B2）：可靠度免费层 + 评估 LLM 慢层；骨架与语义在 backfill.py。
     from .api_backfill import register as register_backfill
     register_backfill(app, repo)
+
+    # 待决策队列（2026-12-12 批次 7B）：字面路由，必须排在下面的 /api/jobs/{job_id} 之前。
+    from .api_decide import register as register_decide
+    register_decide(app, repo)
 
     # ── 主体归并：规则分层只出建议（自动合并数为 0）；一键全收 / 逐对确认 / 手动合并 / 拆分是最终事实源。 ──
 

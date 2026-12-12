@@ -29,7 +29,8 @@ function DecisionSignals({ item }: { item: Job }) {
     needsFullJd(item) ||
     item.description_status === "complete" ||
     item.pipeline_status ||
-    item.quiet_days != null;
+    item.quiet_days != null ||
+    item.decide != null;
   if (!any) return null;
   return (
     <div className="job-card-signals">
@@ -86,6 +87,26 @@ function DecisionSignals({ item }: { item: Job }) {
           无回音 {item.quiet_days} 天
         </span>
       ) : null}
+      {/* 待决策结论（2026-12-12 批次 7B）：「不投」「稍后」是用户自己的判断，卡片照实显示。
+          只是标记：档案与证据原样保留，详情页可「改回待决策」。 */}
+      {item.decide === "no" && (
+        <span
+          className="job-signal muted"
+          data-testid="job-decide-signal"
+          title="你判了「不投」：不再出现在待决策队列，档案与证据原样保留。详情页可改回待决策"
+        >
+          不投
+        </span>
+      )}
+      {item.decide === "later" && (
+        <span
+          className="job-signal muted"
+          data-testid="job-decide-signal"
+          title={`你判了「稍后」：${item.decide_until ? `${item.decide_until} 起` : "到期后"}回到待决策队列`}
+        >
+          稍后{item.decide_until ? ` · ${item.decide_until.slice(5)}` : ""}
+        </span>
+      )}
     </div>
   );
 }
