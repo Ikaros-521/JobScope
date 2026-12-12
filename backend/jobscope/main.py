@@ -69,8 +69,7 @@ logger = logging.getLogger(__name__)
 
 # 上下文压缩摘要的常量与实现已迁 compress_runs（2026-11-28 审计 P1-4）；
 # 测试从 main 导入的符号经此再导出保持兼容。
-from .compress_runs import (SUMMARY_CHUNK_CHARS, SUMMARY_MAX_CHARS, SUMMARY_SYSTEM,
-                            _summary_chunks, summarise_messages)  # noqa: F401
+from .compress_runs import SUMMARY_CHUNK_CHARS, SUMMARY_MAX_CHARS, SUMMARY_SYSTEM, _summary_chunks, summarise_messages  # noqa: F401
 
 
 class StaticGZipMiddleware(GZipMiddleware):
@@ -1883,7 +1882,7 @@ def create_app(data_dir=None):
 
     @app.delete('/api/interview/sessions/{session_id}')
     def delete_interview_session(session_id: str = PathParam(max_length=100)):
-        session = get_session_or_404(session_id)
+        get_session_or_404(session_id)
         handle = interview_runs.active_for_session(session_id)
         if handle:
             raise HTTPException(409, '场次正在生成中，请先停止再删除')
@@ -2199,7 +2198,7 @@ def create_app(data_dir=None):
 
     @app.delete('/api/experiences/{experience_id}')
     def delete_experience(experience_id: str = PathParam(max_length=100)):
-        record = get_experience_or_404(experience_id)
+        get_experience_or_404(experience_id)
         if experience_runs.active_for_experience(experience_id):
             raise HTTPException(409, '面经正在分析中，请先停止再删除')
         # 软删（批次 3 回收站）：媒体文件在彻底删除时才清理。
@@ -3033,7 +3032,8 @@ def create_app(data_dir=None):
                 output = details.collect_detail(job, data_dir=data_dir,
                                                 turn={**task_progress(repo, task, working='正在读取完整职责'),
                                                       'priority': True})
-                saved = details.save_detail(repo, output) if output['status'] == 'completed' else job
+                if output['status'] == 'completed':
+                    details.save_detail(repo, output)
                 task.update(kind='job_details', status=output['status'], message=output['message'],
                             count=int(output['status'] == 'completed'))
                 repo.update_task(task)

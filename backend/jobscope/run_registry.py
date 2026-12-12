@@ -13,15 +13,6 @@ run。本基座统一：查重、登记、起线程一次性完成，SSE 重放�
   持锁，不迁。
 - `sse_frame` 原驻 chat_runs，现移到这里作单一来源（chat_runs 再导出保持兼容）。
 """
-import json
-import threading
-import time
-
-
-def sse_frame(event, data):
-    return f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
-
-
 import asyncio
 import json
 import threading

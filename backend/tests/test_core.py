@@ -252,7 +252,7 @@ def test_old_noise_tasks_pruned_on_startup_with_ninety_day_window(tmp_path):
     # failed/needs_login 等可行动状态全量保留；created_at 解析失败保守保留；
     # research_runs 快照只留最近 100 条；开关关闭后只增不减。
     from datetime import datetime, timedelta, timezone
-    from jobscope.repository import Repository, now
+    from jobscope.repository import Repository
     repo = Repository(tmp_path)
 
     def stamp(days):

@@ -3,7 +3,6 @@
 场次/逐字稿/面经/资料条目四类覆盖；级联（对话/归因/媒体）只在 purge 时发生。
 全部 create_app(tmp_path) / Repository(tmp_path) 隔离。
 """
-import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path

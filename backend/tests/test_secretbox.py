@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from jobscope.main import create_app
-from jobscope.repository import Repository
 from jobscope.secretbox import MARKER, protect, reveal
 
 
