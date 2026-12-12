@@ -37,6 +37,8 @@ def test_static_assets_served_gzipped(client):
 
 
 def test_index_shell_is_served_with_no_cache(client):
+    if not (Path(__file__).resolve().parents[2] / 'frontend' / 'dist' / 'index.html').exists():
+        pytest.skip('frontend dist 未构建：先 npm run build 再跑测试')
     shell = client.get('/')
     assert shell.status_code == 200
     assert shell.headers.get('Cache-Control') == 'no-cache'

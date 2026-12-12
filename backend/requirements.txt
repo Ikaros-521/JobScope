@@ -1,6 +1,9 @@
 ﻿fastapi>=0.115,<1
 uvicorn>=0.30,<1
 httpx>=0.27,<1
+# starlette TestClient 的首选传输（锁文件已钉版本）；缺它时回落 classic httpx，
+# 测试里对 httpx.Client.post 的打桩会连带拦住 TestClient 自己的请求（CI 三连挂的根因）。
+httpx2>=2.14,<3
 PyYAML>=6,<7
 pydantic>=2.8,<3
 pytest>=8,<10

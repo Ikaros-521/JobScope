@@ -12,3 +12,4 @@ __pycache__/
 # ASR 模型缓存（面经功能，可选依赖；只读资产，跨实例共享，不进 .data/）
 /.models/
 ux-review/ui-diagnosis/
+.venv-ci/
