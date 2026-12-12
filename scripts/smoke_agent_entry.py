@@ -1,7 +1,7 @@
 """Agent 入口前置 + 基础模式引导 + today_brief/interview_job 工具的 8766 隔离实例冒烟。
 
 覆盖 2026-12-04 交付：
-1. 导航重排：五组重排后「今日」组第一项是「全局对话」；
+1. 导航：常用入口常驻，第一项是「全局对话」（2026-12-12 批次 7 导航分层）；
 2. 今日概览顶部 Agent 入口区：无模型态（基础模式引导 + 快速配置卡）与有模型态（chips/发起对话）；
 3. 全局对话欢迎态能力快捷卡 + 无模型引导；
 4. chip 模板 → 发起对话即自动发送（2026-12-09 任务预填即发）→ 假模型 SSE 工具循环：today_brief
@@ -147,8 +147,8 @@ def main():
             except Exception:
                 pass
 
-            # 1) 导航重排：五组重排后「今日」组第一项是全局对话（#nav-group-today 即导航项容器）
-            first = page.locator('#nav-group-today > button').first
+            # 1) 导航分层（2026-12-12 批次 7）：常用入口常驻，第一项是全局对话（#nav-quick 即常用入口容器）
+            first = page.locator('#nav-quick > button').first
             expect(first).to_contain_text('全局对话')
 
             # 2) 无模型态：入口区 + 基础模式引导 + 快速配置卡

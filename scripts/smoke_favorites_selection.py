@@ -56,9 +56,7 @@ def main():
             page.keyboard.press('Escape')
         except Exception:
             pass
-        nav_toggle = page.get_by_role('button', name='找机会', exact=True).first
-        if nav_toggle.get_attribute('aria-expanded') == 'false':
-            nav_toggle.click()
+        # 收藏在常用入口里（2026-12-12 批次 7 导航分层），常驻可见，不用先展开分组。
         page.locator('.sidebar').get_by_role('button', name=re.compile(r'^收藏')).click()
         page.locator('.favorites-view').get_by_label('选择岗位：受控岗位0 · 受控甲公司', exact=True).check()
         page.locator('.favorites-view').get_by_label('选择岗位：受控岗位2 · 受控甲公司', exact=True).check()
@@ -66,6 +64,10 @@ def main():
         page.locator('.favorites-view').get_by_label('选择岗位：受控岗位1 · 受控乙公司', exact=True).check()
         expect(page.get_by_text('跨页已选 3 项（本页 1 项）', exact=True)).to_be_visible()
         page.get_by_role('button', name='横评选中公司', exact=True).click()
+        # 公司对比在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开。
+        workspace = page.get_by_role('navigation', name='主导航').get_by_role('button', name='全部工作区', exact=True)
+        if workspace.get_attribute('aria-expanded') == 'false':
+            workspace.click()
         page.get_by_role('button', name=re.compile(r'^公司对比')).click()
         expect(page.locator('.compare-chip')).to_have_count(2)
         expect(page.locator('.compare-chip').filter(has_text='受控甲公司')).to_have_count(1)

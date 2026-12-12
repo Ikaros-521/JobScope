@@ -15,9 +15,14 @@ from playwright.sync_api import expect, sync_playwright
 
 def navigate(page, name):
     nav = page.get_by_role('navigation', name='主导航')
-    button = nav.get_by_role('button', name=name, exact=True)
-    if not button.is_visible():
+    if not nav.is_visible():
         page.get_by_role('button', name='工作区导航', exact=True).click()
+    button = nav.get_by_role('button', name=name, exact=True)
+    if not button.count():
+        # 「数据与采集」「我的简历」在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开。
+        workspace = nav.get_by_role('button', name='全部工作区', exact=True)
+        if workspace.get_attribute('aria-expanded') == 'false':
+            workspace.click()
     button.click()
 
 

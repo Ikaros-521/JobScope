@@ -138,10 +138,9 @@ def main():
                 page.keyboard.press('Escape')
             except Exception:
                 pass
-            nav_item = page.locator('#nav-group-today > button').first
+            # 全局对话在常用入口里（2026-12-12 批次 7 导航分层），#nav-quick 即常用入口容器，常驻可见。
+            nav_item = page.locator('#nav-quick > button').first
             expect(nav_item).to_contain_text('全局对话')
-            if not nav_item.is_visible():
-                page.locator('button[aria-controls="nav-group-today"]').first.click()
             nav_item.click()
             expect(page.locator('.chat-global')).to_be_visible()
 

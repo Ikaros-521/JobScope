@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { NAV_GROUPS } from "./navigation";
+import { NAV_ITEMS } from "./navigation";
 import type { ViewId } from "./navigation";
 
 // ⌘K 全局搜索（2026-11-28 批次 4）：顶栏入口 + 快捷键，一框横跨岗位/公司/知识库。
@@ -108,14 +108,12 @@ export function GlobalSearch({
           key: "view",
           label: "前往",
           items: onNavigate
-            ? (NAV_GROUPS.flatMap((group) => group.items)
-                .filter(
-                  (item) =>
-                    query.trim().length > 0 &&
-                    (item.label.includes(query.trim()) ||
-                      query.trim().includes(item.label)),
-                )
-                .slice(0, 6) as unknown[])
+            ? (NAV_ITEMS.filter(
+                (item) =>
+                  query.trim().length > 0 &&
+                  (item.label.includes(query.trim()) ||
+                    query.trim().includes(item.label)),
+              ).slice(0, 6) as unknown[])
             : [],
         },
       ].filter((group) => group.items.length > 0),

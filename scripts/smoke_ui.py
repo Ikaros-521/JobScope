@@ -27,19 +27,22 @@ def main():
             expect(page.get_by_role('dialog', name='使用教程')).to_have_count(0, timeout=5000)
         except Exception:
             pass
-        # 教程关闭后导航组恢复折叠：先展开「找机会」组再点条目（条目带角标时名字含数字，不能用 exact）。
-        toggle = page.get_by_role('button', name='找机会', exact=True).first
-        if toggle.get_attribute('aria-expanded') == 'false':
-            toggle.click()
-        page.locator('#nav-group-pipeline').get_by_role('button', name='岗位研究').first.click()
+        # 岗位研究在常用入口里（2026-12-12 批次 7 导航分层），#nav-quick 即常用入口容器，常驻可见
+        # （条目带角标时名字含数字，不能用 exact）。
+        page.locator('#nav-quick').get_by_role('button', name='岗位研究').first.click()
         expect(page.get_by_role('heading', name='岗位研究', exact=True)).to_be_visible()
 
-        def mobile_nav(view: str) -> None:
-            # 窄屏导航抽屉默认收起：先展开再点组内条目（条目名可能带角标数字，禁用 exact）。
+        def open_view(view: str) -> None:
+            # 窄屏导航抽屉默认收起：先打开抽屉；「我的简历」「数据与采集」在「全部工作区」里
+            # （2026-12-12 批次 7 默认收起），先展开（条目名可能带角标数字，禁用 exact）。
             toggle = page.locator('.mobile-nav-toggle')
             if toggle.is_visible() and toggle.get_attribute('aria-expanded') == 'false':
                 toggle.click()
-            page.get_by_role('navigation').locator('.nav-group-items').get_by_role('button', name=view, exact=False).first.click()
+            nav = page.get_by_role('navigation', name='主导航')
+            workspace = nav.get_by_role('button', name='全部工作区', exact=True)
+            if workspace.get_attribute('aria-expanded') == 'false':
+                workspace.click()
+            nav.get_by_role('button', name=view, exact=False).first.click()
         page.screenshot(path=str(output / 'workbench-empty.png'), full_page=True)
 
         page.get_by_role('button', name='粘贴已有岗位 JD', exact=True).click()
@@ -61,11 +64,11 @@ def main():
         page.get_by_role('button', name='保存资料', exact=True).click()
         expect(page.get_by_role('heading', name='验收专用 Python 后端工程师', level=2)).to_be_visible()
 
-        page.get_by_role('button', name='我的简历', exact=False).click()
+        open_view('我的简历')
         page.get_by_label('简历正文', exact=True).fill('【虚构验收材料】使用 Python 和 SQL 开发数据服务。')
         page.get_by_role('button', name='保存到本地', exact=True).click()
         expect(page.get_by_text('简历已保存在本地。岗位适配分析将使用这个版本。')).to_be_visible()
-        page.locator('#nav-group-pipeline').get_by_role('button', name='岗位研究').first.click()
+        page.locator('#nav-quick').get_by_role('button', name='岗位研究').first.click()
         page.get_by_role('button', name='评估适配', exact=True).click()
         expect(page.get_by_text('词项核实覆盖', exact=False)).to_be_visible()
         # 薪酬口径在「薪酬与公司」子页签（2026-11 子页签改版后不再与映射表同屏）。
@@ -99,19 +102,19 @@ def main():
         page.locator('.library-chat-panel .chat-composer textarea').fill('公司的薪酬和团队情况？')
         expect(page.locator('.library-chat-panel').get_by_role('button', name='发送消息', exact=True)).to_be_disabled()
 
-        page.get_by_role('button', name='数据与采集', exact=True).click()
+        open_view('数据与采集')
         expect(page.get_by_role('heading', name='数据与采集', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='打开专用浏览器')).to_be_visible()
         page.screenshot(path=str(output / 'sources.png'), full_page=True)
         page.set_viewport_size({'width': 390, 'height': 844})
-        mobile_nav('岗位研究')
+        open_view('岗位研究')
         page.evaluate('scrollTo(0, 0)')
         page.screenshot(path=str(output / 'mobile.png'), full_page=True)
         overflow = page.evaluate('document.documentElement.scrollWidth > innerWidth')
         assert not overflow, '窄屏存在横向溢出'
         checks = []
         for view in ['岗位研究', '我的简历', '公司资料库', '全局对话', '数据与采集']:
-            mobile_nav(view)
+            open_view(view)
             expect(page.get_by_role('heading', name=view, exact=True).first).to_be_visible()
             assert not page.evaluate('document.documentElement.scrollWidth > innerWidth'), f'{view}窄屏存在横向溢出'
             undersized = page.evaluate('''() => [...document.querySelectorAll('body *')].filter(el => {
@@ -122,7 +125,7 @@ def main():
             }).map(el => el.textContent.slice(0, 60))''')
             assert not undersized, f'{view}存在低于12px文字：{undersized}'
             checks.append(view)
-        mobile_nav('岗位研究')
+        open_view('岗位研究')
         page.get_by_role('tab', name='适配分析', exact=True).click()
         expect(page.get_by_role('columnheader', name='简历依据', exact=True)).to_be_visible()
         assert not page.evaluate('document.documentElement.scrollWidth > innerWidth'), '分析表格窄屏存在横向溢出'

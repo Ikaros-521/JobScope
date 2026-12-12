@@ -31,6 +31,10 @@ with sync_playwright() as p:
     page.get_by_role('button', name='发送全局问题').click()
     expect(panel.locator('.chat-message.assistant')).to_have_count(2)
     expect(panel.locator('.chat-message.assistant').last).to_contain_text('招聘税前月薪')
+    # 数据与采集在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开。
+    workspace = page.get_by_role('navigation', name='主导航').get_by_role('button', name='全部工作区', exact=True)
+    if workspace.get_attribute('aria-expanded') == 'false':
+        workspace.click()
     page.get_by_role('navigation', name='主导航').get_by_role('button', name='数据与采集', exact=True).click()
     expect(page.get_by_role('heading', name='研究检索引擎')).to_be_visible()
     expect(page.get_by_role('button', name='构建语义向量')).to_be_disabled()

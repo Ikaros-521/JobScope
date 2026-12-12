@@ -7,7 +7,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 // 【维护约定】后续功能更新影响了教程里描述的流程、入口名称或指向的界面元素时，
 // 必须同步修改下方 STEPS，并递增 TUTORIAL_VERSION：版本号变化会让看过旧版教程
 // 的用户重新看到一次，避免教程与实际界面脱节。
-export const TUTORIAL_VERSION = 23;
+export const TUTORIAL_VERSION = 24;
 const TUTORIAL_STORAGE_KEY = "jobscope-tutorial-done";
 
 // App 用它判断是否需要自动弹出；已看版本低于当前版本即视为「首次/改版后第一次」。
@@ -34,8 +34,10 @@ type TutorialStep = {
   list?: string[];
 };
 
-// 步骤只指向默认「岗位研究」页上稳定存在的元素（空档案的新用户也能看到）：
-// 侧栏五个导航分组（批次 3 五组重排；教程打开时 App 会展开全部分组，含默认折叠的系统组）。
+// 步骤只指向稳定存在的元素（空档案的新用户也能看到）：侧栏的常用入口与「全部工作区」
+// （2026-12-12 批次 7 导航分层；教程打开时 App 会强制展开「全部工作区」，看完恢复用户自己的
+// 展开状态）。选择器里的导航 id 要与 navigation.ts 的分段 id 对得上，守卫在
+// tests/test_frontend_navigation.py。
 // 按实际使用流程排序：导入岗位 → 各功能区 → 评估适配闭环。
 const STEPS: TutorialStep[] = [
   {
@@ -53,27 +55,29 @@ const STEPS: TutorialStep[] = [
     ],
   },
   {
-    selector: "#nav-group-today",
+    selector: "#nav-quick",
     placement: "right",
-    title: "今日：Agent 与第一屏",
+    title: "常用入口：日常只看这五个",
     list: [
       "全局对话：AI 求职 Agent 的主入口——能采集岗位、查公司工商信息、检索档案与知识库、复盘投递漏斗、收藏与匹配岗位、生成评估/优化/面试跳转卡；今日概览顶部也有快捷入口",
       "今日概览：每天的第一屏——Agent 快捷入口、投递待办（可就地推进状态 / 记跟进 / 生成话术）、近 7 天新岗位与备份提醒",
-    ],
-  },
-  {
-    selector: "#nav-group-pipeline",
-    placement: "right",
-    title: "找机会：档案、收藏与公司",
-    list: [
       "岗位研究：筛选、批量编辑、星标收藏，卡片点开即详情；卡片直接显示适配分 / 公司可靠度 / 完整JD / 管线状态，可按适配分排序",
       "收藏：投递管线跟进（意向 / 已投递 / 面试中…），可反查刷新过期数据，「同步 Boss 投递」按 Boss 投递记录一键回填已投递；标星即自动评估（可在设置中心关闭）",
       "公司资料库：输入公司名（库里没有的新公司也可以）→ 展开「多平台检索」勾选渠道与信号来源，一个按钮采集，采完自动重算求职参考；每条资料标明信息源，可按公司与来源类型筛选；公司对话与背景资料在此沉淀",
-      "公司对比：把多份岗位放进同一张表横评对比",
     ],
   },
   {
-    selector: "#nav-group-prep",
+    selector: "#nav-group-all",
+    placement: "right",
+    title: "全部工作区：其余功能都收在这里",
+    body: "默认收起，点一下展开，展开后会记住。常用入口之外的 13 个视图按用途分四段：",
+    list: [
+      "找机会：公司对比——把多份岗位放进同一张表横评对比",
+      "备战面试、我的材料、系统：见接下来三步",
+    ],
+  },
+  {
+    selector: "#nav-section-prep",
     placement: "right",
     title: "备战面试",
     list: [
@@ -84,7 +88,7 @@ const STEPS: TutorialStep[] = [
     ],
   },
   {
-    selector: "#nav-group-materials",
+    selector: "#nav-section-materials",
     placement: "right",
     title: "我的材料",
     list: [
@@ -96,7 +100,7 @@ const STEPS: TutorialStep[] = [
     ],
   },
   {
-    selector: "#nav-group-system",
+    selector: "#nav-section-system",
     placement: "right",
     title: "系统",
     list: [
@@ -111,7 +115,7 @@ const STEPS: TutorialStep[] = [
   },
   {
     title: "准备好了",
-    body: "分数仅供辅助比较，不代表录用概率；所有资料保留原始出处，未知就留作未知。左侧导航随时可折叠，本教程可在侧栏底部「使用教程」重看。",
+    body: "分数仅供辅助比较，不代表录用概率；所有资料保留原始出处，未知就留作未知。「全部工作区」随时可展开收起，本教程可在侧栏底部「使用教程」重看。",
   },
 ];
 

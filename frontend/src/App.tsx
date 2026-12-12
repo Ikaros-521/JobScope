@@ -40,11 +40,13 @@ import type { InterviewDrillRef } from "./api";
 import {
   NAV_GROUPS,
   NAV_STORAGE_KEY,
+  QUICK_NAV,
+  WORKSPACE_SECTIONS,
   hashQuery,
   viewFromHash,
 } from "./navigation";
 import { GlobalSearch } from "./GlobalSearch";
-import type { SettingsTab, ViewId } from "./navigation";
+import type { NavItem, SettingsTab, ViewId } from "./navigation";
 import type { SourcesTab } from "./SourcesView";
 import type { WorkshopPrefill } from "./ResumeWorkshop";
 
@@ -146,55 +148,32 @@ export default function App() {
     setViewState(next);
   }
   useEffect(() => installBeforeUnloadGuard(), []);
-  // 导航组展开状态：默认仅「系统」组折叠（批次 3 侧栏重排），其余全展开——首次访问
-  // 能看到全部功能，低频系统区不占首屏；切换视图自动展开所在组，从不自动收起。
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
+  // 导航分两层（2026-12-12 易用性方案批次 7）：常用入口五个常驻（QUICK_NAV），其余视图收在
+  // 「全部工作区」里、默认收起。展开与否只认用户的手动操作并落库记住；因跳转落到里面的视图
+  // （首次配置模型就会进设置中心）只是临时展开，切回常用入口即收起——那种自动展开要是也记下来，
+  // 「默认收起」用一次就名存实亡。
+  const [workspaceOpen, setWorkspaceOpen] = useState(() => {
     try {
-      const stored = localStorage.getItem(NAV_STORAGE_KEY);
-      return stored
-        ? new Set(JSON.parse(stored) as string[])
-        : new Set(
-            NAV_GROUPS.map((group) => group.id).filter(
-              (id) => id !== "system",
-            ),
-          );
+      return localStorage.getItem(NAV_STORAGE_KEY) === "1";
     } catch {
-      return new Set(
-        NAV_GROUPS.map((group) => group.id).filter((id) => id !== "system"),
-      );
+      return false;
     }
   });
+  // 用户停在「全部工作区」内的视图上又手动收起：这一次停留里不再自动展开，切到别的视图即解除。
+  const [collapsedOn, setCollapsedOn] = useState<ViewId | null>(null);
+  const workspaceViews = NAV_GROUPS[0].items;
+  const inWorkspace = workspaceViews.some((item) => item.id === view);
+  function toggleWorkspace(expanded: boolean) {
+    setWorkspaceOpen(!expanded);
+    setCollapsedOn(expanded ? view : null);
+    try {
+      localStorage.setItem(NAV_STORAGE_KEY, expanded ? "0" : "1");
+    } catch {
+      /* 存储不可用时仅本次会话生效 */
+    }
+  }
   // 知识库侧栏角标：轻请求取 total，增删改经 KnowledgeView 回写。
   const [knowledgeTotal, setKnowledgeTotal] = useState(0);
-  function toggleGroup(id: string) {
-    setExpandedGroups((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      try {
-        localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        /* 存储不可用时仅本次会话生效 */
-      }
-      return next;
-    });
-  }
-  useEffect(() => {
-    const group = NAV_GROUPS.find((item) =>
-      item.items.some((nav) => nav.id === view),
-    );
-    if (!group) return;
-    setExpandedGroups((previous) => {
-      if (previous.has(group.id)) return previous;
-      const next = new Set([...previous, group.id]);
-      try {
-        localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        /* 同上 */
-      }
-      return next;
-    });
-  }, [view]);
   // 地址栏 ↔ 视图双向同步：切换压入历史（浏览器回退可走回上个视图），回退/前进/手改地址经 hashchange 生效。
   // 带查询参数的深链（#/interview?job=<id>）在进视图时转成请求信号，由目标工作区消费。
   const [interviewRequest, setInterviewRequest] =
@@ -421,26 +400,13 @@ export default function App() {
     }
   }
   // 使用教程（遮罩指引）：首次访问（以及教程改版后第一次）自动弹出，看完或跳过即按版本
-  // 记住，不再自动出现；侧栏底部「使用教程」可随时重看。播放期间展开全部分组，保证步骤
-  // 指向的导航元素可见。
+  // 记住，不再自动出现；侧栏底部「使用教程」可随时重看。播放期间展开「全部工作区」，保证步骤
+  // 指向的导航元素可见（见下方 workspaceExpanded；不落库，看完回到用户自己的展开状态）。
   const [tutorialOpen, setTutorialOpen] = useState(false);
   useEffect(() => {
     if (!loading && tutorialSeenVersion() < TUTORIAL_VERSION)
       setTutorialOpen(true);
   }, [loading]);
-  useEffect(() => {
-    if (!tutorialOpen) return;
-    setExpandedGroups((previous) => {
-      const all = new Set(NAV_GROUPS.map((group) => group.id));
-      if (NAV_GROUPS.every((group) => previous.has(group.id))) return previous;
-      try {
-        localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify([...all]));
-      } catch {
-        /* 存储不可用时仅本次会话生效 */
-      }
-      return all;
-    });
-  }, [tutorialOpen]);
   const [settingsReturn, setSettingsReturn] = useState<ViewId>("jobs");
   // 设置中心（2026-11-17）：模型/系统/Agent 扩展三页合一，视图内分标签。原独立视图的跳转点
   // 统一改走 openSettings(tab)，深链行为不变（记录来源工作区，返回键原路回跳）。
@@ -577,6 +543,36 @@ export default function App() {
     knowledge_import: "知识库导入",
   };
 
+  // 「全部工作区」当前是否展开：用户手动展开过、教程打开中、或当前视图就在里面（临时）。
+  const workspaceExpanded =
+    tutorialOpen || workspaceOpen || (inWorkspace && collapsedOn !== view);
+  function renderNavItem(item: NavItem) {
+    const badge =
+      item.id === "jobs"
+        ? jobsTotal
+        : item.id === "favorites"
+          ? favTotal
+          : item.id === "compare"
+            ? compareSelected.length
+            : item.id === "knowledge"
+              ? knowledgeTotal
+              : 0;
+    return (
+      <button
+        key={item.id}
+        aria-current={view === item.id ? "page" : undefined}
+        className={view === item.id ? "active" : ""}
+        onClick={() => setView(item.id)}
+      >
+        <Icon name={item.icon} />
+        {item.label}
+        {item.id === "resume"
+          ? resumeSaved && <span className="nav-dot" />
+          : badge > 0 && <span className="nav-count">{badge}</span>}
+      </button>
+    );
+  }
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#workspace-main">
@@ -621,8 +617,11 @@ export default function App() {
               document.getElementById("workspace-main")?.focus();
           }}
         >
+          <div className="nav-quick" id="nav-quick">
+            {QUICK_NAV.map((item) => renderNavItem(item))}
+          </div>
           {NAV_GROUPS.map((group) => {
-            const expanded = expandedGroups.has(group.id);
+            const expanded = workspaceExpanded;
             return (
               <div
                 key={group.id}
@@ -633,40 +632,22 @@ export default function App() {
                   className="nav-group-toggle"
                   aria-expanded={expanded}
                   aria-controls={`nav-group-${group.id}`}
-                  onClick={() => toggleGroup(group.id)}
+                  onClick={() => toggleWorkspace(expanded)}
                 >
                   {group.label}
                   <Icon name="chevron" size={13} />
                 </button>
                 <div id={`nav-group-${group.id}`} className="nav-group-items">
-                  {group.items.map((item) => {
-                    const badge =
-                      item.id === "jobs"
-                        ? jobsTotal
-                        : item.id === "favorites"
-                          ? favTotal
-                          : item.id === "compare"
-                            ? compareSelected.length
-                            : item.id === "knowledge"
-                              ? knowledgeTotal
-                              : 0;
-                    return (
-                      <button
-                        key={item.id}
-                        aria-current={view === item.id ? "page" : undefined}
-                        className={view === item.id ? "active" : ""}
-                        onClick={() => setView(item.id)}
-                      >
-                        <Icon name={item.icon} />
-                        {item.label}
-                        {item.id === "resume"
-                          ? resumeSaved && <span className="nav-dot" />
-                          : badge > 0 && (
-                              <span className="nav-count">{badge}</span>
-                            )}
-                      </button>
-                    );
-                  })}
+                  {WORKSPACE_SECTIONS.map((section) => (
+                    <div
+                      key={section.id}
+                      className="nav-section"
+                      id={`nav-section-${section.id}`}
+                    >
+                      <span className="nav-section-label">{section.label}</span>
+                      {section.items.map((item) => renderNavItem(item))}
+                    </div>
+                  ))}
                 </div>
               </div>
             );

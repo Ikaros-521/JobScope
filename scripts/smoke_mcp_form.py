@@ -23,7 +23,8 @@ with sync_playwright() as p:
         page.keyboard.press('Escape')
     except Exception:
         pass
-    manage_toggle = page.get_by_role('navigation', name='主导航').get_by_role('button', name='系统', exact=True)
+    # 设置中心在「全部工作区」里（2026-12-12 批次 7 导航分层，默认收起），先展开。
+    manage_toggle = page.get_by_role('navigation', name='主导航').get_by_role('button', name='全部工作区', exact=True)
     if manage_toggle.get_attribute('aria-expanded') == 'false':
         manage_toggle.click()
     # Agent 扩展不再有独立导航项：从「设置中心」进入后切「Agent 扩展」页签。

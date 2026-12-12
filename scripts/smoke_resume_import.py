@@ -33,6 +33,10 @@ with sync_playwright() as p:
         page.keyboard.press('Escape')
     except Exception:
         pass
+    # 我的简历在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开。
+    workspace = page.get_by_role('navigation', name='主导航').get_by_role('button', name='全部工作区', exact=True)
+    if workspace.get_attribute('aria-expanded') == 'false':
+        workspace.click()
     page.get_by_role('navigation', name='主导航').get_by_role('button', name='我的简历', exact=True).click()
     editor = page.get_by_label('简历正文', exact=True)
     expect(editor).to_have_value('Existing resume')

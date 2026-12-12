@@ -1101,6 +1101,9 @@ b {
 .sidebar nav {
   display: grid;
   gap: 2px;
+  /* 行高按内容、余量留在底部：导航区撑满侧栏高度，子行少时 grid 会把余量均分给各行
+     （常用入口 + 一个分组两行时每项被拉到 90px 高）；以前 18 项填满了容器所以看不出来。 */
+  align-content: start;
   margin-top: 16px;
   min-height: 0;
   overflow-y: auto;
@@ -1144,6 +1147,28 @@ b {
 .nav-group:not(.expanded) .nav-group-items {
   display: none;
 }
+/* 「全部工作区」里的分段（找机会 / 备战面试 / 我的材料 / 系统）：只是标题，不可折叠——
+   展开一次看全，比四个二级折叠钮少点四次。 */
+.nav-section {
+  display: grid;
+  gap: 2px;
+}
+.nav-section-label {
+  padding: 8px 12px 2px 20px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: var(--sidebar-muted);
+}
+.nav-section:first-child .nav-section-label {
+  padding-top: 4px;
+}
+/* 常用入口（2026-12-12 批次 7）：五个高频视图直接摆在侧栏，不进任何分组。 */
+.nav-quick {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+}
+.sidebar nav .nav-quick button,
 .sidebar nav .nav-group-items button {
   position: relative;
 }
@@ -1163,6 +1188,7 @@ b {
   background: #e9f1e5;
   font-weight: 600;
 }
+.sidebar nav .nav-quick button.active::before,
 .sidebar nav .nav-group-items button.active::before {
   content: "";
   position: absolute;
@@ -6363,6 +6389,15 @@ mark.search-hit {
   }
   .nav-group:not(.expanded) .nav-group-items {
     display: none;
+  }
+  /* 常用入口与「全部工作区」的分段在移动端同样并入两列网格，分段标题整行。 */
+  .nav-quick,
+  .nav-section {
+    display: contents;
+  }
+  .nav-section-label {
+    grid-column: 1 / -1;
+    padding: 6px 12px 0;
   }
   .sidebar nav button {
     min-height: 44px;

@@ -22,6 +22,16 @@ def main():
         assert response.ok
         job = response.json()['job']
         page.reload()
+        # 新档案首次进入会自动弹教程遮罩（拦截点击）：等它出现按 Esc 跳过（其它冒烟脚本的同一约定）。
+        try:
+            page.get_by_role('dialog', name='使用教程').wait_for(state='attached', timeout=15000)
+            page.keyboard.press('Escape')
+        except Exception:
+            pass
+        # 数据与采集在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开；之后在本页内保持展开。
+        workspace = page.get_by_role('navigation').get_by_role('button', name='全部工作区', exact=True)
+        if workspace.get_attribute('aria-expanded') == 'false':
+            workspace.click()
         page.get_by_role('navigation').get_by_role('button', name='数据与采集', exact=True).click()
         page.get_by_label('BOSS 岗位关键词', exact=True).fill('Python')
 

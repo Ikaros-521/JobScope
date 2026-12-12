@@ -115,7 +115,14 @@ def main():
 
         page.set_viewport_size({'width': 390, 'height': 844})
         for view in ['岗位研究', '我的简历', '公司资料库', '全局对话', '数据与采集']:
-            page.get_by_role('navigation', name='主导航').get_by_role('button', name=view, exact=False).click()
+            nav = page.get_by_role('navigation', name='主导航')
+            if not nav.is_visible():
+                page.get_by_role('button', name='工作区导航', exact=True).click()
+            # 「我的简历」「数据与采集」在「全部工作区」里（2026-12-12 批次 7 默认收起），先展开。
+            workspace = nav.get_by_role('button', name='全部工作区', exact=True)
+            if workspace.get_attribute('aria-expanded') == 'false':
+                workspace.click()
+            nav.get_by_role('button', name=view, exact=False).click()
             expect(page.get_by_role('heading', name=view, exact=True)).to_be_visible()
             assert not page.evaluate('document.documentElement.scrollWidth > innerWidth'), view
         assert not errors, errors

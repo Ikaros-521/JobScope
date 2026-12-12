@@ -49,7 +49,8 @@ def main():
                 page.keyboard.press('Escape')
             except Exception:
                 pass
-            manage = page.locator('.nav-group-toggle', has_text='系统').first
+            # 设置中心在「全部工作区」里（2026-12-12 批次 7 导航分层，默认收起），先展开。
+            manage = page.locator('.nav-group-toggle', has_text='全部工作区').first
             if manage.get_attribute('aria-expanded') == 'false':
                 manage.click()
             page.locator('.sidebar button:not(.nav-group-toggle)', has_text=re.compile('^设置中心')).click()

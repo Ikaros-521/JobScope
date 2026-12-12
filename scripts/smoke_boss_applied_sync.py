@@ -92,9 +92,7 @@ def main():
             page.keyboard.press('Escape')
         except Exception:
             pass
-        nav_toggle = page.locator('.nav-group-toggle', has_text='找机会')
-        if nav_toggle.first.get_attribute('aria-expanded') == 'false':
-            nav_toggle.first.click()
+        # 收藏在常用入口里（2026-12-12 批次 7 导航分层），常驻可见，不用先展开分组。
         page.locator('.sidebar').get_by_role('button', name=re.compile(r'^收藏')).click()
         page.locator('.favorites-view').wait_for(state='visible')
 

@@ -22,30 +22,30 @@ export type ViewId =
   | "settings";
 export type SettingsTab = "model" | "system" | "extensions";
 
-export const NAV_GROUPS: {
+export type NavItem = { id: ViewId; icon: string; label: string };
+
+// 导航分两层（2026-12-12 易用性方案批次 7，杠杆 G）：常用入口常驻，其余视图收进
+// 「全部工作区」、默认收起。此前五组 18 项里四组默认展开——首屏侧栏摆着 15 项加 4 个折叠钮，
+// 而生产数据显示低频视图（测评卷、面经、知识库…）一个月用不了几次，高频入口被淹在里面。
+// 18 个视图一个不删：变的只是入口的位置，深链、⌘K「前往」、各页跳转都不受影响；
+// 用户手动展开「全部工作区」后会记住（见 App）。
+// 2026-12-06 批次 3 定下的「按此刻要做什么」分组保留为「全部工作区」里的分段标题。
+export const QUICK_NAV: NavItem[] = [
+  { id: "global", icon: "chat", label: "全局对话" },
+  { id: "today", icon: "sun", label: "今日概览" },
+  { id: "jobs", icon: "jobs", label: "岗位研究" },
+  { id: "favorites", icon: "star", label: "收藏" },
+  { id: "evidence", icon: "book", label: "公司资料库" },
+];
+export const WORKSPACE_SECTIONS: {
   id: string;
   label: string;
-  items: { id: ViewId; icon: string; label: string }[];
+  items: NavItem[];
 }[] = [
-  // 五组重排（2026-12-06 批次 3，拍板项 5 按推荐落地）：按「此刻要做什么」分组，
-  // 视图成员与各视图内部不变；「系统」默认折叠（App 的默认展开集排除它）。
   {
-    id: "today",
-    label: "今日",
-    items: [
-      { id: "global", icon: "chat", label: "全局对话" },
-      { id: "today", icon: "sun", label: "今日概览" },
-    ],
-  },
-  {
-    id: "pipeline",
+    id: "opportunity",
     label: "找机会",
-    items: [
-      { id: "jobs", icon: "jobs", label: "岗位研究" },
-      { id: "favorites", icon: "star", label: "收藏" },
-      { id: "evidence", icon: "book", label: "公司资料库" },
-      { id: "compare", icon: "chart", label: "公司对比" },
-    ],
+    items: [{ id: "compare", icon: "chart", label: "公司对比" }],
   },
   {
     id: "prep",
@@ -78,16 +78,32 @@ export const NAV_GROUPS: {
     ],
   },
 ];
+// 侧栏的可折叠分组。现在只有一个（「全部工作区」）；保留数组形态，App 的渲染与
+// 「当前视图在不在分组里」的判断不用特判，将来要再分组也不用改调用方。
+export const NAV_GROUPS: {
+  id: string;
+  label: string;
+  items: NavItem[];
+}[] = [
+  {
+    id: "all",
+    label: "全部工作区",
+    items: WORKSPACE_SECTIONS.flatMap((section) => section.items),
+  },
+];
+export const NAV_ITEMS: readonly NavItem[] = [
+  ...QUICK_NAV,
+  ...NAV_GROUPS.flatMap((group) => group.items),
+];
 
-// 分组折叠状态的存储键带 v2：五组重排后旧键里的组 id（research/manage…）全部失效，
-// 沿用旧键会让所有新组默认全折叠——换键让存量用户落到新默认（仅系统组折叠）。
-export const NAV_STORAGE_KEY = "jobscope-nav-expanded-v2";
+// 「全部工作区」是否由用户手动展开的存储键（"1" / "0"）。换新键而不沿用 v2：v2 存的是
+// 「展开的组 id 列表」，与这里的单个布尔不是一个语义，旧值里也没有 "all"，没有迁移价值。
+// 只有手动展开 / 收起才写这个键，因跳转而临时展开的不写。
+export const NAV_STORAGE_KEY = "jobscope-nav-workspace-open";
 
 // 视图级深链（P1，2026-11-19）：#/<view> 双向同步——刷新/书签保位，浏览器回退走回上个视图。
 // 用 #/ 前缀避开与页面内元素 id 的锚点冲突；不认识的 hash 落回今日概览。
-export const VIEW_IDS: readonly ViewId[] = NAV_GROUPS.flatMap((group) =>
-  group.items.map((item) => item.id),
-);
+export const VIEW_IDS: readonly ViewId[] = NAV_ITEMS.map((item) => item.id);
 export function viewFromHash(): ViewId | null {
   const hash = window.location.hash;
   if (!hash.startsWith("#/")) return null;
