@@ -2351,13 +2351,16 @@ export function errorMessage(
   if (!(error instanceof Error) || !error.message.trim()) return fallback;
   return error instanceof ApiError ? error.message : readableMessage(error.message);
 }
-/** 后端连不上（网络断 / 超时 / 网关类 5xx）：视图据此显示错误态而不是空列表。 */
+/** 后端连不上（网络断 / 超时 / 网关替答的非 JSON 响应）：视图据此显示错误态而不是空列表。
+ *
+ * 不按状态码判（2026-12-12 修，批次 3 引入的误报）：本应用由 uvicorn 直接提供、前面没有网关，
+ * 502 / 503 都是后端自己抛的——上游模型失败、数据源暂不可用——带 JSON detail 的响应恰恰说明
+ * 进程活着。此前把它们也算断连，任何一次上游失败都会弹「连不上本地服务」并改侧栏状态，
+ * 最长挂到下一次探活（5 秒）。网关替答的 5xx 不是 JSON，readResponse 会归一成 network。 */
 export function isBackendDownError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
-    (error.kind === "network" ||
-      error.kind === "timeout" ||
-      error.status >= 502)
+    (error.kind === "network" || error.kind === "timeout")
   );
 }
 
@@ -2414,9 +2417,11 @@ function timeoutBudget(ms: number) {
     },
   };
 }
-// 收到任何 HTTP 响应都说明后端进程在；只有网关类 5xx（后端已不在这个端口上应答）算断连。
-function noteResponse(status: number) {
-  markBackend(status >= 502);
+// 成功读到后端给的响应 = 进程在这个端口上正常应答，记一笔「已恢复」。失败响应不在这里判：
+// 可达性由 toApiError 按「响应是不是后端自己给的」定（见 isBackendDownError）——带 JSON 的
+// 502 / 503 是后端自己抛的，不算断连；网关替答的非 JSON 响应在 readResponse 里归一成 network。
+function noteResponded() {
+  markBackend(false);
 }
 // 把 fetch / 读响应阶段的任意抛出值归一成 ApiError，并同步可达性。
 // 调用方自己取消的（其 signal 已中止且不是超时）原样抛出，不冒充「后端连不上」。
@@ -2488,9 +2493,10 @@ export async function api<T>(
   } catch (error) {
     throw toApiError(error, budget, options?.signal);
   }
-  noteResponse(response.status);
   try {
-    return await readResponse<T>(response, budget);
+    const data = await readResponse<T>(response, budget);
+    noteResponded();
+    return data;
   } catch (error) {
     throw toApiError(error, budget, options?.signal);
   }
@@ -2503,13 +2509,13 @@ export async function download(path: string, filename: string): Promise<void> {
   } catch (error) {
     throw toApiError(error, budget);
   }
-  noteResponse(response.status);
   if (!response.ok) {
     throw toApiError(
       new ApiError("http", "导出失败，请稍后重试。", response.status),
       budget,
     );
   }
+  noteResponded();
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;
@@ -2530,9 +2536,10 @@ export async function upload<T>(path: string, file: Blob): Promise<T> {
   } catch (error) {
     throw toApiError(error, budget);
   }
-  noteResponse(response.status);
   try {
-    return await readResponse<T>(response, budget);
+    const data = await readResponse<T>(response, budget);
+    noteResponded();
+    return data;
   } catch (error) {
     throw toApiError(error, budget);
   }
@@ -3964,7 +3971,6 @@ export async function synthesizeTts(
   } catch (error) {
     throw toApiError(error, budget, signal);
   }
-  noteResponse(response.status);
   if (!response.ok) {
     try {
       await readResponse<never>(response, budget);
@@ -3972,6 +3978,7 @@ export async function synthesizeTts(
       throw toApiError(error, budget, signal);
     }
   }
+  noteResponded();
   return response.blob();
 }
 
